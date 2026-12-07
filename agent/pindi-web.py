@@ -35,6 +35,7 @@ import os
 import pwd
 import re
 import secrets
+import select
 import socket
 import shutil
 import ssl
@@ -1836,7 +1837,7 @@ def configured_inputs(env):
     slots = {}
     for key, val in env.items():
         m = re.match(r"^PINDI_IN(\d+)_(DEVICE|ENABLED|NAME|MODE|AUDIO|AUDIO_SYNC|CODEC|RANGE|RTP_DEST|SRT_URL|KBPS|"
-                     r"ANTIFLICKER|SHUTTER|DEFLICKER|DEFLICKER_STRENGTH)$", key)
+                     r"ANTIFLICKER|SHUTTER|DEFLICKER|DEFLICKER_STRENGTH|RECORD)$", key)
         if m:
             slots.setdefault(int(m.group(1)), {})[m.group(2)] = val
     return {n: s for n, s in slots.items() if s.get("DEVICE")}
@@ -1899,6 +1900,74 @@ def visible_sources():
             m = re.match(r"^(.*?) \((.*)\)$", name)
             out.append({"name": name, "stream": m.group(2) if m else name, "ip": host})
     return out
+
+
+# ---------------------------------------------------------------- recording to a USB drive
+
+REC_MOUNT = "/media/pindi"
+USB_STATE = "/run/pindi-usb/drive"  # written by pindi-usb (root) while a drive is mounted for recordings
+
+
+def size_text(b):
+    b = float(b or 0)
+    for unit in ("bytes", "KB", "MB", "GB"):
+        if b < 1000:
+            return ("%.0f %s" if unit in ("bytes", "KB") or b >= 100 else "%.1f %s") % (b, unit)
+        b /= 1000
+    return "%.1f TB" % b
+
+
+def recording():
+    """The drive (pindi-usb) and what each configured input records (pindi-recorder's status files)."""
+    env = read_env()
+    drive = read_kv(USB_STATE) if os.path.exists(USB_STATE) else {}
+    st = read_kv(RUN_DIR + "/rec.status") if drive else {}
+    on = env.get("PINDI_REC") != "0"
+    enc = h264_encoder()
+    if not enc:
+        state = "not available: recording needs the hardware H.264 encoder of a Pi 3 or 4"
+    elif not on:
+        state = "off"
+    elif not drive:
+        state = "no USB drive: plug one in to record"
+    else:
+        state = st.get("state") or "starting"
+    if drive:
+        free, total = int(st.get("free") or 0), int(st.get("total") or drive.get("size") or 0)
+        name = drive.get("model") or "USB drive"
+        if drive.get("label"):
+            name += " “%s”" % drive["label"]
+        fs = {"vfat": "FAT32", "exfat": "exFAT", "ntfs": "NTFS"}.get(drive.get("type"), drive.get("type", ""))
+        drive_text = "%s, %s%s" % (name, fs, ", %s free of %s" % (size_text(free), size_text(total)) if total else "")
+    else:
+        drive_text = "none"
+    ins = []
+    for slot, conf in sorted(configured_inputs(env).items()):
+        enabled = conf.get("ENABLED") == "1"
+        record = conf.get("RECORD") != "0"
+        rs = read_kv("%s/in%d.rec" % (RUN_DIR, slot)) if drive and enabled and record and on else {}
+        text = rs.get("state", "")
+        if rs.get("file") and text.startswith("recording"):
+            text += " · %s · %s" % (rs["file"], size_text(rs.get("bytes")))
+            if rs.get("kbps") not in ("", "0"):
+                text += " · %.1f Mbit/s" % (float(rs["kbps"]) / 1000)
+        elif not enabled:
+            text = "not recorded: the input is switched off"
+        elif not record:
+            text = "not recorded"
+        elif not text:
+            text = state if not drive or not on else "starting"
+        ins.append({"slot": slot, "name": conf.get("NAME") or default_in_stream(slot), "enabled": enabled,
+                    "record": record, "state": text, "file": rs.get("file", ""), "bytes": int(rs.get("bytes") or 0),
+                    "seconds": int(rs.get("seconds") or 0)})
+    return {"on": on, "kbps": env.get("PINDI_REC_KBPS", ""), "encoder": enc, "drive": drive, "drive_text": drive_text,
+            "state": state, "free": int(st.get("free") or 0) if drive else 0, "inputs": ins}
+
+
+def restart_recorder():
+    """The recorder reads its settings at start: started again while a drive is mounted."""
+    if os.path.exists(USB_STATE):
+        run("systemctl", "restart", "pindi-recorder.service")
 
 
 # ---------------------------------------------------------------- sessions
@@ -2095,7 +2164,7 @@ if(s.form.requestSubmit)s.form.requestSubmit();else s.form.submit();});
 function poll(){fetch('/api/status',{credentials:'same-origin'}).then(function(r){return r.ok?r.json():null})
 .then(function(d){if(!d)return;document.querySelectorAll('[data-k]').forEach(function(el){
 var k=el.dataset.k;if(!(k in d))return;var v=d[k];el.textContent=v||'-';
-if(/state$/.test(k))el.className='state'+(/ON AIR/.test(v||'')?' onair':/^(playing|sending)/.test(v||'')?' playing':'');
+if(/(state|\\.rec)$/.test(k))el.className='state'+(/ON AIR/.test(v||'')?' onair':/^(playing|sending|recording)/.test(v||'')?' playing':'');
 if(k==='power')el.className=v==='OK'?'':'warn';});
 var c=document.getElementById('countdown');if(c&&d.rollback!=null)c.textContent=d.rollback;}).catch(function(){});}
 sync();codecs();if(document.querySelector('[data-k]'))setInterval(poll,3000);
@@ -2274,6 +2343,10 @@ def dashboard(session):
                 " onair" if "ON AIR" in i["state"] else " playing" if i["state"].startswith("sending") else "",
                 esc(i["state"] or ("starting" if i["enabled"] else "off")))
                for i in ins]
+    rec = recording()
+    if rec["encoder"] and (rec["drive"] or rec["inputs"]):
+        glance.append('<tr><td>Recording</td><td data-k="rec.drive">%s</td><td><span data-k="rec.state" '
+                      'class="state">%s</span></td></tr>' % (esc(rec["drive_text"]), esc(rec["state"])))
     if glance:
         parts.append('<section class="card" data-pane="overview"><h2>Outputs and inputs</h2><table>%s</table>'
                      '</section>' % "".join(glance))
@@ -2601,6 +2674,49 @@ def dashboard(session):
                  '<p class="hint">Nothing is sent until you enable it on its input. An NDI stream appears on the '
                  'network as "%s (name)".</p>%s</section>' % (esc(ndi_host_name()), connectors))
     parts.extend(cards)
+
+    # Recording to a USB drive
+    rec = recording()
+    rec_rows = "".join(
+        '<dt>%s</dt><dd><span data-k="in%d.rec" class="state%s">%s</span></dd>' %
+        (esc(i["name"]), i["slot"], " playing" if i["state"].startswith("recording") else "", esc(i["state"]))
+        for i in rec["inputs"])
+    rec_inputs = "".join(
+        '<label class="check"><input type="checkbox" name="rec_%d" value="1"%s> %s%s</label>' %
+        (i["slot"], " checked" if i["record"] else "", esc(i["name"]),
+         "" if i["enabled"] else ' <span class="hint">(switched off on its card: not captured)</span>')
+        for i in rec["inputs"]) or '<p class="hint">No inputs set up yet.</p>'
+    eject = ""
+    if rec["drive"]:
+        eject = ('<form method="post" action="/recording/eject" data-confirm="Stop recording and unmount the drive? '
+                 'Recording starts again when a drive is plugged in.">%s<button class="secondary">Stop recording and '
+                 'eject the drive</button></form>' % hidden)
+    parts.append(
+        '<section class="card" id="recording" data-pane="inputs"><h2>Recording to a USB drive</h2>'
+        '<dl><dt>State</dt><dd><span data-k="rec.state" class="state">%s</span></dd>'
+        '<dt>Drive</dt><dd data-k="rec.drive">%s</dd>%s</dl>%s'
+        '<details class="cfg" id="rec-cfg"><summary>Settings</summary>'
+        '<form method="post" action="/recording">%s'
+        '<label class="check"><input type="checkbox" name="on" value="1"%s> Record automatically when a USB drive is '
+        'plugged in</label>'
+        '<h3 class="group">Inputs to record</h3>%s'
+        '<div class="row"><div><label>Video bit rate (kbit/s)</label><input type="number" name="kbps" min="2000" '
+        'max="25000" step="500" value="%s" placeholder="Automatic"><span class="hint block">Automatic: about 10 '
+        'Mbit/s at 1080p30, 4.5 GB an hour.</span></div></div>'
+        '<button>Save recording settings</button></form></details></section>' %
+        (esc(rec["state"]), esc(rec["drive_text"]), rec_rows,
+         more('Each input is recorded as H.264 video with its sound (uncompressed PCM, SMPTE 302M) in an MPEG '
+              'transport stream: <code>PiNDI/&lt;date&gt;_&lt;time&gt;_&lt;input&gt;.ts</code> on the drive. VLC and '
+              'ffmpeg play them; for an editor, convert first, e.g. <code>ffmpeg -i in.ts -c:v copy -c:a pcm_s16le '
+              'out.mov</code>. Recording starts by itself when the drive is plugged in (also at power-up) and the '
+              'input has a picture. Just pull the plug when you are done: the file is saved every second, so at '
+              'most the last second is lost, and the drive is checked and repaired the next time it is plugged '
+              'in. A new file starts every 30 minutes (FAT32 drives hold files up to 4 GB), and whenever the '
+              'picture comes back after the HDMI source was unplugged. When the drive is nearly full, recording '
+              'stops. exFAT, FAT32, NTFS and ext4 drives work. Without network time the clock (and the file '
+              'names) can be off after a power cut; files are never overwritten. The Pi&#39;s one H.264 encoder '
+              'manages about 1080p30 in all: an input sent as NDI|HX, RTP or SRT shares it with its recording.') +
+         eject, hidden, " checked" if rec["on"] else "", rec_inputs, esc(rec["kbps"])))
 
     # Device settings
     env = read_env()
@@ -2967,7 +3083,7 @@ def act_outgoing(form):
                                                    "AUDIO_SYNC", "RTP_DEST", "SRT_URL", "KBPS", "ANTIFLICKER",
                                                    "SHUTTER", "DEFLICKER", "DEFLICKER_STRENGTH")]
     if form.get("remove"):
-        write_env({k: "" for k in keys})
+        write_env({k: "" for k in keys + ["PINDI_IN%d_RECORD" % slot]})
         msg = "Forgot %s." % inp["label"]
     else:
         name = form.get("name", "").strip()
@@ -3052,8 +3168,46 @@ def act_outgoing(form):
         else:
             msg = "%s will be sent as \"%s\"." % (inp["label"], name or default_in_stream(slot))
     log("outgoing: slot %d %s" % (slot, msg))
-    later(0.5, run, "systemctl", "restart", "pindi-sender.service")
+    later(0.5, restart_sender)
     return ("ok", msg)
+
+
+def restart_sender():
+    run("systemctl", "restart", "pindi-sender.service")
+    restart_recorder()  # the input's name (in the file names) or whether it is captured may have changed
+
+
+def act_recording(form):
+    on = form.get("on") == "1"
+    kbps = form.get("kbps", "").strip()
+    if kbps and not (kbps.isdigit() and 2000 <= int(kbps) <= 25000):
+        return ("err", "The bit rate must be between 2000 and 25000 kbit/s, or empty for automatic.")
+    updates = {"PINDI_REC": "" if on else "0", "PINDI_REC_KBPS": kbps}
+    for slot in configured_inputs(read_env()):
+        updates["PINDI_IN%d_RECORD" % slot] = "" if form.get("rec_%d" % slot) == "1" else "0"
+    write_env(updates)
+    log("recording: %s%s" % ("on" if on else "off", ", %s kbit/s" % kbps if kbps else ""))
+    later(0.5, restart_recorder)
+    if not on:
+        return ("ok", "Recording is off.")
+    return ("ok", "Recording settings saved. %s" % (
+        "Recording starts again with them in a moment." if os.path.exists(USB_STATE) else
+        "Recording starts when a USB drive is plugged in."))
+
+
+def act_eject():
+    dev = read_kv(USB_STATE).get("device", "")
+    m = re.match(r"^/dev/([a-z0-9]+)$", dev)
+    if not m:
+        return ("err", "No USB drive is in use for recordings.")
+    log("recording: eject %s requested" % dev)
+    # pindi-usb@<partition>.service stops the recorder (the files are closed and synced) and unmounts. Through
+    # systemd: this broker has a mount namespace of its own (PrivateTmp), an unmount here would not reach the system.
+    r = run("systemctl", "stop", "pindi-usb@%s.service" % m.group(1))
+    if os.path.exists(USB_STATE):
+        return ("err", "The drive could not be unmounted: %s" % (r.stderr.strip() or "see the log"))
+    return ("ok", "Recording stopped and the drive unmounted: it can be unplugged now. Recording starts again "
+                  "when a drive is plugged in.")
 
 
 def act_csi(form):
@@ -3241,11 +3395,19 @@ def api_status():
                     "on_air": "ON AIR" in st.get("state", ""), "codec": conf.get("CODEC") or "speedhq",
                     "rtp_dest": conf.get("RTP_DEST", "") if conf.get("CODEC") == "rtp" else "",
                     "srt_url": srt_shown(conf.get("SRT_URL", "")) if conf.get("CODEC") == "srt" else ""})
+    rec = recording()
+    drive = rec["drive"]
+    recording_info = {
+        "enabled": rec["on"], "available": rec["encoder"], "state": rec["state"],
+        "drive": {"model": drive.get("model", ""), "label": drive.get("label", ""), "filesystem": drive.get("type", ""),
+                  "size": int(drive.get("size") or 0), "free": rec["free"]} if drive else None,
+        "inputs": [{k: i[k] for k in ("slot", "name", "record", "state", "file", "bytes", "seconds")}
+                   for i in rec["inputs"]]}
     return {"api_version": API_VERSION,
             "device": {"name": device_name(), "ndi_name": ndi_host_name(), "serial": SERIAL, "model": MODEL,
                        "version": version(), "ip": live_network()["address"], "health": hl, "power": hw,
                        "network": TRAFFIC.text(), "metrics": metrics(), "update": update_state()},
-            "outputs": outs, "inputs": ins, "sources": visible_sources()}
+            "outputs": outs, "inputs": ins, "sources": visible_sources(), "recording": recording_info}
 
 
 def api_post(path, data):
@@ -3358,6 +3520,7 @@ def set_net_buffers(large):
 
 def restart_media():
     run("systemctl", "restart", "pindi.service", "pindi-sender.service")
+    restart_recorder()
 
 
 def hostname_for(name):
@@ -3528,11 +3691,77 @@ def act_reset():
     return ("ok", "All PiNDI settings are back to the defaults (network settings and passwords kept).")
 
 
-def journal(lines, units=("pindi", "pindi-sender", "pindi-web", "pindi-webd")):
-    cmd = ["journalctl", "--no-pager", "-o", "short-iso", "-n", str(lines)]
-    for u in units:
-        cmd += ["-u", u]
-    return run(*cmd).stdout
+LOG_UNITS = ("pindi", "pindi-sender", "pindi-web", "pindi-webd", "pindi-netlog", "pindi-recorder", "pindi-guard",
+             "pindi-update", "pindi-os-update", "systemd-networkd")
+LOG_MAX_LINES = 20000
+
+
+def journal(lines, boot="0", kernel=False, mono=False, only_kernel=False):
+    """PiNDI's log of one boot (0 = this one, -1 the one before, or a boot ID): its services' own lines, systemd's
+    about them (started, failed...), the USB drive script and the wired network; with kernel, the kernel's too (links,
+    USB devices, under-voltage). The journal is kept on the card, so earlier boots are there after a power cut.
+    Matches of one field are ORed, groups (+) too: -u and -k together would be ANDed."""
+    units = ["%s.service" % u for u in LOG_UNITS]
+    if only_kernel:
+        matches = ["_TRANSPORT=kernel"]
+    else:
+        matches = (["_SYSTEMD_UNIT=" + u for u in units] + ["+"] + ["UNIT=" + u for u in units] +
+                   ["+", "SYSLOG_IDENTIFIER=pindi-usb"] + (["+", "_TRANSPORT=kernel"] if kernel else []))
+    cmd = ["journalctl", "--no-pager", "-q", "-o", "short-monotonic" if mono else "short-iso", "-b", str(boot),
+           "-n", str(lines or LOG_MAX_LINES)]
+    return run(*cmd, *matches).stdout
+
+
+def boots(limit=10):
+    """The boots in the journal, newest first: {"id", "index", "first", "last"} (times in seconds since 1970)."""
+    try:
+        data = json.loads(run("journalctl", "--list-boots", "--no-pager", "-q", "-o", "json").stdout or "[]")
+    except ValueError:
+        data = []
+    out = [{"id": b.get("boot_id", ""), "index": int(b.get("index", 0)), "first": b.get("first_entry", 0) / 1e6,
+            "last": b.get("last_entry", 0) / 1e6} for b in data if re.match(r"^[0-9a-f]{32}$", b.get("boot_id", ""))]
+    return sorted(out, key=lambda b: -b["index"])[:limit]
+
+
+_CLEAN_END = ("Journal stopped", "Shutting down.", "shutdown.target", "reboot.target", "poweroff.target",
+              "System Power Off", "System Reboot")
+
+
+def boot_end(boot_id):
+    """How a boot ended, from its last log lines: (clean shutdown?, uptime at its last entry in s, last line)."""
+    lines = run("journalctl", "--no-pager", "-q", "-o", "json", "-b", boot_id, "-n", "80").stdout.splitlines()
+    clean, mono, last = False, 0, ""
+    for line in lines:
+        try:
+            e = json.loads(line)
+        except ValueError:
+            continue
+        msg = e.get("MESSAGE", "")
+        msg = msg if isinstance(msg, str) else ""
+        # The system's own shutdown only: a user's systemd (an SSH session ending) also reaches shutdown.target.
+        system = e.get("_PID") == "1" or e.get("SYSLOG_IDENTIFIER") == "systemd-journald"
+        clean |= system and any(m in msg for m in _CLEAN_END)
+        mono = max(mono, int(e.get("__MONOTONIC_TIMESTAMP", 0) or 0) / 1e6)
+        last = "%s: %s" % (e.get("SYSLOG_IDENTIFIER", "?"), msg)
+    return clean, mono, last
+
+
+def boot_label(b):
+    when = time.strftime("%Y-%m-%d %H:%M", time.localtime(b["first"]))
+    span = duration(max(0, b["last"] - b["first"]))
+    if b["index"] == 0:
+        return "This boot (since %s, %s)" % (when, span)
+    return "%s: %s, %s" % ("Previous boot" if b["index"] == -1 else "%d boots ago" % -b["index"], when, span)
+
+
+def boot_end_text(b):
+    """(how the boot ended, as words; False if it didn't end cleanly)."""
+    if b["index"] == 0:
+        return "still running", True
+    clean, mono, _last = boot_end(b["id"])
+    return ("shut down or restarted after %s" % duration(mono) if clean else
+            "power lost (or the device hung) after %s: no shutdown in the log; its last entry is at %s" %
+            (duration(mono), time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(b["last"])))), clean
 
 
 def diagnostics_text(wifi):
@@ -3553,17 +3782,28 @@ def diagnostics_text(wifi):
         out += ["---- " + title, read_text(path).rstrip() or "(empty)", ""]
     try:
         for name in sorted(os.listdir(RUN_DIR)):
-            if name.endswith((".status", ".latency", ".modes")):
+            if name.endswith((".status", ".latency", ".modes", ".rec")):
                 out += ["---- " + name, read_text(os.path.join(RUN_DIR, name)).rstrip(), ""]
     except OSError:
         pass
     out += ["---- Wi-Fi", "%s; network %s, country %s, %s" % (
         re.sub(r"<[^>]+>", "", html.unescape(wifi_state_text())), wifi["ssid"] or "-", wifi["country"] or "-",
         "password set" if wifi["psk"] else "no password"), ""]
-    out += ["---- ip addr", run("ip", "addr").stdout, "---- services",
-            run("systemctl", "status", "--no-pager", "-n", "0", "pindi", "pindi-sender", "pindi-web").stdout,
-            "---- log (last 2000 lines)", journal(2000), "---- kernel (last 200 lines)",
-            run("journalctl", "-k", "-b", "--no-pager", "-n", "200", "-o", "short-iso").stdout]
+    rec = recording()
+    out += ["---- Recording", "%s; drive: %s" % (rec["state"], rec["drive_text"])] + [
+        "%s: %s" % (i["name"], i["state"]) for i in rec["inputs"]] + [""]
+    bs = boots(5)
+    out += ["---- boots (newest first; the clock may be wrong without network time)"] + [
+        "%s - %s" % (boot_label(b), boot_end_text(b)[0]) for b in bs] + [""]
+    out += ["---- ip addr", run("ip", "addr").stdout, "---- ip neigh", run("ip", "neigh").stdout, "---- services",
+            run("systemctl", "status", "--no-pager", "-n", "0", "pindi", "pindi-sender", "pindi-web", "pindi-netlog",
+                "pindi-recorder").stdout,
+            "---- log, this boot (last 2000 lines)", journal(2000), "---- kernel, this boot (last 300 lines)",
+            journal(300, only_kernel=True)]
+    prev = [b for b in bs if b["index"] == -1]
+    if prev:
+        out += ["---- log, previous boot (last 2000 lines)", journal(2000, boot=prev[0]["id"]),
+                "---- kernel, previous boot (last 300 lines)", journal(300, boot=prev[0]["id"], only_kernel=True)]
     # SRT addresses in the settings (and in log lines of older versions) may hold their passphrase.
     return re.sub(r"(passphrase=)[^&\s\"']*", r"\1(removed)", "\n".join(out), flags=re.I)
 
@@ -3745,10 +3985,41 @@ def os_update_page(session):
     return page("OS updates", body, session["user"], session["csrf"])
 
 
-def logs_page(session):
-    body = ('<section class="card"><nav class="top"><a href="/">&larr; Back</a><a href="/diagnostics">Download '
-            'diagnostics</a></nav><h2>Log (last 400 lines)</h2><pre class="log">%s</pre></section>' %
-            esc(journal(400)))
+LOG_LINES = [("400", "Last 400 lines"), ("2000", "Last 2000 lines"), ("all", "Everything (up to %d lines)" %
+                                                                         LOG_MAX_LINES)]
+
+
+def logs_page(session, query):
+    q = {k: v[-1] for k, v in query.items() if v}
+    bs = boots()
+    sel = next((b for b in bs if b["id"] == q.get("boot")), bs[0] if bs else None)
+    lines = q.get("lines") if q.get("lines") in dict(LOG_LINES) else "400"
+    kernel, mono = q.get("kernel") == "1", q.get("mono") == "1"
+    text = journal(0 if lines == "all" else int(lines), boot=sel["id"] if sel else "0", kernel=kernel, mono=mono)
+    info = ""
+    if sel:
+        ended, clean = boot_end_text(sel)
+        info = ('<dl><dt>Boot</dt><dd>%s</dd><dt>Ended</dt><dd%s>%s</dd></dl>' % (
+            esc(boot_label(sel)), "" if clean else ' class="warn"', esc(ended)))
+    body = (
+        '<section class="card"><nav class="top"><a href="/">&larr; Back</a><a href="/diagnostics">Download '
+        'diagnostics</a></nav><h2>Log</h2>'
+        '<form method="get" action="/logs"><div class="row"><div><label>Boot</label><select name="boot">%s</select>'
+        '</div><div><label>Show</label><select name="lines">%s</select></div></div>'
+        '<label class="check"><input type="checkbox" name="kernel" value="1"%s> Kernel messages too <span '
+        'class="hint">(network links, USB devices, power)</span></label>'
+        '<label class="check"><input type="checkbox" name="mono" value="1"%s> Times since the boot <span '
+        'class="hint">(instead of the clock)</span></label><button>Show</button></form>%s'
+        '<p class="hint">The log is kept on the memory card, so earlier boots are here after a power cut (at most '
+        'the last 10 s before it are lost). Without network time the clock starts where it stopped, so after a power '
+        'cut the times can be behind: the times since the boot are always right. The network log '
+        '(<code>pindi-netlog</code>) has the links, addresses, other devices heard and address conflicts.</p>'
+        '<pre class="log">%s</pre></section>' % (
+            "".join('<option value="%s"%s>%s</option>' % (b["id"], " selected" if b is sel else "",
+                                                          esc(boot_label(b))) for b in bs),
+            "".join('<option value="%s"%s>%s</option>' % (v, " selected" if v == lines else "", t)
+                    for v, t in LOG_LINES),
+            " checked" if kernel else "", " checked" if mono else "", info, esc(text) or "(no entries)"))
     return page("Log", body, session["user"], session["csrf"])
 
 
@@ -3941,6 +4212,331 @@ def os_update_overdue():
     return time.time() - last_package_update() > OS_UPDATE_OVERDUE_DAYS * 86400
 
 
+# ---------------------------------------------------------------- network log (--netlog)
+
+# pindi-netlog.service: the network as this device saw it, in the journal. The journal is kept on the card (synced
+# every 10 s), so after a show, even one ended by pulling the plug, the log tells why a device could not be
+# reached. Logged when it changes: each wired link (speed, duplex), the addresses, the NDI sources found. From ARP,
+# listened to on the cable: the other devices and the subnets they use, and any other device using this device's
+# address (a probe for it, as RFC 5227 does, is sent now and then: the only traffic of its own). Every 5 minutes a
+# line says the device is still running, so the log shows about when the power went.
+ETH_P_ARP = 0x0806
+NETLOG_POLL = 5  # links, addresses, NDI sources: checked this often (s)
+NETLOG_PROBE = 60  # this device's address probed for others using it
+NETLOG_ALIVE = 300
+NETLOG_HOSTS_MAX = 1024
+
+
+def mac_text(b):
+    return ":".join("%02x" % x for x in b)
+
+
+def link_text(name):
+    """eth0's link as words: what someone at the switch would want to know."""
+    base = "/sys/class/net/" + name
+    if not int(read_text(base + "/flags", "0").strip() or "0", 16) & 1:
+        return "switched off"
+    if read_text(base + "/carrier").strip() != "1":
+        return "no link (no cable, the other end is off, or the two ends can't agree on a speed)"
+    speed, duplex = read_text(base + "/speed").strip(), read_text(base + "/duplex").strip()
+    return "link up%s%s" % (", %s Mbit/s" % speed if speed and speed != "-1" else "",
+                            " %s duplex" % duplex if duplex and duplex != "unknown" else "")
+
+
+def eee_text(name):
+    """Energy Efficient Ethernet on the link (some switches and PHYs drop traffic with it), "" if unknown."""
+    m = re.search(r"EEE status:\s*(.+)", run("/usr/sbin/ethtool", "--show-eee", name).stdout
+                  if os.path.exists("/usr/sbin/ethtool") else "")
+    return "EEE %s" % m.group(1).strip() if m else ""
+
+
+def iface_driver(name):
+    try:
+        return os.path.basename(os.readlink("/sys/class/net/%s/device/driver" % name))
+    except OSError:
+        return "?"
+
+
+class NetLog:
+    def __init__(self):
+        self.links, self.link_up_at, self.addrs, self.sources = {}, {}, None, None
+        self.carrier = {}  # iface -> the kernel's carrier_changes count at the last check
+        self.rounds = {}  # iface -> {"asked": {ip}, "answered": {ip}, "t": time}: the last two-way check
+        self.reach = {}  # iface -> its result as last logged
+        self.hosts = {}  # (iface, ip) -> mac (bytes)
+        self.new_hosts = []
+        self.summary = {}  # iface -> text last logged
+        self.warned = {}  # (what, key) -> time last logged
+        self.no_dhcp = set()
+        self.throttle = None
+
+    def say(self, msg):
+        log(msg)
+
+    def once_per(self, key, seconds):
+        """True if key was not logged in the last seconds (repeated warnings are kept down)."""
+        now = time.monotonic()
+        if now - self.warned.get(key, -1e9) < seconds:
+            return False
+        self.warned[key] = now
+        return True
+
+    def own(self):
+        """{iface: (mac bytes, [IPv4Interface])} for the wired and Wi-Fi interfaces."""
+        out = {}
+        try:
+            data = json.loads(run("ip", "-j", "-4", "addr").stdout or "[]")
+        except ValueError:
+            data = []
+        addrs = {d.get("ifname"): [ipaddress.IPv4Interface("%s/%s" % (a["local"], a["prefixlen"]))
+                                   for a in d.get("addr_info", []) if a.get("family") == "inet"] for d in data}
+        for name in ether_interfaces() + wifi_interfaces():
+            mac = read_text("/sys/class/net/%s/address" % name).strip()
+            try:
+                out[name] = (bytes.fromhex(mac.replace(":", "")), addrs.get(name, []))
+            except ValueError:
+                pass
+        return out
+
+    def check_links(self, own):
+        now = time.monotonic()
+        for name in own:
+            if name in wifi_interfaces():
+                continue
+            text = link_text(name)
+            # The kernel counts every link change: flaps between two checks (a link that came up at 10 Mbit/s and
+            # went down again, a bad cable or switch port) are seen too.
+            changes = int(read_text("/sys/class/net/%s/carrier_changes" % name, "0").strip() or 0)
+            before = self.carrier.get(name)
+            self.carrier[name] = changes
+            seen = 1 if self.links.get(name) not in (None, text) else 0
+            if before is not None and changes - before > seen:
+                self.say("%s: the link went down and up again %d time%s in the last %d s (cable, switch port or "
+                         "speed negotiation)" % (name, (changes - before - seen + 1) // 2,
+                                                 "" if (changes - before - seen + 1) // 2 == 1 else "s", NETLOG_POLL))
+            if self.links.get(name) != text:
+                eee = eee_text(name) if text.startswith("link up") else ""
+                self.say("%s: %s%s" % (name, text, " (%s)" % eee if eee else ""))
+                self.links[name] = text
+                self.link_up_at[name] = now if text.startswith("link up") else None
+                self.no_dhcp.discard(name)
+        gone = set(self.links) - set(own)
+        for name in gone:
+            self.say("%s: gone (the adapter was unplugged)" % name)
+            self.links.pop(name, None)
+
+    def check_addresses(self, own):
+        cfg = read_network_config()
+        addrs = {n: sorted(str(a) for a in v[1]) for n, v in own.items()}
+        if addrs != self.addrs:
+            how = "DHCP" if cfg["dhcp"] else "static %s/%s%s" % (
+                cfg["address"], cfg["prefix"], ", gateway %s" % cfg["gateway"] if cfg["gateway"] else ", no gateway")
+            self.say("addresses: %s (wired setting: %s)" % (
+                "; ".join("%s %s" % (n, ", ".join(a) or "none") for n, a in sorted(addrs.items())), how))
+            self.addrs = addrs
+        if cfg["dhcp"]:  # a link without an address from DHCP: no DHCP server on this network?
+            for name, up in self.link_up_at.items():
+                if up and time.monotonic() - up > 30 and not addrs.get(name) and name not in self.no_dhcp:
+                    self.say("%s: no address from DHCP after 30 s with the link up: is there a DHCP server on this "
+                             "network? (Set a static address for a network without one.)" % name)
+                    self.no_dhcp.add(name)
+
+    def check_sources(self):
+        srcs = {s["name"]: s["ip"] for s in visible_sources()}
+        if self.sources is None:
+            self.say("NDI sources found: %d%s" % (len(srcs), ": " + ", ".join(
+                "%s (%s)" % (n, ip) for n, ip in sorted(srcs.items())) if srcs else ""))
+        elif srcs != self.sources:
+            added = ["+ %s (%s)" % (n, srcs[n]) for n in sorted(set(srcs) - set(self.sources))]
+            removed = ["- %s" % n for n in sorted(set(self.sources) - set(srcs))]
+            self.say("NDI sources: %s; %d now" % (", ".join(added + removed) or "addresses changed", len(srcs)))
+        self.sources = srcs
+
+    def arp(self, data, ifname, own):
+        if len(data) < 42 or data[12:14] != b"\x08\x06" or data[14:20] != b"\x00\x01\x08\x00\x06\x04":
+            return
+        op = struct.unpack("!H", data[20:22])[0]
+        sha, spa, tpa = data[22:28], ipaddress.IPv4Address(data[28:32]), ipaddress.IPv4Address(data[38:42])
+        mine = own.get(ifname)
+        if not mine or sha == mine[0]:
+            return
+        my_ips = {a.ip for a in mine[1]}
+        rnd = self.rounds.get(ifname)
+        if op == 2 and tpa in my_ips and rnd and str(spa) in rnd["asked"]:
+            rnd["answered"].add(str(spa))  # it answered this device: traffic goes both ways
+        if spa in my_ips:
+            if self.once_per(("conflict", str(spa), sha), 60):
+                self.say("%s: ADDRESS CONFLICT: %s, this device's address, is also used by %s (ARP %s). Devices may "
+                         "reach that one instead of this one: give one of them another address." %
+                         (ifname, spa, mac_text(sha), "reply" if op == 2 else "request"))
+            return
+        if int(spa) == 0:
+            if tpa in my_ips and self.once_per(("probe", str(tpa), sha), 300):
+                self.say("%s: %s is checking whether %s (this device's address) is free: another device may be "
+                         "about to use it" % (ifname, mac_text(sha), tpa))
+            return
+        key = (ifname, str(spa))
+        old = self.hosts.get(key)
+        if old is None and len(self.hosts) < NETLOG_HOSTS_MAX:
+            self.hosts[key] = sha
+            self.new_hosts.append((ifname, spa, sha))
+        elif old is not None and old != sha:
+            self.hosts[key] = sha
+            if self.once_per(("moved", str(spa)), 300):
+                self.say("%s: %s is now at %s (was %s): a replaced device, or two devices with the same address" %
+                         (ifname, spa, mac_text(sha), mac_text(old)))
+
+    def flush_hosts(self):
+        if not self.new_hosts:
+            return
+        by_if = {}
+        for ifname, ip, mac in self.new_hosts:
+            by_if.setdefault(ifname, []).append("%s (%s)" % (ip, mac_text(mac)))
+        for ifname, items in by_if.items():
+            for i in range(0, len(items), 16):
+                self.say("%s: devices heard on the network: %s" % (ifname, ", ".join(items[i:i + 16])))
+        self.new_hosts = []
+
+    def subnets(self, own):
+        """Which subnets the other devices use (as /24, their masks aren't known), against this device's own."""
+        for ifname, (_mac, mine) in own.items():
+            ips = [ipaddress.IPv4Address(ip) for (i, ip) in self.hosts if i == ifname]
+            if not ips:
+                continue
+            groups = {}
+            for ip in ips:
+                net = ipaddress.IPv4Network("%s/24" % ip, strict=False)
+                groups[net] = groups.get(net, 0) + 1
+            text = ", ".join("%d on %s" % (n, net) for net, n in sorted(groups.items(), key=lambda g: -g[1]))
+            same = sum(1 for ip in ips if any(ip in a.network for a in mine))
+            line = "%s: devices heard: %s; this device: %s, %d device%s heard in its subnet" % (
+                ifname, text, ", ".join(str(a) for a in mine) or "no address", same, "" if same == 1 else "s")
+            if self.summary.get(ifname) != line:
+                self.summary[ifname] = line
+                self.say(line)
+                if mine and not same:
+                    self.say("%s: WARNING: no other device heard in this device's subnet (%s), they use %s: check "
+                             "this device's IP address and subnet mask" % (
+                                 ifname, ", ".join(str(a.network) for a in mine),
+                                 ", ".join(str(n) for n in sorted(groups, key=lambda g: -groups[g])[:3])))
+
+    def probe(self, sock, own):
+        """ARP probes for this device's addresses (sender 0.0.0.0, RFC 5227): another device using one answers.
+        And a two-way check: up to 4 devices heard in this device's subnet are asked for their address (ARP, from
+        this device's): if this device hears the network but none of them answers, it isn't heard - the switch may
+        be blocking it (port security, MAC filtering, a VLAN), or the link works one way only."""
+        for ifname, (mac, mine) in own.items():
+            if not mine or not link_text(ifname).startswith("link up"):
+                continue
+            for a in mine:
+                frame = (b"\xff" * 6 + mac + b"\x08\x06" + b"\x00\x01\x08\x00\x06\x04\x00\x01" + mac + b"\x00" * 4 +
+                         b"\x00" * 6 + a.ip.packed)
+                try:
+                    sock.sendto(frame, (ifname, 0))
+                except OSError:
+                    pass
+            peers = [(ip, a) for (i, ip) in self.hosts if i == ifname for a in mine
+                     if ipaddress.IPv4Address(ip) in a.network and ipaddress.IPv4Address(ip) != a.ip]
+            peers = peers[-4:]  # the last ones first heard
+            self.rounds[ifname] = {"asked": {ip for ip, _a in peers}, "answered": set(), "t": time.monotonic()}
+            for ip, a in peers:
+                frame = (b"\xff" * 6 + mac + b"\x08\x06" + b"\x00\x01\x08\x00\x06\x04\x00\x01" + mac + a.ip.packed +
+                         b"\x00" * 6 + ipaddress.IPv4Address(ip).packed)
+                try:
+                    sock.sendto(frame, (ifname, 0))
+                except OSError:
+                    pass
+
+    def check_reach(self):
+        """The two-way check's result, 5 s after asking; logged when it changes."""
+        for ifname, rnd in self.rounds.items():
+            if not rnd["asked"] or time.monotonic() - rnd["t"] < 5 or rnd.get("done"):
+                continue
+            rnd["done"] = True
+            ok = bool(rnd["answered"])
+            if ok:
+                line = "%s: two-way traffic works: %d of %d devices asked answered (%s)" % (
+                    ifname, len(rnd["answered"]), len(rnd["asked"]), ", ".join(sorted(rnd["answered"])))
+            else:
+                line = ("%s: WARNING: none of the %d devices asked in this subnet answered (%s): this device hears the "
+                        "network but isn't heard. The switch may be blocking it (port security, MAC filtering, a "
+                        "VLAN), another device may have its address, or the link works one way only" %
+                        (ifname, len(rnd["asked"]), ", ".join(sorted(rnd["asked"]))))
+            if self.reach.get(ifname) != ok:  # changes only: not a line a minute
+                self.say(line)
+                self.reach[ifname] = ok
+
+    def alive(self):
+        m = metrics()
+        t = m["throttled"]
+        now = [name for bit, name in _THROTTLE if t & (1 << bit)]
+        past = [name for bit, name in _THROTTLE if t & (1 << (bit + 16)) and not t & (1 << bit)]
+        rec = read_kv(RUN_DIR + "/rec.status").get("state", "")
+        self.say("alive: up %s, CPU %s °C, load %.1f, %s, %s, network %s, NDI sources %d%s" % (
+            duration(m["uptime"]), m["cpu_temp"], m["load"],
+            "power/cooling now: %s" % ", ".join(now) if now else "power/cooling OK" + (
+                " (since boot: %s)" % ", ".join(past) if past else ""),
+            "; ".join("%s %s" % (n, s) for n, s in sorted(self.links.items())) or "no wired interface",
+            TRAFFIC.text(), len(self.sources or {}), ", recording: %s" % rec if rec else ""))
+
+    def check_throttle(self):
+        t = throttled() & 0xF
+        if self.throttle is not None and t != self.throttle:
+            names = [name for bit, name in _THROTTLE if t & (1 << bit)]
+            self.say("power/cooling: %s" % (", ".join(names) if names else "OK again"))
+        self.throttle = t
+
+
+def netlog_main():
+    nl = NetLog()
+    TRAFFIC.start()
+    own = nl.own()
+    nl.say("network log: %s" % "; ".join("%s (%s, %s)" % (n, iface_driver(n), mac_text(v[0]))
+                                          for n, v in sorted(own.items())))
+    try:
+        sock = socket.socket(socket.AF_PACKET, socket.SOCK_RAW, socket.htons(ETH_P_ARP))
+    except OSError as e:
+        sock = None
+        nl.say("network log: cannot listen to ARP (%s): no address conflicts or other devices in this log" % e)
+    last = {"poll": 0, "hosts": 0, "summary": 0, "probe": 0, "alive": time.monotonic()}
+    while True:
+        now = time.monotonic()
+        if now - last["poll"] >= NETLOG_POLL:
+            before = nl.addrs
+            own = nl.own()
+            nl.check_links(own)
+            nl.check_addresses(own)
+            nl.check_sources()
+            nl.check_throttle()
+            if nl.addrs != before:
+                last["probe"] = 0  # a new address: probed now
+            last["poll"] = now
+        if sock and now - last["probe"] >= NETLOG_PROBE:
+            nl.probe(sock, own)
+            last["probe"] = now
+        if now - last["hosts"] >= 10:
+            nl.flush_hosts()
+            last["hosts"] = now
+        nl.check_reach()
+        if now - last["summary"] >= 30:
+            nl.subnets(own)
+            last["summary"] = now
+        if now - last["alive"] >= NETLOG_ALIVE:
+            nl.alive()
+            last["alive"] = now
+        if not sock:
+            time.sleep(1)
+            continue
+        r, _w, _x = select.select([sock], [], [], 1)
+        if r:
+            try:
+                data, addr = sock.recvfrom(2048)
+            except OSError:
+                continue
+            if addr[2] != socket.PACKET_OUTGOING:
+                nl.arp(data, addr[0], own)
+
+
 # ---------------------------------------------------------------- broker (root): the only part that changes things
 
 BROKER_MAX = UPDATE_MAX * 4 // 3 + 4 * BODY_MAX  # an update package is the largest request
@@ -4094,6 +4690,7 @@ ACTIONS = {
     "/update": lambda s, f: act_update(f), "/os-update": lambda s, f: act_os_update_now(),
     "/api-token": lambda s, f: act_api_token(), "/restart": lambda s, f: _restart(s),
     "/reboot": lambda s, f: _reboot(s), "/tls": lambda s, f: act_tls(f), "/tls/self": lambda s, f: act_tls_self(),
+    "/recording": lambda s, f: act_recording(f), "/recording/eject": lambda s, f: act_eject(),
 }
 
 
@@ -4372,7 +4969,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if path == "/":
             return self.send(200, dashboard(s))
         if path == "/logs":
-            return self.send(200, logs_page(s))
+            return self.send(200, logs_page(s, urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)))
         if path == "/os-update":
             return self.send(200, os_update_page(s))
         if path == "/update":
@@ -4403,6 +5000,10 @@ class Handler(http.server.BaseHTTPRequestHandler):
             for n, conf in configured_inputs(read_env()).items():
                 if conf.get("ENABLED") == "1":
                     st["in%d.state" % n] = read_kv("%s/in%d.status" % (RUN_DIR, n)).get("state", "starting")
+            rec = recording()
+            st["rec.state"], st["rec.drive"] = rec["state"], rec["drive_text"]
+            for i in rec["inputs"]:
+                st["in%d.rec" % i["slot"]] = i["state"]
             return self.send(200, json.dumps(st), "application/json")
         self.send(404, "Not found", "text/plain")
 
@@ -4564,6 +5165,8 @@ def main():
         return broker_main()
     if "--guard" in sys.argv:
         return guard_main(sys.argv[sys.argv.index("--guard") + 1:])
+    if "--netlog" in sys.argv:
+        return netlog_main()
     if os.geteuid() == 0:
         log("warning: the front end is running as root; it is meant to run as %s (pindi-web.service)" % WEB_USER)
     TRAFFIC.start()

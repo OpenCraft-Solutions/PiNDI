@@ -1,0 +1,34 @@
+[Unit]
+Description=PiNDI recording to a USB drive
+# Started by pindi-usb@.service once the drive is mounted at /media/pindi; stops when it is unmounted.
+BindsTo=media-pindi.mount
+After=media-pindi.mount pindi-sender.service
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+# Unprivileged, as the sender: reads its shared memory in /run/pindi; the encoder is open to the video group.
+User=pindi-media
+Group=pindi-media
+EnvironmentFile=-/etc/default/pindi
+ExecStart=/usr/local/bin/pindi-recorder
+RuntimeDirectory=pindi
+RuntimeDirectoryPreserve=yes
+Restart=on-failure
+RestartSec=2
+RestartSteps=5
+RestartMaxDelaySec=30
+# Closing the files (synced) takes a moment on a slow drive.
+TimeoutStopSec=30
+NoNewPrivileges=yes
+ProtectSystem=strict
+ReadWritePaths=/media/pindi
+ProtectHome=yes
+PrivateTmp=yes
+PrivateNetwork=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictNamespaces=yes
+LockPersonality=yes
+RestrictAddressFamilies=AF_UNIX

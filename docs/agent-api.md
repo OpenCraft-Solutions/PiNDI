@@ -76,7 +76,24 @@ in 10 minutes). The token is the device's single API token, the same one shown i
  }],
  "sources": [                          // every NDI source this device sees
   {"name": "STUDIO-A (CAM 2)", "stream": "CAM 2", "ip": "192.168.1.21"}
- ]
+ ],
+ "recording": {                        // recording to a USB drive (agent 1.8.0; absent before)
+  "enabled": true,                     // the setting: record when a drive is plugged in
+  "available": true,                   // false on a Pi 5 (no H.264 encoder)
+  "state": "ready",                    // or "off", "no USB drive: plug one in to record", "the drive is full:
+                                       // recording stopped", ...
+  "drive": {                           // null without a drive
+   "model": "SanDisk Cruzer Dial", "label": "ESD-USB", "filesystem": "vfat",  // vfat, exfat, ntfs, ext4
+   "size": 31993102336, "free": 26407665664
+  },
+  "inputs": [{
+   "slot": 1, "name": "CAMERA_2", "record": true,  // record: the input's setting
+   "state": "recording (00:12:31) · 2026-11-08_09-30-00_CAMERA_2.ts · 912 MB · 9.8 Mbit/s",
+                                       // or "waiting for the input", "no signal", "not recorded", ...
+   "file": "2026-11-08_09-30-00_CAMERA_2.ts",  // the file being written ("" when not recording)
+   "bytes": 912000000, "seconds": 751
+  }]
+ }
 }
 ```
 

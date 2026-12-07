@@ -30,17 +30,25 @@ unit_exists() { [ -n "$(systemctl list-unit-files --no-legend "$1" 2>/dev/null)"
 step "Stopping and removing the PiNDI services"
 # The configuration guard first (the broker's check, and at boot): it would put PiNDI's boot files back.
 for u in pindi-webd.service pindi-guard.service pindi.service pindi-sender.service pindi-web.service \
-         pindi-reboot.timer pindi-os-update.timer pindi-os-update.service pindi-reboot.service; do
+         pindi-reboot.timer pindi-os-update.timer pindi-os-update.service pindi-reboot.service \
+         pindi-netlog.service pindi-recorder.service; do
     systemctl disable --now "$u" >/dev/null 2>&1 || true
 done
+# A recordings drive: closed and unmounted (it can be unplugged afterwards).
+rm -f /etc/udev/rules.d/90-pindi-usb.rules
+udevadm control --reload >/dev/null 2>&1 || true
+systemctl stop 'pindi-usb@*.service' >/dev/null 2>&1 || true
+if mountpoint -q /media/pindi; then umount /media/pindi || umount -l /media/pindi; fi
+rmdir /media/pindi 2>/dev/null || true
 rm -f /etc/systemd/system/pindi.service /etc/systemd/system/pindi-sender.service \
       /etc/systemd/system/pindi-web.service /etc/systemd/system/pindi-webd.service /etc/systemd/system/pindi-reboot.timer \
       /etc/systemd/system/pindi-reboot.service /etc/systemd/system/pindi-os-update.timer \
       /etc/systemd/system/pindi-os-update.service /etc/systemd/system/pindi-drivers.service \
-      /etc/systemd/system/pindi-guard.service /run/pindi-guard.lock
-rm -f /usr/local/bin/pindi-player /usr/local/bin/pindi-sender /etc/pam.d/pindi-web
+      /etc/systemd/system/pindi-guard.service /etc/systemd/system/pindi-netlog.service \
+      /etc/systemd/system/pindi-recorder.service /etc/systemd/system/pindi-usb@.service /run/pindi-guard.lock
+rm -f /usr/local/bin/pindi-player /usr/local/bin/pindi-sender /usr/local/bin/pindi-recorder /etc/pam.d/pindi-web
 rm -rf /usr/local/lib/pindi /usr/share/pindi /etc/pindi /var/lib/pindi /var/lib/pindi-media /run/pindi \
-       /run/pindi-ctl /run/pindi-web /run/pindi-webd
+       /run/pindi-ctl /run/pindi-web /run/pindi-webd /run/pindi-usb
 rm -f /etc/default/pindi /var/log/pindi-update.log /var/log/pindi-os-update.log
 for u in pindi-media pindi-web; do
     if id "$u" >/dev/null 2>&1; then userdel "$u" || true; fi

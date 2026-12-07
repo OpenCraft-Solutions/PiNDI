@@ -72,7 +72,8 @@ trap rollback ERR
 # Files edited on Windows get CRLF line endings; normalise the ones we use.
 sed -i 's/\r$//' "$SRC/pindi-player.c" "$SRC/pindi.service" "$SRC/pindi.conf" \
     "$SRC/pindi-web.py" "$SRC/pindi-web.service" "$SRC/pindi-webd.service" "$SRC/pindi-sender.c" \
-    "$SRC/pindi-sender.service" "$SRC/pindi-guard.service"
+    "$SRC/pindi-sender.service" "$SRC/pindi-guard.service" "$SRC/pindi-recorder.c" "$SRC/pindi-recorder.service" \
+    "$SRC/pindi-netlog.service" "$SRC/pindi-usb@.service" "$SRC/pindi-usb.sh" "$SRC/90-pindi-usb.rules"
 
 MODEL=$(tr -d '\0' < /proc/device-tree/model 2>/dev/null || true)
 echo "Model: $MODEL"
@@ -115,6 +116,9 @@ if grep -qE "Raspberry Pi (5|500)|Compute Module 5" /proc/device-tree/model 2>/d
 fi
 OPTIONAL_PACKAGES+=("libsrt1.5-gnutls|libsrt1.4-gnutls")
 OPTIONAL_WHY+=("SRT streams can't be sent or received")
+# Recording to a USB drive: its file system is checked (and repaired) before it is mounted.
+OPTIONAL_PACKAGES+=("exfatprogs" "dosfstools")
+OPTIONAL_WHY+=("exFAT recording drives are not checked before use" "FAT32 recording drives are not checked before use")
 if [ "$OFFLINE" -eq 1 ]; then
     step "Checking packages (offline)"
     MISSING=()
@@ -229,8 +233,11 @@ gcc -O2 -Wall $HARDEN $CPU_FLAGS -pthread -o "$TMP/pindi-player" "$SRC/pindi-pla
     $(pkg-config --libs libdrm freetype2) -ljpeg -lasound -lm -ldl
 gcc -O2 -Wall $HARDEN $CPU_FLAGS -pthread -o "$TMP/pindi-sender" "$SRC/pindi-sender.c" \
     -I/usr/local/include/ndi -lturbojpeg -lasound -lm -ldl
+# Recording to a USB drive: no NDI, only the sender's shared memory and the hardware H.264 encoder.
+gcc -O2 -Wall $HARDEN $CPU_FLAGS -pthread -o "$TMP/pindi-recorder" "$SRC/pindi-recorder.c"
 put "$TMP/pindi-player" /usr/local/bin/pindi-player 755
 put "$TMP/pindi-sender" /usr/local/bin/pindi-sender 755
+put "$TMP/pindi-recorder" /usr/local/bin/pindi-recorder 755
 
 install -d /usr/share/pindi /etc/pindi
 put "$SRC/Splash.jpg" /usr/share/pindi/splash.jpg 644
@@ -351,6 +358,19 @@ fi
 # Outgoing NDI streams from capture devices: does nothing until enabled in the web UI.
 put "$SRC/pindi-sender.service" /etc/systemd/system/pindi-sender.service 644
 
+# Recording to a USB drive: a USB drive with a file system (udev rule) is checked and mounted at /media/pindi by
+# pindi-usb@<partition>.service, which starts pindi-recorder. One drive at a time; never the system's own disk.
+put "$SRC/pindi-recorder.service" /etc/systemd/system/pindi-recorder.service 644
+put "$SRC/pindi-usb@.service" /etc/systemd/system/pindi-usb@.service 644
+put "$SRC/pindi-usb.sh" /usr/local/lib/pindi/pindi-usb 755
+put "$SRC/90-pindi-usb.rules" /etc/udev/rules.d/90-pindi-usb.rules 644
+install -d -m 755 /media/pindi
+udevadm control --reload >/dev/null 2>&1 || true
+
+# The network as the device saw it (links, addresses, other devices and address conflicts, NDI sources), in the
+# journal: why a device could not be reached, found out afterwards.
+put "$SRC/pindi-netlog.service" /etc/systemd/system/pindi-netlog.service 644
+
 # NDI sends each video frame as a burst of UDP packets, one burst per receiver. The 208 KB default
 # socket buffer overflows with two receivers at 1080p: the kernel drops packets and every receiver's
 # audio stalls for a second or two while they are resent. Device settings can turn this off
@@ -425,7 +445,8 @@ EOF
 systemctl try-restart systemd-resolved.service || true
 
 systemctl daemon-reload
-systemctl enable pindi.service pindi-webd.service pindi-web.service pindi-sender.service pindi-guard.service
+systemctl enable pindi.service pindi-webd.service pindi-web.service pindi-sender.service pindi-guard.service \
+    pindi-netlog.service
 
 # ---------------------------------------------------------------- boot speed
 step "Optimising boot ($BOOT)"
@@ -589,11 +610,20 @@ cat > /etc/systemd/system.conf.d/pindi-watchdog.conf <<'EOF'
 RuntimeWatchdogSec=15s
 RebootWatchdogSec=2min
 EOF
+# The journal is kept on the card (Raspberry Pi OS keeps it in RAM only, 40-rpi-volatile-storage.conf, which this
+# file overrides): the log of a show is still there after the power was cut, to be read back at home. Synced every
+# 10 s, so at most the last 10 s before a power cut are lost.
 cat > /etc/systemd/journald.conf.d/pindi.conf <<'EOF'
 [Journal]
+Storage=persistent
+SyncIntervalSec=10s
 SystemMaxUse=64M
 RuntimeMaxUse=32M
 EOF
+install -d -m 2755 -g systemd-journal /var/log/journal
+# From now on (a reboot would do it too): to the card, with what is in RAM so far.
+systemctl restart systemd-journald.service >/dev/null 2>&1 || true
+journalctl --flush >/dev/null 2>&1 || true
 
 # cloud-init (Raspberry Pi Imager settings) has already done its job on first boot.
 if [ -d /etc/cloud ]; then
@@ -633,9 +663,13 @@ systemctl disable systemd-networkd-wait-online.service >/dev/null 2>&1 || true
 # web UI: timesyncd rotates through all of them, so a DHCP-advertised server that
 # doesn't answer no longer leaves the clock unsynced (latency figures need it).
 install -d /etc/systemd/timesyncd.conf.d
+# Without network time (a show network with no internet) the clock starts at boot from the time timesyncd last
+# saved: every minute (Raspberry Pi OS: 5 minutes), so a power cut sets it back by at most a minute and log times
+# and recording names stay in order.
 cat > /etc/systemd/timesyncd.conf.d/pindi.conf <<'EOF'
 [Time]
 NTP=0.debian.pool.ntp.org 1.debian.pool.ntp.org 2.debian.pool.ntp.org 3.debian.pool.ntp.org
+SaveIntervalSec=60
 EOF
 systemctl restart systemd-timesyncd.service || true
 for u in NetworkManager.service NetworkManager-dispatcher.service; do
