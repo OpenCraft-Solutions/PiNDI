@@ -1,0 +1,34 @@
+[Unit]
+Description=PiNDI network log (links, addresses, address conflicts, NDI sources) for the journal
+# Read-only: it listens to ARP on the cable and reads the device's state; the only traffic of its own is an ARP
+# probe for this device's own address now and then. After the player, so it never delays the picture.
+After=network.target pindi.service
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+User=pindi-web
+Group=pindi-web
+ExecStart=/usr/bin/python3 /usr/local/lib/pindi/pindi-web.py --netlog
+SyslogIdentifier=pindi-netlog
+# Only to listen to (and probe with) ARP.
+AmbientCapabilities=CAP_NET_RAW
+CapabilityBoundingSet=CAP_NET_RAW
+Restart=always
+RestartSec=5
+RestartSteps=5
+RestartMaxDelaySec=60
+Nice=10
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictNamespaces=yes
+LockPersonality=yes
+RestrictAddressFamilies=AF_UNIX AF_NETLINK AF_PACKET AF_INET
+
+[Install]
+WantedBy=multi-user.target

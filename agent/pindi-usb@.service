@@ -1,0 +1,14 @@
+[Unit]
+Description=PiNDI: USB drive %I for recordings
+# Started by 90-pindi-usb.rules when a USB drive with a file system appears (also at boot); stopped when it is
+# pulled out. Checks the file system, mounts it at /media/pindi and starts pindi-recorder.service.
+BindsTo=dev-%i.device
+After=dev-%i.device local-fs.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+# A file system check of a large drive takes a while.
+TimeoutStartSec=15min
+ExecStart=/usr/local/lib/pindi/pindi-usb mount %I
+ExecStop=/usr/local/lib/pindi/pindi-usb umount %I

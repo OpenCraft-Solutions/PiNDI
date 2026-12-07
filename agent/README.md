@@ -9,8 +9,14 @@ PiNDI turns a Raspberry Pi into an NDI display decoder and encoder:
   streams, with their audio, and so are HDMI-to-CSI-2 bridges (TC358743) on a
   camera connector. A Pi 3 or 4 can send them as H.264 RTP or SRT instead:
   free, low delay and low bandwidth, without the NDI Advanced SDK.
+- **Recording:** a Pi 3 or 4 records its own inputs to a USB drive by itself,
+  and is simply switched off when the show is over. See
+  [Recording to a USB drive](#recording-to-a-usb-drive).
 - **Web interface:** everything is set up from a browser, with a token HTTP API
   for control systems.
+- **A log that survives a power cut**, with the network as the device saw it,
+  to find out at home why something didn't work at the venue. See
+  [Reading the log after a show](#reading-the-log-after-a-show).
 
 It boots straight to a splash screen (under a second after the kernel) that
 shows the device's IP address, serial number and what it is waiting for.
@@ -141,9 +147,9 @@ and longer explanations under **More info**.
 | --- | --- |
 | Overview | Device: IP address, live network traffic, CPU temperature and load, under-voltage and throttling warnings, software version (**More details**: NDI SDK, serial, model, clock, OS updates). What each output shows and each input sends. |
 | Outputs | Per output: live preview of the screen, state, latency, format and audio. Settings: stream (NDI, H.264 RTP or SRT), source IP, backup stream, receive quality (full or low-bandwidth preview), display mode, rotation (0/180°), mirroring, display standby, audio output and delay. **Identify** shows "Output n" on that screen for 15 s. The NDI sources on the network, each with a **Use** button. |
-| Inputs | Camera connectors (HDMI bridges and their I2S audio). Per capture device or bridge: an optional **Preview** (a still every 2 s while the page is open, also with no receivers; remembered per browser), send on/off, stream name, capture mode, codec (Full NDI, NDI\|HX, H.264 RTP or SRT, with its address and bit rate), audio on/off, audio timing |
+| Inputs | Camera connectors (HDMI bridges and their I2S audio). Per capture device or bridge: an optional **Preview** (a still every 2 s while the page is open, also with no receivers; remembered per browser), send on/off, stream name, capture mode, codec (Full NDI, NDI\|HX, H.264 RTP or SRT, with its address and bit rate), audio on/off, audio timing. **Recording to a USB drive**: the drive, what each input records, on/off, which inputs, bit rate, **Stop recording and eject the drive**. |
 | Settings | **Device settings**: device name (NDI name and host name), time zone, NDI Discovery Server, groups and receive transport (TCP or UDP), NDI Advanced SDK licence (vendor name and ID), large network buffers, daily reboot, daily OS updates (off by default), splash options. **Network**: DHCP or static IP, NTP servers; a change undoes itself after 2 minutes unless you press **Keep** at the new address. **Wi-Fi**: off by default (the hardware is switched off in `config.txt`, so the device starts faster); on: one network (name, password, country), address from DHCP, wired stays the preferred route, the first time needs a reboot. **Password**. |
-| System | Identify all screens, restart video, reboot, log viewer, diagnostics download, settings backup; software and OS updates; restore from a backup, reset to defaults. **HTTP API** token and commands. **HTTPS certificate**. |
+| System | Identify all screens, restart video, reboot, log viewer (any recent boot, and how it ended), diagnostics download, settings backup; software and OS updates; restore from a backup, reset to defaults. **HTTP API** token and commands. **HTTPS certificate**. |
 
 ### How outputs behave
 
@@ -378,6 +384,90 @@ Good to know:
 - As for RTP, there is **no discovery and no tally**, and **backup streams**
   are for NDI only.
 
+## Recording to a USB drive
+
+Plug a USB drive into a Pi 3 or 4 and it records its own inputs, by itself:
+every input that is sent (**Send this input** on its card) is recorded, unless
+it is unticked under **Recording to a USB drive** on the Inputs tab. When the
+show is over, pull the plug. There is nothing to start or stop.
+
+- **When:** as soon as the drive is plugged in (also when it is already in at
+  power-up) and the input has a picture. When the HDMI source goes away, the
+  file is closed; when it comes back, a new one starts.
+- **What:** H.264 video from the Pi's hardware encoder (High profile, about
+  10 Mbit/s at 1080p30, about 4.5 GB an hour; set under **Video bit rate**)
+  with the sound as uncompressed 48 kHz stereo PCM (SMPTE 302M), in an MPEG
+  transport stream: `PiNDI/<date>_<time>_<input name>.ts` on the drive. VLC and
+  ffmpeg play them. For an editor, convert first, without re-encoding the
+  video: `ffmpeg -i in.ts -c:v copy -c:a pcm_s16le out.mov`.
+- **Power cuts:** the file is synced to the drive every second, and a
+  transport stream that ends anywhere still plays up to there: at most the
+  last second is lost (tested by cutting the power while recording). FAT and
+  exFAT drives are marked "not cleanly removed" by that; the drive is checked
+  and repaired automatically (`fsck`) every time it is plugged in.
+- **Files:** a new file every 30 minutes, so files stay well under FAT32's
+  4 GB limit, and a damaged file costs at most half an hour. Files are never
+  overwritten: without network time the clock (and so the names) can be up to
+  a minute behind after a power cut.
+- **Drives:** exFAT, FAT32, NTFS or ext4. One drive at a time (the first one
+  plugged in), mounted at `/media/pindi`. A Pi that boots from USB never uses
+  its own disk. Other files on the drive are left alone.
+- **Full:** with 256 MB left, recording stops (nothing is deleted); the
+  Recording card and the log say so.
+- **Removing the drive while running:** press **Stop recording and eject the
+  drive** first. Recording starts again when a drive is plugged in.
+
+Good to know:
+
+- A Pi 5 can't record: it has no H.264 encoder.
+- The hardware encoder manages about 1080p30 in all. A 1080p60 card is
+  recorded at about 30 fps. An input sent as NDI\|HX, RTP or SRT shares the
+  encoder with its own recording, so both get fewer frames: record inputs
+  that are sent as Full NDI, or at 720p.
+- The recorder reads the pictures the sender already decodes for this
+  device's own display, so on a Pi 3 a recorded input is decoded even when
+  no NDI receiver is connected (one CPU core at 1080p30 MJPEG).
+- On a Pi 3B+, Ethernet, the capture card and the drive share one USB 2.0
+  bus: a 1080p30 recording (about 1.3 MB/s) fits beside a Full NDI stream;
+  use a USB 2.0 or 3.0 flash drive that writes at least 10 MB/s.
+
+## Reading the log after a show
+
+The log is kept on the memory card (Raspberry Pi OS keeps it in memory only;
+PiNDI changes that), and written to the card every 10 s. So when something
+didn't work at the venue, bring the device home and look: **System → View
+logs** has every recent boot, and says how each one ended: **shut down or
+restarted**, or **power lost** (with the time of its last entry). **Download
+diagnostics** includes the previous boot's log too.
+
+The network log (`pindi-netlog`) writes down what the network looked like,
+whenever it changes:
+
+- each wired link: up at which speed and duplex (and whether Energy Efficient
+  Ethernet is active), or down (`no link`), flaps between two checks, and USB
+  network adapters coming and going;
+- whether traffic goes **both ways**: every minute a few devices heard in
+  this device's subnet are asked (ARP) for their address. If none answers,
+  `WARNING: ... this device hears the network but isn't heard`: the switch
+  may be blocking it (port security, MAC filtering, a VLAN);
+- the device's addresses, and whether they are static or from DHCP (and if
+  DHCP gave none within 30 s);
+- the other devices heard on the cable (from their ARP traffic) and the
+  subnets they use. If none of them is in this device's subnet, it says so:
+  `WARNING: no other device heard in this device's subnet (192.168.100.0/24),
+  they use 192.168.1.0/24: check this device's IP address`;
+- **address conflicts**: another device using this device's address
+  (`ADDRESS CONFLICT: ... is also used by <MAC>`), checked by an ARP probe
+  every minute;
+- the NDI sources found, and power or cooling problems;
+- every 5 minutes an `alive` line (uptime, temperature, links, traffic,
+  recording), so the log shows about when the power went.
+
+**Times:** a Pi has no battery clock. Without network time (NTP), it starts
+from the time it last saved (every minute), so after a power cut the clock is
+up to a minute behind. Tick **Times since the boot** in the log viewer for
+times that are always right.
+
 ## HTTP API
 
 The token is under **Device settings → HTTP API**. Send it as
@@ -404,7 +494,7 @@ they trust (upload it in Device settings), or a network you trust.
 
 | Request | Body | Does |
 | --- | --- | --- |
-| `GET /api/v1/status` | | Device (with numeric `metrics` and the `update` state), outputs, inputs and visible sources as JSON |
+| `GET /api/v1/status` | | Device (with numeric `metrics` and the `update` state), outputs, inputs, visible sources and `recording` as JSON |
 | `POST /api/v1/outputs/<n>/source` | `{"stream": "CAM 2", "source_ip": "", "backup": ""}` (any subset) | Switches output *n* live and saves it |
 | `GET /api/v1/outputs/<n>/thumb.jpg` | | Output *n*'s current picture (404 for the first few seconds) |
 | `GET /api/v1/inputs/<n>/stream.sdp` | | Input *n*'s SDP file, when it is sent as H.264 RTP |
@@ -444,14 +534,20 @@ always works.
 | `/etc/pindi/api-token` | HTTP API token |
 | `/etc/systemd/network/20-pindi-wired.network` | Network settings |
 | `/etc/wpa_supplicant/wpa_supplicant-wlan0.conf`, `/etc/systemd/network/25-pindi-wifi.network` | Wi-Fi settings (the password is stored only as the derived WPA key) |
-| `/run/pindi/` | Live state from the player and sender (status, previews); root never writes here |
+| `/run/pindi/` | Live state from the player, sender and recorder (status, previews, `rec.status`, `in<n>.rec`); root never writes here |
 | `/run/pindi-ctl/` | Live switches and Identify, from the web interface to the player (root only) |
+| `/media/pindi/PiNDI/` | Recordings, while a USB drive is in |
+| `/run/pindi-usb/drive` | The recordings drive: device, file system, label, model, size |
+| `/etc/udev/rules.d/90-pindi-usb.rules` | A USB drive plugged in starts `pindi-usb@<partition>` |
+| `/var/log/journal/` | The log, kept across power cuts (`/etc/systemd/journald.conf.d/pindi.conf`) |
 
 Services: `pindi` (splash and receiver), `pindi-sender` (outgoing streams),
-`pindi-web` (web interface), `pindi-webd` (the web interface's privileged
-part), `pindi-os-update` (operating-system updates). Logs:
-`journalctl -u pindi -u pindi-sender -u pindi-web -u pindi-webd`, or **View
-logs** in the web interface.
+`pindi-recorder` (recording, while a drive is in), `pindi-usb@<partition>`
+(checks and mounts the drive), `pindi-netlog` (the network log), `pindi-web`
+(web interface), `pindi-webd` (the web interface's privileged part),
+`pindi-os-update` (operating-system updates). Logs:
+`journalctl -u 'pindi*'` (`-b -1` for the boot before), or **View logs** in
+the web interface.
 
 ## Security
 
@@ -512,7 +608,8 @@ logs** in the web interface.
 ## Built for unattended use
 
 - The hardware watchdog reboots a hung system.
-- The journal is capped at 64 MB, so logs never fill the SD card.
+- The journal is kept on the card across power cuts (synced every 10 s) and
+  capped at 64 MB, so logs never fill the SD card.
 - Settings writes are synced to the SD card, so a power cut right after saving
   can't leave an empty file.
 - **Configuration guard:** verified copies of `config.txt`, `cmdline.txt` and
@@ -569,5 +666,16 @@ logs** in the web interface.
   or a firewall blocks the UDP port. "cannot receive SRT: libsrt is not
   installed": run `install.sh` once. "cannot decode HEVC (H.265) here": set
   the sender to H.264.
+- **The device couldn't be reached at the venue, but works at home:** open
+  **View logs**, choose that boot, and look for `pindi-netlog`'s lines: the
+  link (`no link`, or the speed), `WARNING: no other device heard in this
+  device's subnet` (a static address that doesn't fit that network), or
+  `ADDRESS CONFLICT` (another device has its address). The Pi 3B+'s network
+  lights: amber is a gigabit link, green a 10/100 link, so amber alone is
+  normal.
+- **Nothing is recorded:** the Recording card says why: `no USB drive`, a
+  file system it can't use (the log names it), `waiting for the input` (the
+  input isn't sent, or its device isn't plugged in), `no signal`, or the
+  drive is full.
 - **Sending a problem report:** **Download diagnostics** collects the version,
-  settings, status and logs in one file.
+  settings, status and logs (this boot and the one before) in one file.
