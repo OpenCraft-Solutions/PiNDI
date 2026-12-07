@@ -19,6 +19,10 @@
  *                                              ?passphrase=...&latency=<ms>&streamid=... (as for ffmpeg)
  *   PINDI_IN<n>_KBPS=                          rtp, srt: video bit rate in kbit/s (default: about 6 Mbit/s at
  *                                              1080p30)
+ *   PINDI_IN<n>_ANTIFLICKER=60                 USB cameras: their anti-flicker (off, 50, 60, auto); empty = leave
+ *   PINDI_IN<n>_SHUTTER=60                     USB cameras: shutter 1/60 s (any 1/x), auto; empty = leave
+ *   PINDI_IN<n>_DEFLICKER=off                  fast, slow or veryslow: even out LED flicker in the picture
+ *   PINDI_IN<n>_DEFLICKER_STRENGTH=normal      strong or max: for deep flicker (camera_flicker, df_turn)
  *
  * One thread per input: V4L2 capture -> decode workers (MJPEG decode straight to YUV, two threads
  * at HD) -> NDI send, and one for its audio: ALSA capture (48 kHz stereo) -> NDI send.
@@ -1708,7 +1712,105 @@ struct input {
     char csi_why[192];     /* CSI-2 bridge: why there was no picture at the last try (logged on change) */
     int hdmi_rate;         /* CSI-2 bridge: its HDMI source's audio sample rate (LOAD/STORE), 0 = unknown */
     uint64_t thumb_ms;     /* when the last preview was made (the decode workers share it) */
+    int antiflicker;       /* PINDI_IN<n>_ANTIFLICKER: a USB camera's power line frequency (V4L2 menu value:
+                              0 off, 1 50 Hz, 2 60 Hz, 3 auto), -1 = leave the camera's own setting */
+    int shutter;           /* PINDI_IN<n>_SHUTTER: a USB camera's exposure, 1/shutter s; 0 = automatic, -1 = leave */
+    int deflicker_ms;      /* PINDI_IN<n>_DEFLICKER: averaging window, 0 = off */
+    int deflicker_strength; /* PINDI_IN<n>_DEFLICKER_STRENGTH: index in df_strengths */
+    char camctl[160];      /* what the camera's flicker settings came to (input thread) */
+    char picture[256];     /* status line: camera settings and deflicker (lock) */
 };
+
+/* ------------------------------------------------------------------ USB camera flicker settings */
+
+/* LED lights flicker at twice the mains frequency (120 Hz in North America; cheap ones at 60 Hz). A
+ * camera takes no flicker into the picture when its shutter is open for whole flicker cycles: 1/60 s
+ * or 1/120 s on 60 Hz power (1/50, 1/100 on 50 Hz). USB cameras (webcams, PTZ cameras) are set here,
+ * at every start: they forget it when unplugged. Capture cards have no such settings: the camera
+ * behind them is set on the camera itself. Nothing is touched while the settings are empty, so what
+ * was set on a PTZ camera's own menu stays. */
+static bool ctrl_query(int fd, uint32_t id, struct v4l2_queryctrl *q)
+{
+    memset(q, 0, sizeof *q);
+    q->id = id;
+    return !xioctl(fd, VIDIOC_QUERYCTRL, q) && !(q->flags & V4L2_CTRL_FLAG_DISABLED);
+}
+
+static bool ctrl_offers(int fd, const struct v4l2_queryctrl *q, int v)
+{
+    if (v < q->minimum || v > q->maximum)
+        return false;
+    struct v4l2_querymenu qm = { .id = q->id, .index = (uint32_t)v };
+    return q->type != V4L2_CTRL_TYPE_MENU || !xioctl(fd, VIDIOC_QUERYMENU, &qm);
+}
+
+static bool ctrl_set(int fd, uint32_t id, int v)
+{
+    struct v4l2_control c = { .id = id, .value = v };
+    return !xioctl(fd, VIDIOC_S_CTRL, &c);
+}
+
+static void camera_flicker(struct input *in, int fd)
+{
+    static const char *const freq[] = { "off", "50 Hz", "60 Hz", "automatic" };
+    char a[78] = "", b[78] = ""; /* both fit in camctl */
+    struct v4l2_queryctrl q = { 0 }, e = { 0 };
+    if (in->antiflicker >= 0) {
+        const char *f = freq[in->antiflicker];
+        if (!ctrl_query(fd, V4L2_CID_POWER_LINE_FREQUENCY, &q))
+            snprintf(a, sizeof a, "anti-flicker: not a setting of this device");
+        else if (!ctrl_offers(fd, &q, in->antiflicker))
+            snprintf(a, sizeof a, "anti-flicker %s: not offered by this device", f);
+        else if (!ctrl_set(fd, q.id, in->antiflicker))
+            snprintf(a, sizeof a, "anti-flicker %s: refused (%s)", f, strerror(errno));
+        else
+            snprintf(a, sizeof a, "anti-flicker %s", f);
+    }
+    if (in->shutter == 0) {
+        /* Automatic: the camera's default mode, unless that is manual (aperture priority is UVC's auto). */
+        int mode = -1;
+        if (ctrl_query(fd, V4L2_CID_EXPOSURE_AUTO, &q))
+            mode = q.default_value != V4L2_EXPOSURE_MANUAL ? q.default_value
+                 : ctrl_offers(fd, &q, V4L2_EXPOSURE_APERTURE_PRIORITY) ? V4L2_EXPOSURE_APERTURE_PRIORITY
+                 : ctrl_offers(fd, &q, V4L2_EXPOSURE_AUTO) ? V4L2_EXPOSURE_AUTO : -1;
+        if (mode < 0)
+            snprintf(b, sizeof b, "shutter: not a setting of this device");
+        else
+            snprintf(b, sizeof b, "shutter automatic%s", ctrl_set(fd, q.id, mode) ? "" : " (refused)");
+    } else if (in->shutter > 0) {
+        int mode = !ctrl_query(fd, V4L2_CID_EXPOSURE_AUTO, &q) ? -1
+                 : ctrl_offers(fd, &q, V4L2_EXPOSURE_MANUAL) ? V4L2_EXPOSURE_MANUAL
+                 : ctrl_offers(fd, &q, V4L2_EXPOSURE_SHUTTER_PRIORITY) ? V4L2_EXPOSURE_SHUTTER_PRIORITY : -1;
+        if (mode < 0 || !ctrl_query(fd, V4L2_CID_EXPOSURE_ABSOLUTE, &e)) {
+            snprintf(b, sizeof b, "shutter 1/%d s: this device has no manual shutter", in->shutter);
+        } else {
+            ctrl_set(fd, q.id, mode); /* first: the exposure time is ignored while it's automatic */
+            int want = (10000 + in->shutter / 2) / in->shutter; /* in 100 us */
+            int v = want < e.minimum ? e.minimum : want > e.maximum ? e.maximum : want;
+            struct v4l2_control c = { .id = e.id };
+            if (!ctrl_set(fd, e.id, v) || xioctl(fd, VIDIOC_G_CTRL, &c))
+                snprintf(b, sizeof b, "shutter 1/%d s: refused (%s)", in->shutter, strerror(errno));
+            else if (c.value == want)
+                snprintf(b, sizeof b, "shutter 1/%d s", in->shutter);
+            else
+                snprintf(b, sizeof b, "shutter %.1f ms (1/%d s is outside this camera's range)", c.value / 10.0,
+                         in->shutter);
+        }
+    }
+    char msg[sizeof in->camctl];
+    snprintf(msg, sizeof msg, "%s%s%s", a, *a && *b ? ", " : "", b);
+    if (strcmp(msg, in->camctl) && *msg)
+        LOG("input %d: %s", in->n, msg);
+    snprintf(in->camctl, sizeof in->camctl, "%s", msg);
+}
+
+/* The status's picture line: the camera's flicker settings and what the deflicker does (df: or ""). */
+static void set_picture_status(struct input *in, const char *df)
+{
+    pthread_mutex_lock(&in->lock);
+    snprintf(in->picture, sizeof in->picture, "%s%s%s", in->camctl, *in->camctl && *df ? ", " : "", df);
+    pthread_mutex_unlock(&in->lock);
+}
 
 /* Create in<n>.local, or resize its frame slots for a new capture mode. */
 static bool local_setup(struct input *in, int w, int h, uint32_t fmt, int fps_n, int fps_d)
@@ -1778,12 +1880,14 @@ static void set_audio_status(struct input *in, const char *s)
 /* fps = frames sent, cam_fps = frames from the device, damaged = frames skipped (last 2 s). */
 static void status(struct input *in, const char *state, const char *mode, double fps, double cam_fps, int damaged)
 {
-    char buf[1024], path[64], audio[sizeof in->audio];
+    char buf[1280], path[64], audio[sizeof in->audio], picture[sizeof in->picture];
     pthread_mutex_lock(&in->lock);
     snprintf(audio, sizeof audio, "%s", in->audio);
+    snprintf(picture, sizeof picture, "%s", in->picture);
     pthread_mutex_unlock(&in->lock);
-    snprintf(buf, sizeof buf, "state=%s\ndevice=%s\nname=%s\nmode=%s\nfps=%.1f\ncam_fps=%.1f\ndamaged=%d\naudio=%s\n",
-             state, in->device, in->name, mode ? mode : "", fps, cam_fps, damaged, audio);
+    snprintf(buf, sizeof buf,
+             "state=%s\ndevice=%s\nname=%s\nmode=%s\nfps=%.1f\ncam_fps=%.1f\ndamaged=%d\naudio=%s\npicture=%s\n",
+             state, in->device, in->name, mode ? mode : "", fps, cam_fps, damaged, audio, picture);
     snprintf(path, sizeof path, RUN_DIR "/in%d.status", in->n);
     write_file_atomic(path, buf);
 }
@@ -2056,6 +2160,170 @@ static void hwenc_send(struct hwenc *e, NDIlib_send_instance_t send, const struc
     e->keys += key;
 }
 
+/* ------------------------------------------------------------------ deflicker */
+
+/* PINDI_IN<n>_DEFLICKER: LED lights on mains power flicker at 120 Hz (some at 60 Hz; 100/50 Hz on
+ * 50 Hz power). A camera whose shutter doesn't take in whole flicker cycles catches them brighter in
+ * one frame than the next, and when its frame rate is close to the flicker's the brightness rises and
+ * falls slowly: a strobe. That is in the picture the camera sends; the cure is its shutter (1/60 s or
+ * 1/120 s on 60 Hz power, see PINDI_IN<n>_SHUTTER for USB cameras). This evens it out afterwards: the
+ * picture is divided into blocks, and each block's brightness is pulled toward its own average over the
+ * last frames. A block that stays further from its average than the strength's limit (someone walked
+ * in, the lights were changed) starts its average again from the new picture, so real changes aren't
+ * held back. Deep flicker (small lights on a controller of their own, nearly off between flashes)
+ * goes past the normal limit at every frame: the stronger settings allow more, and start again only
+ * when the change lasts (flicker goes back, a real change stays). The gains go
+ * smoothly from block to block, so no block edges show. The workers decode in parallel; the averages
+ * are updated in frame order (df_turn, a few microseconds), then each worker applies its frame's gains. */
+#define DF_GX 32          /* blocks across */
+#define DF_GY 18          /* blocks down */
+#define DF_NB (DF_GX * DF_GY)
+#define DF_MAXWIN 192     /* frames averaged at most (3 s at 60 fps) */
+#define DF_MAXW 4096      /* widest picture */
+
+/* PINDI_IN<n>_DEFLICKER_STRENGTH: normal, strong, max. */
+static const struct df_strength {
+    const char *name;
+    float limit;    /* a block further than this from its average (share of it) ... */
+    int persist_ms; /* ... for this long, on the same side, changed for real */
+    float gmin, gmax; /* the most a block is darkened and brightened */
+} df_strengths[] = {
+    { "normal", 0.35f, 0, 0.6f, 1.7f },
+    { "strong", 0.5f, 150, 0.5f, 2.0f },
+    { "max", 0.75f, 300, 0.4f, 2.5f },
+};
+
+struct deflicker {
+    int win;                         /* frames averaged */
+    int persist;                     /* frames a block stays past the limit before it starts again */
+    float limit, gmin, gmax;         /* from the strength */
+    int8_t over[DF_NB];              /* frames in a row past the limit: + above, - below its average */
+    int pos;                         /* where the next frame goes in hist */
+    int64_t last_time;               /* capture time of the last frame counted (100 ns) */
+    uint16_t cnt[DF_NB];             /* frames in each block's average (<= win) */
+    uint32_t sum[DF_NB];
+    uint16_t hist[DF_MAXWIN][DF_NB]; /* each block's brightness in the last win frames (1/16 steps) */
+    uint8_t xi[DF_MAXW / 2];         /* for each pair of pixels across: the block centre left of it */
+    uint16_t xw[DF_MAXW / 2];        /* ... and how far towards the next one (/256) */
+    float peak;                      /* largest correction since the last status (pipeline lock) */
+    int frames;                      /* frames evened out since the last status (pipeline lock) */
+};
+
+/* window_ms: how long a stretch of frames each block's brightness is averaged over. */
+static struct deflicker *df_new(const struct mode *m, int window_ms, int strength)
+{
+    if (window_ms <= 0 || m->w < DF_GX * 4 || m->h < DF_GY * 4 || m->w > DF_MAXW)
+        return NULL;
+    struct deflicker *d = calloc(1, sizeof *d);
+    if (!d)
+        return NULL;
+    double fps = (double)m->den / m->num;
+    d->win = (int)lround(fps * window_ms / 1000.0);
+    d->win = d->win < 3 ? 3 : d->win > DF_MAXWIN ? DF_MAXWIN : d->win;
+    const struct df_strength *st = &df_strengths[strength];
+    d->limit = st->limit;
+    d->gmin = st->gmin;
+    d->gmax = st->gmax;
+    d->persist = (int)lround(fps * st->persist_ms / 1000.0);
+    d->persist = d->persist < 1 ? 1 : d->persist > 100 ? 100 : d->persist;
+    for (int k = 0; k < m->w / 2; k++) {
+        double fx = (2 * k + 1.0) * DF_GX / m->w - 0.5; /* the pair's centre, in block units */
+        int b = fx <= 0 ? 0 : (int)fx;
+        int t = fx <= 0 ? 0 : (int)lround((fx - b) * 256);
+        if (b >= DF_GX - 1) { /* right of the last centre */
+            b = DF_GX - 2;
+            t = 256;
+        }
+        d->xi[k] = (uint8_t)b;
+        d->xw[k] = (uint16_t)t;
+    }
+    return d;
+}
+
+/* Each block's mean brightness above black, in 1/16 steps, from every other pixel of every other row.
+ * step: bytes from one pixel's luma to the next (1 planar, 2 packed). */
+static void df_stats(const uint8_t *y, int step, size_t stride, int w, int h, uint16_t *mean)
+{
+    uint32_t acc[DF_NB] = { 0 }, n[DF_NB] = { 0 };
+    int x0[DF_GX + 1];
+    for (int bx = 0; bx <= DF_GX; bx++)
+        x0[bx] = bx * w / DF_GX;
+    for (int row = 0; row < h; row += 2) {
+        const uint8_t *p = y + (size_t)row * stride;
+        int b0 = row * DF_GY / h * DF_GX;
+        for (int bx = 0; bx < DF_GX; bx++) {
+            uint32_t s = 0, c = 0;
+            for (int x = x0[bx]; x < x0[bx + 1]; x += 2, c++)
+                s += p[(size_t)x * step];
+            acc[b0 + bx] += s;
+            n[b0 + bx] += c;
+        }
+    }
+    for (int b = 0; b < DF_NB; b++) {
+        uint32_t v = n[b] ? (acc[b] * 16 + n[b] / 2) / n[b] : 0;
+        mean[b] = (uint16_t)(v > 16 * 16 ? v - 16 * 16 : 0);
+    }
+}
+
+static inline uint8_t df_luma(int v, int g)
+{
+    v = 16 + (((v - 16) * g + 128) >> 8);
+    return (uint8_t)(v < 0 ? 0 : v > 255 ? 255 : v);
+}
+
+static inline uint8_t df_chroma(int v, int g)
+{
+    v = 128 + (((v - 128) * g + 128) >> 8);
+    return (uint8_t)(v < 0 ? 0 : v > 255 ? 255 : v);
+}
+
+/* Apply the block gains g (/256) to a picture: planar (y, u, v; chroma 4:2:0 or 4:2:2) and/or packed
+ * UYVY. Each pair of pixels gets one gain (as its chroma), interpolated between the block centres. */
+static void df_apply(const struct deflicker *d, const uint16_t *g, int w, int h, uint8_t *y, uint8_t *u, uint8_t *v,
+                     bool c420, uint8_t *packed, size_t pstride)
+{
+    uint16_t pg[DF_MAXW / 2];
+    int pairs = w / 2;
+    for (int r = 0; r < h; r += 2) {
+        float fy = (r + 1.0f) * DF_GY / h - 0.5f; /* the row pair's centre, in block units */
+        int y0 = fy <= 0 ? 0 : (int)fy, y1 = y0 + 1 < DF_GY ? y0 + 1 : DF_GY - 1;
+        int ty = fy <= 0 ? 0 : (int)((fy - y0) * 256);
+        int rg[DF_GX];
+        for (int bx = 0; bx < DF_GX; bx++)
+            rg[bx] = (g[y0 * DF_GX + bx] * (256 - ty) + g[y1 * DF_GX + bx] * ty) >> 8;
+        for (int k = 0; k < pairs; k++) {
+            int b = d->xi[k], t = d->xw[k];
+            pg[k] = (uint16_t)((rg[b] * (256 - t) + rg[b + 1] * t) >> 8);
+        }
+        for (int rr = r; rr < r + 2 && rr < h; rr++) {
+            if (y) {
+                uint8_t *p = y + (size_t)rr * w;
+                for (int k = 0; k < pairs; k++) {
+                    p[2 * k] = df_luma(p[2 * k], pg[k]);
+                    p[2 * k + 1] = df_luma(p[2 * k + 1], pg[k]);
+                }
+            }
+            if (u && (!c420 || rr == r)) {
+                size_t off = (size_t)(c420 ? rr / 2 : rr) * pairs;
+                uint8_t *pu = u + off, *pv = v + off;
+                for (int k = 0; k < pairs; k++) {
+                    pu[k] = df_chroma(pu[k], pg[k]);
+                    pv[k] = df_chroma(pv[k], pg[k]);
+                }
+            }
+            if (packed) {
+                uint8_t *p = packed + (size_t)rr * pstride;
+                for (int k = 0; k < pairs; k++, p += 4) {
+                    p[0] = df_chroma(p[0], pg[k]);
+                    p[1] = df_luma(p[1], pg[k]);
+                    p[2] = df_chroma(p[2], pg[k]);
+                    p[3] = df_luma(p[3], pg[k]);
+                }
+            }
+        }
+    }
+}
+
 struct pipeline;
 struct worker {
     struct pipeline *pl;
@@ -2069,6 +2337,9 @@ struct worker {
     tjhandle tj;
     double warn_rate; /* share of recent frames the JPEG decoder warned about */
     uint8_t *planes;  /* planar picture when there is no shared memory */
+    uint16_t df_mean[DF_NB]; /* deflicker: this frame's block brightness */
+    uint16_t df_gain[DF_NB]; /* ... and the gains (/256) that even it out */
+    bool df_on;              /* some gain isn't 1: apply them */
 };
 
 struct pipeline {
@@ -2095,7 +2366,75 @@ struct pipeline {
     bool srt;         /* the H.264 goes out over SRT (in->s), not to NDI */
     struct hwenc enc;
     int out_stride;   /* bytes per UYVY line in out[] */
+    struct deflicker *df; /* PINDI_IN<n>_DEFLICKER, NULL = off */
+    uint64_t df_next; /* next frame number to take its deflicker turn (mu) */
 };
+
+/* Deflicker, in frame order: count this frame's block brightness (mean, NULL for a frame that isn't
+ * decoded) into the averages and work out its gains (wk->df_gain). Every frame takes its turn once. */
+static void df_turn(struct worker *wk, const uint16_t *mean)
+{
+    struct pipeline *pl = wk->pl;
+    struct deflicker *d = pl->df;
+    wk->df_on = false;
+    if (!d)
+        return;
+    pthread_mutex_lock(&pl->mu);
+    while (pl->df_next != wk->seq && !pl->quit)
+        pthread_cond_wait(&pl->cv, &pl->mu);
+    if (mean) {
+        /* After a gap (nobody received, no signal) the old averages say nothing about this picture. */
+        if (d->last_time && (wk->time < d->last_time || wk->time - d->last_time > 5000000)) {
+            memset(d->cnt, 0, sizeof d->cnt);
+            memset(d->over, 0, sizeof d->over);
+        }
+        d->last_time = wk->time;
+        float peak = 0;
+        bool any = false;
+        for (int b = 0; b < DF_NB; b++) {
+            uint32_t m = mean[b];
+            if (d->cnt[b]) {
+                float avg = (float)d->sum[b] / d->cnt[b], dev = (float)m - avg;
+                if (fabsf(dev) > d->limit * fmaxf(avg, 8 * 16)) {
+                    int sg = dev > 0 ? 1 : -1;
+                    d->over[b] = (int8_t)(d->over[b] * sg > 0 ? d->over[b] + sg : sg);
+                    if (abs(d->over[b]) >= d->persist) { /* a real change: start again from here */
+                        d->cnt[b] = 0;
+                        d->over[b] = 0;
+                    }
+                } else {
+                    d->over[b] = 0;
+                }
+            }
+            if (!d->cnt[b])
+                d->sum[b] = 0;
+            if (d->cnt[b] == d->win)
+                d->sum[b] -= d->hist[d->pos][b]; /* the oldest frame of this block's window */
+            else
+                d->cnt[b]++;
+            d->hist[d->pos][b] = (uint16_t)m;
+            d->sum[b] += m;
+            float avg = (float)d->sum[b] / d->cnt[b], g = 1;
+            if (avg >= 4 * 16 && m >= 16) /* not in the dark, where noise is all there is */
+                g = avg / m;
+            g = g < d->gmin ? d->gmin : g > d->gmax ? d->gmax : g;
+            uint16_t gq = (uint16_t)lrintf(g * 256);
+            wk->df_gain[b] = gq;
+            if (gq != 256) {
+                any = true;
+                float c = fabsf(g - 1);
+                peak = c > peak ? c : peak;
+            }
+        }
+        d->pos = (d->pos + 1) % d->win;
+        d->peak = peak > d->peak ? peak : d->peak;
+        d->frames++;
+        wk->df_on = any;
+    }
+    pl->df_next = wk->seq + 1;
+    pthread_cond_broadcast(&pl->cv);
+    pthread_mutex_unlock(&pl->mu);
+}
 
 /* NDI|HX: queue frame i (if any) to the encoder, then send what it has finished. Up to NOUT
  * frames are in the encoder at once; with nothing new to queue, wait up to wait_ms for output. */
@@ -2381,7 +2720,7 @@ static void worker_frame(struct worker *wk)
         .timecode = wk->time ? wk->time : NDIlib_send_timecode_synthesize,
         .p_data = out,
     };
-    bool ok = true, planar_ok = true;
+    bool ok = true, planar_ok = true, df_done = false;
     uint32_t fmt = LOCAL_422P;
     bool skip = !to_ndi && !local;
     if (skip) {
@@ -2419,6 +2758,18 @@ static void worker_frame(struct worker *wk)
             ok = !rc || (warn && wk->warn_rate > 0.8);
             wk->warn_rate = wk->warn_rate * 0.95 + (warn ? 0.05 : 0);
         }
+        if (pl->df) { /* evened out here: this device's own display and every codec get the same picture */
+            bool use = ok && planar_ok;
+            if (use)
+                df_stats(base, 1, m->w, m->w, m->h, wk->df_mean);
+            df_turn(wk, use ? wk->df_mean : NULL);
+            df_done = true;
+            if (wk->df_on) {
+                size_t csz = (size_t)m->w / 2 * (fmt == LOCAL_420P ? m->h / 2 : m->h);
+                df_apply(pl->df, wk->df_gain, m->w, m->h, base, base + ysz, base + ysz + csz, fmt == LOCAL_420P,
+                         NULL, 0);
+            }
+        }
         if (ok && planar_ok) {
             /* How dark the picture is (a sparse sample of the luma): a black picture together with silence
              * is a break in the programme (e.g. before an ad), not an audio fault - logged at publishing. */
@@ -2451,6 +2802,11 @@ static void worker_frame(struct worker *wk)
         ok = false; /* a short (damaged) raw frame: its rows would be read past the end of the data */
     } else {
         bool uyvy = m->fourcc == V4L2_PIX_FMT_UYVY;
+        if (pl->df) {
+            df_stats(wk->src + (uyvy ? 1 : 0), 2, m->bpl, m->w, m->h, wk->df_mean);
+            df_turn(wk, wk->df_mean);
+            df_done = true;
+        }
         if (local)
             for (int row = 0; row < m->h; row++)
                 packed_to_422p(wk->src + (size_t)row * m->bpl, base + (size_t)row * m->w,
@@ -2465,9 +2821,14 @@ static void worker_frame(struct worker *wk)
                 else
                     yuyv_to_uyvy(src, dst, (size_t)m->w * 2);
             }
+        if (wk->df_on)
+            df_apply(pl->df, wk->df_gain, m->w, m->h, local ? base : NULL, local ? base + ysz : NULL,
+                     local ? base + ysz * 3 / 2 : NULL, false, to_ndi ? out : NULL, pl->out_stride);
         f.FourCC = NDIlib_FourCC_video_type_UYVY;
         f.line_stride_in_bytes = pl->out_stride;
     }
+    if (!df_done)
+        df_turn(wk, NULL); /* not decoded: its turn all the same, or the next frame would wait for it */
 
     /* Publish in order. */
     pthread_mutex_lock(&pl->mu);
@@ -2553,6 +2914,7 @@ static void local_black(struct input *in, struct pipeline *pl, uint64_t seq)
     STORE(lf->seq, seq);
     pthread_mutex_lock(&pl->mu);
     pl->next = seq + 1;
+    pl->df_next = seq + 1;
     pthread_mutex_unlock(&pl->mu);
 }
 
@@ -2565,7 +2927,7 @@ static void run_device(struct input *in, NDIlib_send_instance_t send)
     }
     struct capbuf cap[NCAP] = { 0 };
     int ncap = 0, started = 0;
-    struct pipeline pl = { .in = in, .send = send, .next = 1, .pending = -1, .enc = { .fd = -1 } };
+    struct pipeline pl = { .in = in, .send = send, .next = 1, .df_next = 1, .pending = -1, .enc = { .fd = -1 } };
     bool ndi_started = false;
     pthread_mutex_init(&pl.mu, NULL);
     pthread_cond_init(&pl.cv, NULL);
@@ -2616,6 +2978,7 @@ static void run_device(struct input *in, NDIlib_send_instance_t send)
         }
         snprintf(mode_desc, sizeof mode_desc, "%.4s %dx%d@%.4g", (const char *)&m.fourcc, m.w, m.h,
                  (double)m.den / m.num);
+        camera_flicker(in, fd);
     }
     if (m.bpl < m.w * 2)
         m.bpl = m.w * 2;
@@ -2682,6 +3045,15 @@ static void run_device(struct input *in, NDIlib_send_instance_t send)
         pl.hx = hwenc_open(&pl.enc, &m, send, "NDI|HX", in->n, 0);
     }
     pl.out_stride = pl.hx ? pl.enc.bpl : m.w * 2;
+    if (in->deflicker_ms) {
+        pl.df = df_new(&m, in->deflicker_ms, in->deflicker_strength);
+        if (pl.df)
+            LOG("input %d: deflicker (%s): each block's brightness averaged over %d frames", in->n,
+                df_strengths[in->deflicker_strength].name, pl.df->win);
+        else
+            LOG("input %d: deflicker: not for a %dx%d picture", in->n, m.w, m.h);
+    }
+    set_picture_status(in, !in->deflicker_ms ? "" : pl.df ? "deflicker on" : "deflicker: not for this picture size");
     pl.nw = m.fourcc == V4L2_PIX_FMT_MJPEG && m.w * m.h >= 1280 * 720 ? (pl.hx ? 3 : 2) : 1;
     for (int i = 0; i < NOUT; i++)
         if (!(pl.out[i] = pl.hx ? pl.enc.in_map[i] : malloc((size_t)m.w * m.h * 4)))
@@ -2802,7 +3174,25 @@ static void run_device(struct input *in, NDIlib_send_instance_t send)
             pthread_mutex_lock(&pl.mu);
             int frames = pl.frames, damaged = pl.damaged, sent = pl.ndi_sent;
             pl.frames = pl.damaged = pl.ndi_sent = 0;
+            float df_peak = 0;
+            int df_frames = 0;
+            if (pl.df) {
+                df_peak = pl.df->peak;
+                df_frames = pl.df->frames;
+                pl.df->peak = 0;
+                pl.df->frames = 0;
+            }
             pthread_mutex_unlock(&pl.mu);
+            if (pl.df) {
+                char d[64];
+                if (!df_frames)
+                    snprintf(d, sizeof d, "deflicker on");
+                else if (df_peak < 0.02f)
+                    snprintf(d, sizeof d, "deflicker on (steady picture)");
+                else
+                    snprintf(d, sizeof d, "deflicker evening out up to %.0f%%", df_peak * 100);
+                set_picture_status(in, d);
+            }
             double secs = (now - t0) / 1000.0;
             if (conns)
                 ndi->send_get_tally(send, &tally, 0); /* a switcher (vMix, TriCaster...) has it on program/preview */
@@ -2886,6 +3276,7 @@ out:
     }
     for (int i = 0; i < NOUT; i++)
         free(pl.out[i]);
+    free(pl.df);
     if (streaming)
         xioctl(fd, VIDIOC_STREAMOFF, &type);
     for (int i = 0; i < ncap; i++)
@@ -3376,6 +3767,16 @@ int main(void)
         if (in->kbps > 25000) /* the encoder's limit */
             in->kbps = 25000;
         in->video_range = !strcasecmp(icfg(n, "RANGE", "full"), "video");
+        const char *af = icfg(n, "ANTIFLICKER", "");
+        in->antiflicker = !strcasecmp(af, "off") ? 0 : !strcmp(af, "50") ? 1 : !strcmp(af, "60") ? 2
+                        : !strcasecmp(af, "auto") ? 3 : -1;
+        const char *sh = icfg(n, "SHUTTER", "");
+        in->shutter = !strcasecmp(sh, "auto") ? 0 : atoi(sh) >= 1 && atoi(sh) <= 10000 ? atoi(sh) : -1;
+        const char *df = icfg(n, "DEFLICKER", "off");
+        in->deflicker_ms = !strcasecmp(df, "fast") ? 250 : !strcasecmp(df, "slow") ? 1500
+                         : !strcasecmp(df, "veryslow") ? 3000 : 0;
+        const char *dfs = icfg(n, "DEFLICKER_STRENGTH", "normal");
+        in->deflicker_strength = !strcasecmp(dfs, "strong") ? 1 : !strcasecmp(dfs, "max") ? 2 : 0;
         pthread_mutex_init(&in->lock, NULL);
     }
     if (!nin) {

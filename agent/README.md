@@ -147,7 +147,7 @@ and longer explanations under **More info**.
 | --- | --- |
 | Overview | Device: IP address, live network traffic, CPU temperature and load, under-voltage and throttling warnings, software version (**More details**: NDI SDK, serial, model, clock, OS updates). What each output shows and each input sends. |
 | Outputs | Per output: live preview of the screen, state, latency, format and audio. Settings: stream (NDI, H.264 RTP or SRT), source IP, backup stream, receive quality (full or low-bandwidth preview), display mode, rotation (0/180°), mirroring, display standby, audio output and delay. **Identify** shows "Output n" on that screen for 15 s. The NDI sources on the network, each with a **Use** button. |
-| Inputs | Camera connectors (HDMI bridges and their I2S audio). Per capture device or bridge: an optional **Preview** (a still every 2 s while the page is open, also with no receivers; remembered per browser), send on/off, stream name, capture mode, codec (Full NDI, NDI\|HX, H.264 RTP or SRT, with its address and bit rate), audio on/off, audio timing. **Recording to a USB drive**: the drive, what each input records, on/off, which inputs, bit rate, **Stop recording and eject the drive**. |
+| Inputs | Camera connectors (HDMI bridges and their I2S audio). Per capture device or bridge: an optional **Preview** (a still every 2 s while the page is open, also with no receivers; remembered per browser), send on/off, stream name, capture mode, codec (Full NDI, NDI\|HX, H.264 RTP or SRT, with its address and bit rate), audio on/off, audio timing, [deflicker](#flicker-from-led-lights), and for USB cameras anti-flicker and shutter. **Recording to a USB drive**: the drive, what each input records, on/off, which inputs, bit rate, **Stop recording and eject the drive**. |
 | Settings | **Device settings**: device name (NDI name and host name), time zone, NDI Discovery Server, groups and receive transport (TCP or UDP), NDI Advanced SDK licence (vendor name and ID), large network buffers, daily reboot, daily OS updates (off by default), splash options. **Network**: DHCP or static IP, NTP servers; a change undoes itself after 2 minutes unless you press **Keep** at the new address. **Wi-Fi**: off by default (the hardware is switched off in `config.txt`, so the device starts faster); on: one network (name, password, country), address from DHCP, wired stays the preferred route, the first time needs a reboot. **Password**. |
 | System | Identify all screens, restart video, reboot, log viewer (any recent boot, and how it ended), diagnostics download, settings backup; software and OS updates; restore from a backup, reset to defaults. **HTTP API** token and commands. **HTTPS certificate**. |
 
@@ -630,6 +630,54 @@ the web interface.
 - An optional daily reboot clears any slow build-up on installations that run
   for months.
 
+### Flicker from LED lights
+
+LED lights (Christmas lights, LED stage and house lights) flicker at twice
+the mains frequency, 120 Hz in North America (cheap ones at 60 Hz). A camera
+whose shutter doesn't stay open for whole flicker cycles catches them brighter
+in one frame than the next. When its frame rate is close to the flicker's,
+the brightness rises and falls slowly: a strobe. This happens at 50 or 60 fps
+too, because the frame rate doesn't decide it; the shutter does.
+
+The flicker is in the picture the camera makes, so the surest cure is the
+camera itself:
+
+- **Shutter** 1/60 s, or 1/120 s, on 60 Hz power (1/50 or 1/100 s on 50 Hz).
+  For LEDs that flicker at 60 Hz, only 1/60 s or 1/30 s.
+- **Frame rate** matching the power: 59.94/29.97 or 60/30 on 60 Hz, never 50/25.
+- Broadcast and PTZ cameras often have a "flicker reduction", "anti-flicker"
+  or "clear scan" setting in their menu.
+
+PiNDI helps in two ways, under each input's **Settings**:
+
+- **USB cameras** (webcams, USB PTZ cameras): **Anti-flicker** (60 Hz / 50 Hz)
+  keeps the camera's automatic exposure to flicker-free times; a fixed
+  **Shutter** (1/60 s, 1/120 s, ...) is surer. They are set at every start
+  (`PINDI_IN<n>_ANTIFLICKER`, `PINDI_IN<n>_SHUTTER`); left empty, the camera
+  keeps its own setting, for example from a PTZ camera's menu. The input's status
+  shows what the camera took, or that it has no such setting. A shutter longer than a
+  frame (1/30 s at 60 fps) can lower the frame rate. HDMI capture cards have
+  none of this: set the camera behind them.
+- **Deflicker** (any input, `PINDI_IN<n>_DEFLICKER`): evens the flicker out
+  of the picture PiNDI sends (and shows on its own outputs). The picture is
+  divided into 32 × 18 blocks, and each block's brightness is held to its own
+  average over the last 0.25 s (**Fast flicker**, a shimmer), 1.5 s
+  (**Slow strobe**, pulsing) or 3 s (**Very slow strobe**); choose a window
+  longer than one pulse. **Strength** (`PINDI_IN<n>_DEFLICKER_STRENGTH`):
+  - **Normal**: a block that changes by more than about a third (someone walks
+    in, a lighting cue) starts afresh at once. Mild flicker only.
+  - **Strong**: also flattens deep flicker, such as Christmas lights on their
+    own controller that nearly go out between flashes (when the camera's
+    anti-flicker doesn't help, this is usually why). A change that lasts
+    longer than about 0.15 s is taken as real.
+  - **Maximum**: corrects even more, but real changes of up to three
+    quarters take up to the whole window to come through. Slower or smaller changes, such as a slow fade or someone moving
+  slowly in front of the lights, may lag for the length of the window: it works
+  best on cameras that don't move. It can't remove dark bands that roll through
+  the picture (a rolling shutter); only the camera's shutter can. It adds CPU
+  work to every frame; on a Pi 3 expect fewer frames. The status shows how much it evens
+  out ("deflicker evening out up to 18%").
+
 ## Troubleshooting
 
 - **"Power / cooling" warns about under-voltage:** use the official power
@@ -677,5 +725,7 @@ the web interface.
   file system it can't use (the log names it), `waiting for the input` (the
   input isn't sent, or its device isn't plugged in), `no signal`, or the
   drive is full.
+- **LED lights flicker or pulse on camera:** see
+  [Flicker from LED lights](#flicker-from-led-lights).
 - **Sending a problem report:** **Download diagnostics** collects the version,
   settings, status and logs (this boot and the one before) in one file.
