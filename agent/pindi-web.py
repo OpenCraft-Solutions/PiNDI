@@ -1204,6 +1204,17 @@ def rtp_dest(s):
     return "%s:%d" % (ip, port)
 AUDIO_SYNCS = [("on", "In step with this Pi's clock (recommended)"), ("off", "As the device delivers it")]
 RANGES = [("full", "Normal (most capture cards and webcams)"), ("video", "Already video range (16-235)")]
+# Flicker from LED lights. USB cameras' own settings (capture cards have none: set the camera itself).
+ANTIFLICKERS = [("", "The camera's own setting"), ("60", "60 Hz (North America)"), ("50", "50 Hz (Europe, most of "
+                "the world)"), ("auto", "Automatic"), ("off", "Off")]
+SHUTTERS = [("", "The camera's own setting"), ("auto", "Automatic"), ("60", "1/60 s (60 Hz power)"),
+            ("120", "1/120 s (60 Hz power, bright rooms)"), ("30", "1/30 s (60 Hz power, LEDs at 60 Hz)"),
+            ("50", "1/50 s (50 Hz power)"), ("100", "1/100 s (50 Hz power, bright rooms)"),
+            ("25", "1/25 s (50 Hz power, LEDs at 50 Hz)")]
+DEFLICKERS = [("off", "Off"), ("fast", "Fast flicker (quick shimmer)"), ("slow", "Slow strobe (pulsing)"),
+              ("veryslow", "Very slow strobe (a pulse every few seconds)")]
+DEFLICKER_STRENGTHS = [("normal", "Normal"), ("strong", "Strong (deep flicker, e.g. Christmas lights)"),
+                       ("max", "Maximum")]
 
 
 def ndi_info():
@@ -1824,8 +1835,8 @@ def configured_inputs(env):
     """{slot: settings} from PINDI_IN<n>_* keys."""
     slots = {}
     for key, val in env.items():
-        m = re.match(r"^PINDI_IN(\d+)_(DEVICE|ENABLED|NAME|MODE|AUDIO|AUDIO_SYNC|CODEC|RANGE|RTP_DEST|SRT_URL|KBPS)$",
-                     key)
+        m = re.match(r"^PINDI_IN(\d+)_(DEVICE|ENABLED|NAME|MODE|AUDIO|AUDIO_SYNC|CODEC|RANGE|RTP_DEST|SRT_URL|KBPS|"
+                     r"ANTIFLICKER|SHUTTER|DEFLICKER|DEFLICKER_STRENGTH)$", key)
         if m:
             slots.setdefault(int(m.group(1)), {})[m.group(2)] = val
     return {n: s for n, s in slots.items() if s.get("DEVICE")}
@@ -1844,7 +1855,10 @@ def inputs():
                         name=s.get("NAME", ""), mode=s.get("MODE", ""), audio_setting=s.get("AUDIO", "auto"),
                         audio_sync=s.get("AUDIO_SYNC", "on"), codec=s.get("CODEC", "speedhq"),
                         range=s.get("RANGE", "full"), rtp_dest=s.get("RTP_DEST", ""),
-                        srt_url=s.get("SRT_URL", ""), kbps=s.get("KBPS", "")))
+                        srt_url=s.get("SRT_URL", ""), kbps=s.get("KBPS", ""),
+                        antiflicker=s.get("ANTIFLICKER", ""), shutter=s.get("SHUTTER", ""),
+                        deflicker=s.get("DEFLICKER", "off"),
+                        deflicker_strength=s.get("DEFLICKER_STRENGTH", "normal")))
     for dev, slot in by_dev.items():
         s = conf[slot]
         cam = ""
@@ -1856,7 +1870,10 @@ def inputs():
                     "mode": s.get("MODE", ""), "audio_setting": s.get("AUDIO", "auto"),
                     "audio_sync": s.get("AUDIO_SYNC", "on"), "codec": s.get("CODEC", "speedhq"),
                     "range": s.get("RANGE", "full"), "rtp_dest": s.get("RTP_DEST", ""),
-                    "srt_url": s.get("SRT_URL", ""), "kbps": s.get("KBPS", "")})
+                    "srt_url": s.get("SRT_URL", ""), "kbps": s.get("KBPS", ""),
+                    "antiflicker": s.get("ANTIFLICKER", ""), "shutter": s.get("SHUTTER", ""),
+                    "deflicker": s.get("DEFLICKER", "off"),
+                    "deflicker_strength": s.get("DEFLICKER_STRENGTH", "normal")})
     for i in out:
         st = read_kv("%s/in%d.status" % (RUN_DIR, i["slot"])) if i["slot"] else {}
         i["state"] = st.get("state", "") if i["enabled"] else "off"
@@ -1867,6 +1884,7 @@ def inputs():
         i["cam_fps"] = st.get("cam_fps", "")
         i["damaged"] = st.get("damaged", "0")
         i["audio"] = st.get("audio", "") if i["enabled"] else ""
+        i["picture"] = st.get("picture", "") if i["enabled"] else ""
     return out
 
 
@@ -2458,6 +2476,8 @@ def dashboard(session):
                 live += ")"
         if i["audio"]:
             live += " &middot; audio: %s" % esc(i["audio"])
+        if i["picture"]:
+            live += " &middot; %s" % esc(i["picture"])
         k = "in%d." % slot
         remove = ('<button class="secondary" name="remove" value="1">Forget this device</button>'
                   if not i["present"] else "")
@@ -2467,27 +2487,55 @@ def dashboard(session):
         timing = more('%s audio clock runs a little fast or slow, which receivers eventually catch up on by '
                       'dropping audio. In step with this Pi&#39;s clock avoids that.' %
                       ("The bridge&#39;s (the HDMI source&#39;s)" if i.get("csi") else "A capture card&#39;s"))
+        deflicker = ('<div><label>Deflicker</label><select name="deflicker">%s</select>%s</div>'
+                     '<div><label>Deflicker strength</label><select name="deflicker_strength">%s</select></div>' %
+                     (options(DEFLICKERS, i["deflicker"]),
+                      more('Evens out flicker from LED lights (Christmas lights, LED stage and house lights) in the '
+                           'picture this device sends: each part of the picture is held to its own recent '
+                           'brightness. <b>Fast flicker</b> averages over a quarter of a second, <b>Slow strobe</b> '
+                           'over one and a half, <b>Very slow strobe</b> over three: choose one longer than a '
+                           'pulse. <b>Normal</b> strength evens out mild flicker and lets any bigger change '
+                           'through at once. <b>Strong</b> also flattens deep flicker, such as small lights '
+                           'that nearly go out between flashes; a real change gets through after about 0.15 s. '
+                           '<b>Maximum</b> corrects even more, but real changes of up to three quarters take up '
+                           'to the whole averaging time to come through. Slow or partial changes may lag: best '
+                           'on cameras that don&#39;t move. It can&#39;t remove dark bands that roll through the '
+                           'picture, and costs CPU (on a Pi 3, fewer frames). The status shows how much it '
+                           'evens out.'),
+                      options(DEFLICKER_STRENGTHS, i["deflicker_strength"])))
+        camera = (
+            '<div><label>Anti-flicker (USB cameras)</label><select name="antiflicker">%s</select></div>'
+            '<div><label>Shutter (USB cameras)</label><select name="shutter">%s</select>%s</div>' %
+            (options(ANTIFLICKERS, i["antiflicker"]), options(SHUTTERS, i["shutter"]),
+             more('For webcams and USB PTZ cameras: the camera&#39;s own cure for flicker from LED lights, set at '
+                  'every start. <b>Anti-flicker</b> keeps automatic exposure to flicker-free times. A fixed '
+                  '<b>shutter</b> is surer: 1/60 s takes in whole flicker cycles of lights on 60 Hz power, 1/120 s '
+                  'too for most LEDs but not cheap ones that flicker at 60 Hz (use 1/60 or 1/30 s). A shutter '
+                  'longer than a frame (1/30 s at 60 fps) can lower the frame rate, and with a fixed shutter the '
+                  'camera no longer adjusts to the light. HDMI capture cards have none of this: set the camera '
+                  'itself. The status shows what the camera took. The camera&#39;s own setting leaves it as it '
+                  'is (e.g. as set in a PTZ camera&#39;s menu).')))
         if i.get("csi") and i["csi"] == csi_audio(read_env()):  # the HDMI source sets the mode; sound over I2S
             fields = ('%s%s<div><label>Audio</label><select name="audio">%s</select><span class="hint block">48 kHz '
                       'stereo (the source is offered nothing else).</span></div>'
-                      '<div><label>Audio timing</label><select name="audio_sync">%s</select>%s</div>' %
+                      '<div><label>Audio timing</label><select name="audio_sync">%s</select>%s</div>%s' %
                       (picture, codec_field(i), options([("auto", "From the bridge (I2S)"), ("off", "Off")],
                                                         i["audio_setting"]),
-                       options(AUDIO_SYNCS, i["audio_sync"]), timing))
+                       options(AUDIO_SYNCS, i["audio_sync"]), timing, deflicker))
         elif i.get("csi"):  # the bridge's sound isn't wired to the Pi
             fields = ('%s%s<div><label>Audio</label><p class="hint">None: wire the bridge&#39;s audio to the Pi and '
                       'choose it under Camera connectors, HDMI audio (I2S).</p>'
-                      '<input type="hidden" name="audio" value="off"></div>' % (picture, codec_field(i)))
+                      '<input type="hidden" name="audio" value="off"></div>%s' % (picture, codec_field(i), deflicker))
         else:
             fields = (
                 '<div><label>Capture mode</label><select name="mode">%s</select></div>%s'
                 '<div><label>Audio</label><select name="audio">%s</select></div>'
                 '<div><label>Audio timing</label><select name="audio_sync">%s</select>%s</div>'
                 '<div><label>Picture levels</label><select name="range">%s</select><span class="hint block">Change '
-                'only if shadows look grey and washed out.</span></div>' %
+                'only if shadows look grey and washed out.</span></div>%s%s' %
                 (options(cap_choices, i["mode"]), codec_field(i),
                  options([("auto", "From the device (USB audio)"), ("off", "Off")], i["audio_setting"]),
-                 options(AUDIO_SYNCS, i["audio_sync"]), timing, options(RANGES, i["range"])))
+                 options(AUDIO_SYNCS, i["audio_sync"]), timing, options(RANGES, i["range"]), deflicker, camera))
         preview = ""
         if i["slot"] and i["enabled"] and i["present"]:  # made by the sender, which runs the enabled inputs only
             preview = ('<div class="preview" id="pv-in%d" hidden><img class="thumb none" data-thumb="in%d" '
@@ -2916,15 +2964,16 @@ def act_outgoing(form):
     elif not 1 <= slot <= 8 or slot in configured_inputs(read_env()):
         return ("err", "No free slot for another outgoing stream.")
     keys = ["PINDI_IN%d_%s" % (slot, k) for k in ("ENABLED", "DEVICE", "NAME", "MODE", "AUDIO", "CODEC", "RANGE",
-                                                   "AUDIO_SYNC", "RTP_DEST", "SRT_URL", "KBPS")]
+                                                   "AUDIO_SYNC", "RTP_DEST", "SRT_URL", "KBPS", "ANTIFLICKER",
+                                                   "SHUTTER", "DEFLICKER", "DEFLICKER_STRENGTH")]
     if form.get("remove"):
         write_env({k: "" for k in keys})
         msg = "Forgot %s." % inp["label"]
     else:
         name = form.get("name", "").strip()
         mode = form.get("mode", "")
-        if inp.get("csi"):  # an HDMI bridge: the source sets the mode; sound only over I2S
-            form = dict(form, range="full")
+        if inp.get("csi"):  # an HDMI bridge: the source sets the mode; sound only over I2S; no camera settings
+            form = dict(form, range="full", antiflicker="", shutter="")
             if inp["csi"] != csi_audio(read_env()):
                 form.update(audio="off", audio_sync="on")
             mode = ""
@@ -2980,11 +3029,18 @@ def act_outgoing(form):
         audio_sync = form.get("audio_sync", "on")
         if audio_sync not in dict(AUDIO_SYNCS):
             return ("err", "Invalid audio timing.")
+        antiflicker, shutter, deflicker, strength = (form.get("antiflicker", ""), form.get("shutter", ""),
+                                                     form.get("deflicker", "off"),
+                                                     form.get("deflicker_strength", "normal"))
+        if (antiflicker not in dict(ANTIFLICKERS) or shutter not in dict(SHUTTERS) or
+                deflicker not in dict(DEFLICKERS) or strength not in dict(DEFLICKER_STRENGTHS)):
+            return ("err", "Invalid flicker setting.")
         write_env(dict(zip(keys, ["1" if enabled else "0", device,
                                   "" if name == default_in_stream(slot) else name, mode,
                                   "" if audio == "auto" else audio, "" if codec == "speedhq" else codec,
                                   "" if rng == "full" else rng, "" if audio_sync == "on" else audio_sync,
-                                  dest, srt, kbps])))
+                                  dest, srt, kbps, antiflicker, shutter, "" if deflicker == "off" else deflicker,
+                                  "" if strength == "normal" else strength])))
         if not enabled:
             msg = "%s is not sent." % inp["label"]
         elif codec == "rtp":
