@@ -1697,7 +1697,8 @@ struct input {
     bool srt; /* PINDI_IN<n>_CODEC=srt: H.264 over SRT through the hardware encoder; no NDI sender */
     char srt_url[256];
     struct srt_out s; /* s.thr_on while it can send */
-    int kbps; /* rtp, srt: PINDI_IN<n>_KBPS, 0 = automatic */
+    bool offer; /* PINDI_IN<n>_OFFER_SRT: an NDI input also offers H.264 over SRT to PiNDI decoders, in s */
+    int kbps; /* rtp, srt (and the offer): PINDI_IN<n>_KBPS, 0 = automatic */
     bool video_range; /* PINDI_IN<n>_RANGE=video: the device's JPEG is already 16-235 (else converted) */
     pthread_t thr, athr;
     NDIlib_send_instance_t send;
@@ -2368,6 +2369,14 @@ struct pipeline {
     int out_stride;   /* bytes per UYVY line in out[] */
     struct deflicker *df; /* PINDI_IN<n>_DEFLICKER, NULL = off */
     uint64_t df_next; /* next frame number to take its deflicker turn (mu) */
+    int ndi_conns;    /* NDI receivers at the last check (mu): none, and the offer's decoders get it alone */
+    /* The offer (in->offer) for an input that sends SpeedHQ: a second encoder, used by ndi_thread only. */
+    struct hwenc alt;
+    bool alt_on;            /* open: PiNDI decoders take it, or did until a moment ago */
+    bool alt_busy[NOUT];    /* its input buffers in the encoder */
+    int alt_div;            /* every alt_div-th frame is encoded (the encoder manages about 1080p30) */
+    uint64_t alt_n, alt_last_ms, alt_retry_ms;
+    int alt_sent;           /* frames sent since the last status (mu) */
 };
 
 /* Deflicker, in frame order: count this frame's block brightness (mean, NULL for a frame that isn't
@@ -2446,7 +2455,8 @@ static void hx_step(struct pipeline *pl, int i, int wait_ms)
          * SDK's own request is checked too, but it never fired with these compressed frames. (RTP
          * receivers join at the next regular keyframe, at most a second away.) */
         int conns = ndi->send_get_no_connections(pl->send, 0);
-        if (conns > e->conns || (ndi_keyframe_required && ndi_keyframe_required(pl->send, &pl->pframe))) {
+        if (conns > e->conns || (ndi_keyframe_required && ndi_keyframe_required(pl->send, &pl->pframe)) ||
+            (pl->in->offer && srt_take_joined(&pl->in->s))) {
             enc_ctrl(e->fd, V4L2_CID_MPEG_VIDEO_FORCE_KEY_FRAME, 1);
             e->forced++;
         }
@@ -2504,6 +2514,12 @@ static void hx_step(struct pipeline *pl, int i, int wait_ms)
                     e->keys += key;
                 } else {
                     hwenc_send(e, pl->send, &pl->m, data, len, key, tc ? tc : NDIlib_send_timecode_synthesize);
+                    if (pl->in->offer) { /* NDI|HX: the very same pictures for PiNDI decoders over SRT */
+                        srt_send_video(&pl->in->s, data, len, tc ? tc : now_100ns(), key);
+                        pthread_mutex_lock(&pl->mu);
+                        pl->alt_sent += srt_peers(&pl->in->s) > 0;
+                        pthread_mutex_unlock(&pl->mu);
+                    }
                 }
                 pthread_mutex_lock(&pl->mu);
                 pl->ndi_sent++;
@@ -2518,6 +2534,112 @@ static void hx_step(struct pipeline *pl, int i, int wait_ms)
         struct pollfd pf = { .fd = e->fd, .events = POLLIN };
         poll(&pf, 1, left);
     }
+}
+
+/* The offer's encoder: take back the pictures it is done with and send what it has finished. */
+static void alt_drain(struct pipeline *pl)
+{
+    struct hwenc *e = &pl->alt;
+    for (;;) {
+        struct v4l2_plane p = { 0 };
+        struct v4l2_buffer b = { .type = V4L2_BUF_TYPE_VIDEO_OUTPUT_MPLANE, .memory = V4L2_MEMORY_MMAP,
+                                 .m.planes = &p, .length = 1 };
+        if (xioctl(e->fd, VIDIOC_DQBUF, &b))
+            break;
+        if (b.index < NOUT)
+            pl->alt_busy[b.index] = false;
+    }
+    for (;;) {
+        struct v4l2_plane p = { 0 };
+        struct v4l2_buffer b = { .type = V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE, .memory = V4L2_MEMORY_MMAP,
+                                 .m.planes = &p, .length = 1 };
+        if (xioctl(e->fd, VIDIOC_DQBUF, &b))
+            break;
+        if (p.bytesused > p.data_offset && b.index < ENC_OUT_BUFS) {
+            int64_t tc = ((int64_t)b.timestamp.tv_sec * 1000000 + b.timestamp.tv_usec) * 10;
+            bool key = b.flags & V4L2_BUF_FLAG_KEYFRAME;
+            srt_send_video(&pl->in->s, e->out_map[b.index] + p.data_offset, p.bytesused - p.data_offset,
+                           tc ? tc : now_100ns(), key);
+            e->keys += key;
+            pthread_mutex_lock(&pl->mu);
+            pl->alt_sent++;
+            pthread_mutex_unlock(&pl->mu);
+        }
+        xioctl(e->fd, VIDIOC_QBUF, &b);
+    }
+}
+
+/* The offer for a SpeedHQ input (ndi_thread, before NDI is given frame i; i < 0: no new frame). The
+ * encoder is opened when the first PiNDI decoder calls, and closed 10 s after the last has gone. */
+static void alt_step(struct pipeline *pl, int i, const NDIlib_video_frame_v2_t *f)
+{
+    struct input *in = pl->in;
+    struct hwenc *e = &pl->alt;
+    uint64_t now = now_ms();
+    if (!srt_peers(&in->s)) {
+        if (pl->alt_on)
+            alt_drain(pl);
+        if (pl->alt_on && now - pl->alt_last_ms > 10000) {
+            hwenc_close(e);
+            pl->alt_on = false;
+            LOG("input %d: no PiNDI decoder takes H.264 over SRT any more: its encoder is closed", in->n);
+        }
+        return;
+    }
+    pl->alt_last_ms = now;
+    if (!pl->alt_on) {
+        if (now < pl->alt_retry_ms)
+            return;
+        struct mode am = pl->m;
+        pl->alt_div = (double)am.den / am.num > 31 ? 2 : 1;
+        am.num *= (uint32_t)pl->alt_div;
+        am.fps /= pl->alt_div;
+        if (!(pl->alt_on = hwenc_open(e, &am, NULL, "H.264 over SRT for PiNDI decoders", in->n, in->kbps))) {
+            pl->alt_retry_ms = now + 30000;
+            return;
+        }
+        memset(pl->alt_busy, 0, sizeof pl->alt_busy);
+        srt_take_joined(&in->s); /* a new encoder starts with a keyframe */
+    }
+    alt_drain(pl);
+    if (i < 0 || !f || pl->alt_n++ % (uint64_t)pl->alt_div)
+        return;
+    int k = -1;
+    for (int j = 0; j < NOUT && k < 0; j++)
+        if (!pl->alt_busy[j] && e->in_map[j])
+            k = j;
+    if (k < 0)
+        return; /* the encoder is behind: this frame is not encoded */
+    const struct mode *m = &pl->m;
+    const uint8_t *src = f->p_data;
+    uint8_t *dst = e->in_map[k];
+    if (f->FourCC == NDIlib_FourCC_video_type_UYVY) {
+        for (int row = 0; row < m->h; row++)
+            memcpy(dst + (size_t)row * e->bpl, src + (size_t)row * f->line_stride_in_bytes, (size_t)m->w * 2);
+    } else if (f->FourCC == NDIlib_FourCC_video_type_I420) {
+        size_t ysz = (size_t)m->w * m->h;
+        for (int row = 0; row < m->h; row++) {
+            size_t cr = (size_t)(row / 2) * m->w / 2;
+            yuv422p_to_uyvy(src + (size_t)row * m->w, src + ysz + cr, src + ysz + ysz / 4 + cr,
+                            dst + (size_t)row * e->bpl, m->w);
+        }
+    } else {
+        return; /* BGRX (an odd JPEG): not for the encoder */
+    }
+    if (srt_take_joined(&in->s)) { /* a decoder can't start before a keyframe */
+        enc_ctrl(e->fd, V4L2_CID_MPEG_VIDEO_FORCE_KEY_FRAME, 1);
+        e->forced++;
+    }
+    struct v4l2_plane p = { .bytesused = (uint32_t)e->in_len[k], .length = (uint32_t)e->in_len[k] };
+    struct v4l2_buffer b = { .index = (uint32_t)k, .type = V4L2_BUF_TYPE_VIDEO_OUTPUT_MPLANE,
+                             .memory = V4L2_MEMORY_MMAP, .m.planes = &p, .length = 1 };
+    pthread_mutex_lock(&pl->mu);
+    int64_t t = pl->out_time[i];
+    pthread_mutex_unlock(&pl->mu);
+    b.timestamp.tv_sec = t / 10000000;
+    b.timestamp.tv_usec = t % 10000000 / 10;
+    if (!xioctl(e->fd, VIDIOC_QBUF, &b))
+        pl->alt_busy[k] = true;
 }
 
 static void *ndi_thread(void *arg)
@@ -2547,20 +2669,49 @@ static void *ndi_thread(void *arg)
             pthread_cond_broadcast(&pl->cv);
             continue;
         }
-        while (!pl->quit && pl->pending < 0 && !(pl->flush && prev >= 0))
-            pthread_cond_wait(&pl->cv, &pl->mu);
+        while (!pl->quit && pl->pending < 0 && !(pl->flush && prev >= 0)) {
+            if (!pl->alt_on) {
+                pthread_cond_wait(&pl->cv, &pl->mu);
+                continue;
+            }
+            /* The offer's encoder is open: wake now and then to close it once nobody takes it. */
+            struct timespec ts;
+            clock_gettime(CLOCK_REALTIME, &ts);
+            ts.tv_sec += 1;
+            if (pthread_cond_timedwait(&pl->cv, &pl->mu, &ts) == ETIMEDOUT) {
+                pthread_mutex_unlock(&pl->mu);
+                alt_step(pl, -1, NULL);
+                pthread_mutex_lock(&pl->mu);
+            }
+        }
         if (pl->quit)
             break;
         int i = pl->pending;
         NDIlib_video_frame_v2_t f = pl->pframe;
+        bool to_ndi = pl->ndi_conns > 0 || !pl->in->offer;
         pl->pending = -1;
         if (i >= 0)
             pl->ostate[i] = O_SENDING;
         pthread_mutex_unlock(&pl->mu);
+        if (pl->in->offer)
+            alt_step(pl, i, i >= 0 ? &f : NULL);
+        if (i >= 0 && !to_ndi) { /* only PiNDI decoders over SRT take it: NDI needn't encode it too */
+            if (prev >= 0)
+                ndi->send_send_video_async_v2(pl->send, NULL); /* NDI lets go of the last one */
+            pthread_mutex_lock(&pl->mu);
+            if (prev >= 0)
+                pl->ostate[prev] = O_FREE;
+            prev = -1;
+            pl->ostate[i] = O_FREE;
+            pthread_cond_broadcast(&pl->cv);
+            continue;
+        }
         uint64_t t = now_ms();
         ndi->send_send_video_async_v2(pl->send, i >= 0 ? &f : NULL); /* waits for the previous frame */
         if (now_ms() - t > 200)
             LOG("NDI took %llu ms to take a video frame", (unsigned long long)(now_ms() - t));
+        if (pl->alt_on)
+            alt_drain(pl); /* what the encoder finished meanwhile */
         pthread_mutex_lock(&pl->mu);
         if (prev >= 0)
             pl->ostate[prev] = O_FREE;
@@ -2927,7 +3078,8 @@ static void run_device(struct input *in, NDIlib_send_instance_t send)
     }
     struct capbuf cap[NCAP] = { 0 };
     int ncap = 0, started = 0;
-    struct pipeline pl = { .in = in, .send = send, .next = 1, .df_next = 1, .pending = -1, .enc = { .fd = -1 } };
+    struct pipeline pl = { .in = in, .send = send, .next = 1, .df_next = 1, .pending = -1, .enc = { .fd = -1 },
+                           .alt = { .fd = -1 } };
     bool ndi_started = false;
     pthread_mutex_init(&pl.mu, NULL);
     pthread_cond_init(&pl.cv, NULL);
@@ -3128,10 +3280,14 @@ static void run_device(struct input *in, NDIlib_send_instance_t send)
         if (send && tnow - conns_checked >= 250) {
             conns = ndi->send_get_no_connections(send, 0);
             conns_checked = tnow;
+            pthread_mutex_lock(&pl.mu);
+            pl.ndi_conns = conns;
+            pthread_mutex_unlock(&pl.mu);
         }
         local = local_wanted(in->lf);
-        /* RTP is sent whether or not anyone receives it; SRT knows its receivers. */
-        bool sending = conns > 0 || pl.rtp || (pl.srt && srt_peers(&in->s));
+        /* RTP is sent whether or not anyone receives it; SRT knows its receivers (the offer's too). */
+        int offered = in->offer ? srt_peers(&in->s) : 0;
+        bool sending = conns > 0 || pl.rtp || (pl.srt && srt_peers(&in->s)) || offered;
         if (!sending && !local) {
             if (thumb_due(in)) /* nothing decodes it: the preview straight from the device's buffer */
                 thumb_frame(in, &m, cap[b.index].start, b.bytesused);
@@ -3172,8 +3328,8 @@ static void run_device(struct input *in, NDIlib_send_instance_t send)
             char st[160];
             NDIlib_tally_t tally = { 0 };
             pthread_mutex_lock(&pl.mu);
-            int frames = pl.frames, damaged = pl.damaged, sent = pl.ndi_sent;
-            pl.frames = pl.damaged = pl.ndi_sent = 0;
+            int frames = pl.frames, damaged = pl.damaged, sent = pl.ndi_sent, alt_sent = pl.alt_sent;
+            pl.frames = pl.damaged = pl.ndi_sent = pl.alt_sent = 0;
             float df_peak = 0;
             int df_frames = 0;
             if (pl.df) {
@@ -3213,10 +3369,18 @@ static void run_device(struct input *in, NDIlib_send_instance_t send)
                 snprintf(st, sizeof st, "sending (%d receiver%s, %.0f fps over NDI)%s%s", conns, conns == 1 ? "" : "s",
                          sent / secs, local ? ", also shown on this device" : "",
                          tally.on_program ? " - ON AIR" : tally.on_preview ? " - on preview" : "");
+            else if (offered)
+                st[0] = 0; /* the offer's line below says it all */
             else if (local)
                 snprintf(st, sizeof st, "shown on this device (no NDI receivers)");
             else
                 snprintf(st, sizeof st, "ready (no receivers)");
+            if (offered && !why) {
+                size_t k = strlen(st);
+                snprintf(st + k, sizeof st - k, "%ssending H.264 over SRT to %d PiNDI decoder%s (%.0f fps)%s",
+                         k ? "; " : "", offered, offered == 1 ? "" : "s", alt_sent / secs,
+                         !k && local ? ", also shown on this device" : "");
+            }
             status(in, st, mode_desc, frames / secs, cam / secs, damaged);
             if (csi.sd >= 0) /* for the audio thread's status */
                 STORE(in->hdmi_rate, csi_audio_rate(&csi));
@@ -3248,6 +3412,14 @@ static void run_device(struct input *in, NDIlib_send_instance_t send)
                 LOG("input %d: NDI|HX: %d keyframes, %d forced for new receivers", in->n, pl.enc.keys, pl.enc.forced);
                 pl.enc.keys = pl.enc.forced = 0;
             }
+            if (in->offer && offered) {
+                pthread_mutex_lock(&in->s.mu);
+                uint64_t dropped = in->s.dropped;
+                in->s.dropped = 0;
+                pthread_mutex_unlock(&in->s.mu);
+                LOG("input %d: H.264 over SRT to %d PiNDI decoder%s, %llu messages dropped", in->n, offered,
+                    offered == 1 ? "" : "s", (unsigned long long)dropped);
+            }
             log_cam = log_sent = log_ndi = log_damaged = 0;
             t_log = now;
         }
@@ -3268,6 +3440,7 @@ out:
     if (pl.hx)
         memset(pl.out, 0, sizeof pl.out); /* the encoder's buffers */
     hwenc_close(&pl.enc);
+    hwenc_close(&pl.alt);
     for (int i = 0; i < MAX_WORKERS; i++) {
         if (pl.w[i].tj)
             tjDestroy(pl.w[i].tj);
@@ -3409,6 +3582,8 @@ static void audio_out(struct input *in, const int16_t *s, int n)
             srt_send_audio(&in->s, s, n);
         return;
     }
+    if (in->offer && in->s.thr_on) /* PiNDI decoders taking it over SRT (nothing is sent to none) */
+        srt_send_audio(&in->s, s, n);
     /* Nobody listening: drop, as for the video. */
     if (!ndi->send_get_no_connections(in->send, 0))
         return;
@@ -3640,6 +3815,33 @@ static void *audio_thread(void *arg)
     return NULL;
 }
 
+/* PINDI_IN<n>_OFFER_SRT (on unless "off"): an NDI input also offers its picture as H.264 over SRT, for
+ * PiNDI decoders only. It is told to receivers in the NDI connection metadata as
+ *     <pindi_offer version="1" srt_port="9101" codec="h264"/>
+ * and a PiNDI decoder that reads it may call that port instead of receiving NDI (its
+ * PINDI_OUT<n>_TRANSPORT). Nothing is encoded until one does: the hardware encoder is opened for the first
+ * and closed a while after the last. Other NDI receivers never see a difference. */
+#define OFFER_PORT_BASE 9100
+static void offer_open(struct input *in, NDIlib_send_instance_t send)
+{
+    if (!*enc_dev) {
+        LOG("input %d: no hardware H.264 encoder: not offering H.264 over SRT to PiNDI decoders", in->n);
+        in->offer = false;
+        return;
+    }
+    char url[48], md[160];
+    snprintf(url, sizeof url, "srt://:%d", OFFER_PORT_BASE + in->n);
+    if (!srt_open(&in->s, in->n, url, in->name, in->audio_on)) {
+        LOG("input %d: not offering H.264 over SRT: %s", in->n, in->s.state);
+        in->offer = false; /* srt_close is still due: srt_open may have set things up */
+        srt_close(&in->s);
+        return;
+    }
+    snprintf(md, sizeof md, "<pindi_offer version=\"1\" srt_port=\"%d\" codec=\"h264\"/>", OFFER_PORT_BASE + in->n);
+    NDIlib_metadata_frame_t f = { .length = 0, .timecode = NDIlib_send_timecode_synthesize, .p_data = md };
+    ndi->send_add_connection_metadata(send, &f);
+}
+
 static void *input_thread(void *arg)
 {
     struct input *in = arg;
@@ -3654,6 +3856,8 @@ static void *input_thread(void *arg)
         rtp_open(&in->r, in->n, in->rtp_dest, in->name, in->audio_on, 0);
     if (in->srt)
         srt_open(&in->s, in->n, in->srt_url, in->name, in->audio_on);
+    if (in->offer)
+        offer_open(in, send);
     bool athr = in->audio_on && !pthread_create(&in->athr, NULL, audio_thread, in);
     if (!in->audio_on)
         set_audio_status(in, "off");
@@ -3669,7 +3873,7 @@ static void *input_thread(void *arg)
     if (athr)
         pthread_join(in->athr, NULL);
     rtp_close(&in->r);
-    if (in->srt)
+    if (in->srt || in->offer)
         srt_close(&in->s);
     if (send)
         ndi->send_destroy(send);
@@ -3759,6 +3963,7 @@ int main(void)
         in->hx = !strcasecmp(codec, "hx");
         in->rtp = !strcasecmp(codec, "rtp");
         in->srt = !strcasecmp(codec, "srt");
+        in->offer = !in->rtp && !in->srt && strcasecmp(icfg(n, "OFFER_SRT", "auto"), "off") != 0;
         snprintf(in->rtp_dest, sizeof in->rtp_dest, "%s", icfg(n, "RTP_DEST", ""));
         snprintf(in->srt_url, sizeof in->srt_url, "%s", icfg(n, "SRT_URL", ""));
         in->kbps = atoi(icfg(n, "KBPS", "0"));

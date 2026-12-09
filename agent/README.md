@@ -384,6 +384,46 @@ Good to know:
 - As for RTP, there is **no discovery and no tally**, and **backup streams**
   are for NDI only.
 
+## PiNDI to PiNDI: picked by itself
+
+Between two PiNDIs nothing needs setting up: the stream is found by its NDI
+name as always, and the two pick the best way to carry it.
+
+- **The sender** (an input sent as Full NDI or NDI|HX, on a Pi 3 or 4 with
+  libsrt) also *offers* the picture as H.264 over SRT, to PiNDI decoders only.
+  The offer travels with the NDI connection, so other receivers (OBS, vMix,
+  NDI Tools...) never see it. Nothing is encoded until a PiNDI takes it: the
+  hardware encoder starts for the first and stops 10 s after the last. NDI|HX
+  inputs pass on the H.264 they already make, at no cost. Each input offers on
+  UDP port 9100 + its number (9101-9108), up to 8 decoders at a time.
+- **The decoder** (a Pi 3 or 4, which decodes H.264 in hardware) connects over
+  NDI, reads the offer, checks on the side that the sender has room, and then
+  switches to SRT. The picture stays up meanwhile. Its status shows
+  **H.264 over SRT (from a PiNDI sender)**. When SRT fails (the sender went,
+  all 8 places are taken, a firewall), it goes back to NDI by itself and tries
+  again a minute later (less often if it keeps failing, up to 16 minutes).
+
+Why: about 6 Mbit/s per screen at 1080p30 instead of 100 or more for Full
+NDI, and the decoding is done by the hardware decoder instead of the CPU.
+One sender then feeds many screens on an ordinary gigabit network, with
+no multicast or IGMP setup.
+
+**Choosing:** each output's **From other PiNDIs** (Outputs tab):
+
+| Setting | What it does |
+| --- | --- |
+| Automatic (default) | SRT where the sender offers it and this device decodes H.264 in hardware (Pi 3/4); else NDI. A Pi 5 stays on NDI, which looks better when both are decoded in software. |
+| NDI only | Never SRT: Full NDI picture quality, more bandwidth. |
+| H.264 over SRT only | Never NDI video: a sender that doesn't offer SRT shows nothing (the status says why). NDI only finds the sender. |
+
+On the sender, clear **Offer H.264 over SRT to PiNDI decoders** on the input
+card to send NDI only. A stream set as `rtp://` or `srt://` is always
+received that way, whatever these settings say.
+
+SRT carries more delay than NDI on a wired network (its 120 ms latency, to
+resend lost packets): choose **NDI only** for the screens where a few frames
+matter, such as a confidence monitor for someone on stage.
+
 ## Recording to a USB drive
 
 Plug a USB drive into a Pi 3 or 4 and it records its own inputs, by itself:

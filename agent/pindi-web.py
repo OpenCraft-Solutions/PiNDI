@@ -960,6 +960,12 @@ def out_setting(env, n, key, default=""):
     return v if v else default
 
 
+def transport_of(env, n):
+    """PINDI_OUT<n>_TRANSPORT (PINDI_TRANSPORT for all): auto, ndi or srt."""
+    t = out_setting(env, n, "TRANSPORT", env.get("PINDI_TRANSPORT") or "auto").lower()
+    return t if t in ("auto", "ndi", "srt") else "auto"
+
+
 _ntp = {"t": 0, "ok": False}
 
 
@@ -1175,6 +1181,8 @@ def port_clash(env, n, stream, source_ip):
     mine = own_ports(stream)
     if not mine:
         return None
+    if mine & OFFER_PORTS:
+        return "Ports 9101-9108 carry this device's streams to other PiNDIs: use another port."
     for m in range(1, 9):
         if m == n or out_setting(env, m, "ENABLED") == "0" or not out_setting(env, m, "STREAM"):
             continue
@@ -1574,7 +1582,9 @@ def outputs():
             # the player checks the codec once per stream (out<n>.codec).
             codec = read_kv("%s/out%d.codec" % (RUN_DIR, n))
             src = st.get("source", "").lower()
-            if src.startswith("rtp://") or src.startswith("srt://"):
+            if src.endswith("(h.264 over srt)"):  # a PiNDI sender's offer, taken instead of its NDI stream
+                fmt = "H.264 over SRT (from a PiNDI sender)"
+            elif src.startswith("rtp://") or src.startswith("srt://"):
                 kind = "H.264 RTP" if src.startswith("rtp://") else "H.264 SRT"
                 fmt = codec.get("codec", kind) if codec.get("source") == st.get("source") else kind
             elif not hx:
@@ -1583,7 +1593,7 @@ def outputs():
                 fmt = codec["codec"]
             else:
                 fmt = "Full NDI or NDI|HX (checking...)"
-            if bandwidth == "lowest":
+            if bandwidth == "lowest" and "over SRT" not in fmt:
                 fmt += ", low-bandwidth preview"
         out.append({
             "n": n, "connector": parts[1], "link": parts[2], "mode": parts[3] if len(parts) > 3 else "",
@@ -1595,6 +1605,7 @@ def outputs():
             "rotate": out_setting(env, n, "ROTATE", "0"), "mirror": out_setting(env, n, "MIRROR", "none"),
             "brightness": out_setting(env, n, "BRIGHTNESS", "0"),
             "pacing": out_setting(env, n, "PACING", "fast"),
+            "transport": transport_of(env, n),
             "bandwidth": "lowest" if bandwidth == "lowest" else "highest", "format": fmt,
             "mode_setting": out_setting(env, n, "MODE"),
             "audio_out": out_setting(env, n, "AUDIO", "hdmi").lower(),
@@ -1837,7 +1848,7 @@ def configured_inputs(env):
     slots = {}
     for key, val in env.items():
         m = re.match(r"^PINDI_IN(\d+)_(DEVICE|ENABLED|NAME|MODE|AUDIO|AUDIO_SYNC|CODEC|RANGE|RTP_DEST|SRT_URL|KBPS|"
-                     r"ANTIFLICKER|SHUTTER|DEFLICKER|DEFLICKER_STRENGTH|RECORD)$", key)
+                     r"ANTIFLICKER|SHUTTER|DEFLICKER|DEFLICKER_STRENGTH|RECORD|OFFER_SRT)$", key)
         if m:
             slots.setdefault(int(m.group(1)), {})[m.group(2)] = val
     return {n: s for n, s in slots.items() if s.get("DEVICE")}
@@ -1859,7 +1870,8 @@ def inputs():
                         srt_url=s.get("SRT_URL", ""), kbps=s.get("KBPS", ""),
                         antiflicker=s.get("ANTIFLICKER", ""), shutter=s.get("SHUTTER", ""),
                         deflicker=s.get("DEFLICKER", "off"),
-                        deflicker_strength=s.get("DEFLICKER_STRENGTH", "normal")))
+                        deflicker_strength=s.get("DEFLICKER_STRENGTH", "normal"),
+                        offer_srt=s.get("OFFER_SRT", "") != "off"))
     for dev, slot in by_dev.items():
         s = conf[slot]
         cam = ""
@@ -1874,7 +1886,8 @@ def inputs():
                     "srt_url": s.get("SRT_URL", ""), "kbps": s.get("KBPS", ""),
                     "antiflicker": s.get("ANTIFLICKER", ""), "shutter": s.get("SHUTTER", ""),
                     "deflicker": s.get("DEFLICKER", "off"),
-                    "deflicker_strength": s.get("DEFLICKER_STRENGTH", "normal")})
+                    "deflicker_strength": s.get("DEFLICKER_STRENGTH", "normal"),
+                    "offer_srt": s.get("OFFER_SRT", "") != "off"})
     for i in out:
         st = read_kv("%s/in%d.status" % (RUN_DIR, i["slot"])) if i["slot"] else {}
         i["state"] = st.get("state", "") if i["enabled"] else "off"
@@ -2155,7 +2168,8 @@ document.getElementById('static-fields').style.display=s.checked?'block':'none';
 function codecs(){document.querySelectorAll('select[name=codec]').forEach(function(s){
 s.form.querySelectorAll('.rtp-only').forEach(function(el){el.hidden=s.value!=='rtp';});
 s.form.querySelectorAll('.srt-only').forEach(function(el){el.hidden=s.value!=='srt';});
-s.form.querySelectorAll('.h264-only').forEach(function(el){el.hidden=s.value!=='rtp'&&s.value!=='srt';});});}
+s.form.querySelectorAll('.h264-only').forEach(function(el){el.hidden=s.value!=='rtp'&&s.value!=='srt';});
+s.form.querySelectorAll('.ndi-only').forEach(function(el){el.hidden=s.value==='rtp'||s.value==='srt';});});}
 document.addEventListener('change',function(e){if(e.target.name==='mode')sync();if(e.target.name==='codec')codecs();});
 document.addEventListener('click',function(e){var b=e.target.closest('[data-stream]');if(!b)return;
 var n=b.dataset.out,s=document.getElementById('stream-'+n);s.value=b.dataset.stream;
@@ -2391,7 +2405,8 @@ def dashboard(session):
             '<input type="text" id="source_ip-%d" name="source_ip" value="%s" placeholder="Any" maxlength="15">'
             '</div><div><label>Backup stream (optional)</label><input type="text" name="backup" value="%s" '
             'placeholder="None" maxlength="200"></div>'
-            '<div><label>Receive quality</label><select name="bandwidth">%s</select></div></div>'
+            '<div><label>Receive quality</label><select name="bandwidth">%s</select></div>'
+            '<div><label>From other PiNDIs</label><select name="transport">%s</select></div></div>'
             '<p class="hint">Empty stream name = %s, empty IP = any host.</p>%s'
             '<h3 class="group">Picture</h3><div class="row">'
             '<div><label>Display mode</label><select name="display_mode">%s</select></div>'
@@ -2412,10 +2427,14 @@ def dashboard(session):
             (n, n, esc(o["connector"]), badge, status_rows, n, hidden, n,
              " checked" if o["enabled"] else "",
              n, esc(o["stream"]), esc(default_out_stream(n)), n, esc(o["source_ip"]), esc(o["backup"]),
-             options(BANDWIDTHS, o["bandwidth"]), esc(default_out_stream(n)),
+             options(BANDWIDTHS, o["bandwidth"]), options(TRANSPORTS, o["transport"]), esc(default_out_stream(n)),
              more('A source IP is also searched directly, so senders on other subnets work. The backup plays '
                   'while the main stream is unavailable. The low-bandwidth preview is a small (typically '
-                  '640&times;360) stream every sender provides, for slow networks. An H.264 RTP stream instead of '
+                  '640&times;360) stream every sender provides, for slow networks. From other PiNDIs: '
+                  'Automatic takes the H.264 over SRT a PiNDI sender offers instead of its NDI (a few Mbit/s '
+                  'instead of 100 or more, decoded in hardware) where this device has the hardware decoder '
+                  '(Pi 3 or 4), and goes back to NDI by itself when that fails; NDI only never does; H.264 over '
+                  'SRT only shows nothing from a sender that doesn&#39;t offer it.An H.264 RTP stream instead of '
                   'NDI: <code>rtp://&lt;multicast group&gt;:&lt;port&gt;</code>, or <code>rtp://:&lt;port&gt;</code> '
                   'for one sent to this device. An SRT stream: <code>srt://&lt;sender&gt;:&lt;port&gt;</code> calls '
                   'the sender (another PiNDI, OBS, ffmpeg, an encoder), <code>srt://:&lt;port&gt;</code> waits for '
@@ -2484,7 +2503,7 @@ def dashboard(session):
                 'wait for receivers, <code>srt://&lt;receiver&gt;:9000</code> to call one.</span>%s</div>'
                 '<div class="h264-only"><label>Bit rate (kbit/s)</label><input type="number" name="kbps" '
                 'min="500" max="25000" step="100" value="%s" placeholder="Automatic"><span class="hint block">'
-                'Automatic: about 6 Mbit/s at 1080p30.</span></div>' %
+                'Automatic: about 6 Mbit/s at 1080p30.</span></div>%s' %
                 (options(choices, codec), '<span class="hint block warn">%s</span>' % warn.strip() if warn else "",
                  more(hint), esc(i.get("rtp_dest", "")),
                  more('A multicast group (239.x.x.x:port) that any number of receivers join, or one receiver&#39;s '
@@ -2497,7 +2516,20 @@ def dashboard(session):
                       '<code>?passphrase=&lt;10-79 characters&gt;</code> to encrypt, <code>&amp;latency=&lt;ms&gt;'
                       '</code> for a slow or far network (default 120).' %
                       (esc(my_ip) if my_ip else "&lt;this device&gt;")),
-                 esc(i.get("kbps", ""))))
+                 esc(i.get("kbps", "")), offer_field(i)))
+
+    def offer_field(i):
+        """An NDI input's offer of H.264 over SRT to PiNDI decoders (needs libsrt, as the encoder above)."""
+        if not srt_ok:
+            return ""
+        return ('<div class="ndi-only"><label class="check"><input type="checkbox" name="offer_srt" value="1"%s> '
+                'Offer H.264 over SRT to PiNDI decoders</label>%s</div>' %
+                (" checked" if i.get("offer_srt", True) else "",
+                 more('Other PiNDIs showing this stream take it as H.264 over SRT instead of NDI, by themselves: '
+                      'a few Mbit/s each instead of 100 or more, decoded in hardware (a Pi 3 or 4 decoder). '
+                      'Other NDI receivers (OBS, vMix...) see no difference. The H.264 is only encoded while a '
+                      'PiNDI takes it (up to 8 at once; more get NDI), on port %d, at about 6 Mbit/s for 1080p30.' %
+                      (9100 + (i.get("slot") or 1)))))
 
     def watch_line(i):
         """Where receivers find an RTP or SRT input (NDI ones are found by name): the address to open."""
@@ -2933,6 +2965,9 @@ ROTATIONS = [("0", "0&deg; (normal)"), ("180", "180&deg; (upside down)")]
 BRIGHTNESSES = [(str(v), "Normal" if v == 0 else "%+d" % v) for v in range(-50, 51, 10)]
 MIRRORS = [("none", "None"), ("horizontal", "Horizontal (left/right)"), ("vertical", "Vertical (top/bottom)")]
 BANDWIDTHS = [("highest", "Full quality"), ("lowest", "Low-bandwidth preview")]
+TRANSPORTS = [("auto", "Automatic"), ("ndi", "NDI only"), ("srt", "H.264 over SRT only")]
+# A PiNDI input offers H.264 over SRT to PiNDI decoders on port 9100 + its slot (pindi-sender's offer_open).
+OFFER_PORTS = set(range(9101, 9109))
 PACINGS = [("fast", "Lowest delay"), ("smooth", "Smooth (experimental)")]
 STANDBYS = [("0", "Never (always show the splash)"), ("1", "After 1 minute"), ("5", "After 5 minutes"),
             ("15", "After 15 minutes"), ("30", "After 30 minutes"), ("60", "After 1 hour")]
@@ -2972,7 +3007,7 @@ def act_output(form):
     if n not in [o["n"] for o in outputs()]:
         return ("err", "Unknown output.")
     keys = ("ENABLED", "STREAM", "SOURCE_IP", "ROTATE", "MIRROR", "BANDWIDTH", "MODE", "AUDIO", "AUDIO_DELAY_MS",
-            "BACKUP_STREAM", "STANDBY_MIN", "CEC", "BRIGHTNESS", "PACING")
+            "BACKUP_STREAM", "STANDBY_MIN", "CEC", "BRIGHTNESS", "PACING", "TRANSPORT")
     updates = {"PINDI_OUT%d_%s" % (n, k): "" for k in keys}
     if n == 1:  # settings from before multi-output support
         updates.update({"PINDI_" + k: "" for k in LEGACY_OUT1})
@@ -3011,6 +3046,9 @@ def act_output(form):
             return ("err", err)
         brightness = form.get("brightness", "0")
         pacing = form.get("pacing", "fast")
+        transport = form.get("transport", "auto")
+        if transport not in dict(TRANSPORTS):
+            return ("err", "Invalid transport.")
         if (rotate not in dict(ROTATIONS) or mirror not in dict(MIRRORS) or bandwidth not in dict(BANDWIDTHS) or
                 brightness not in dict(BRIGHTNESSES) or pacing not in dict(PACINGS)):
             return ("err", "Invalid display setting.")
@@ -3022,6 +3060,7 @@ def act_output(form):
             "PINDI_OUT%d_MIRROR" % n: "" if mirror == "none" else mirror,
             "PINDI_OUT%d_BRIGHTNESS" % n: "" if brightness == "0" else brightness,
             "PINDI_OUT%d_PACING" % n: "" if pacing == "fast" else pacing,
+            "PINDI_OUT%d_TRANSPORT" % n: "" if transport == "auto" else transport,
             # Stored as chosen: not left to the shared PINDI_BANDWIDTH default (other outputs keep theirs).
             "PINDI_OUT%d_BANDWIDTH" % n: bandwidth,
             "PINDI_OUT%d_MODE" % n: mode,
@@ -3081,7 +3120,7 @@ def act_outgoing(form):
         return ("err", "No free slot for another outgoing stream.")
     keys = ["PINDI_IN%d_%s" % (slot, k) for k in ("ENABLED", "DEVICE", "NAME", "MODE", "AUDIO", "CODEC", "RANGE",
                                                    "AUDIO_SYNC", "RTP_DEST", "SRT_URL", "KBPS", "ANTIFLICKER",
-                                                   "SHUTTER", "DEFLICKER", "DEFLICKER_STRENGTH")]
+                                                   "SHUTTER", "DEFLICKER", "DEFLICKER_STRENGTH", "OFFER_SRT")]
     if form.get("remove"):
         write_env({k: "" for k in keys + ["PINDI_IN%d_RECORD" % slot]})
         msg = "Forgot %s." % inp["label"]
@@ -3127,6 +3166,8 @@ def act_outgoing(form):
                 return ("err", str(e))
             srt = ""
         mine = own_ports(srt) if enabled and codec == "srt" else set()
+        if mine & OFFER_PORTS:
+            return ("err", "Ports 9101-9108 carry this device's streams to other PiNDIs: use another port.")
         env = read_env()
         for m in range(1, 9):
             if mine and out_setting(env, m, "ENABLED") != "0" and mine & own_ports(out_setting(env, m, "STREAM")):
@@ -3139,6 +3180,11 @@ def act_outgoing(form):
             if codec in H264_CODECS:
                 return ("err", "The bit rate must be between 500 and 25000 kbit/s, or empty for automatic.")
             kbps = ""
+        # Offered unless switched off; kept as it was where the form has no such box (no H.264 encoder or libsrt).
+        if h264_encoder() and srt_available():
+            offer = form.get("offer_srt") == "1"
+        else:
+            offer = configured_inputs(env).get(slot, {}).get("OFFER_SRT", "") != "off"
         rng = form.get("range", "full")
         if rng not in dict(RANGES):
             return ("err", "Invalid picture levels.")
@@ -3156,7 +3202,7 @@ def act_outgoing(form):
                                   "" if audio == "auto" else audio, "" if codec == "speedhq" else codec,
                                   "" if rng == "full" else rng, "" if audio_sync == "on" else audio_sync,
                                   dest, srt, kbps, antiflicker, shutter, "" if deflicker == "off" else deflicker,
-                                  "" if strength == "normal" else strength])))
+                                  "" if strength == "normal" else strength, "" if offer else "off"])))
         if not enabled:
             msg = "%s is not sent." % inp["label"]
         elif codec == "rtp":

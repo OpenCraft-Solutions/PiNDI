@@ -4682,17 +4682,24 @@ static void srt_message(struct srt_rx *x, const uint8_t *m, size_t n, uint64_t r
     }
 }
 
-/* Receive the output's SRT stream until it is switched (returns switch_poll's result), or the display goes
- * away (0). splash_at: the previous stream's picture stays up until then, or the first frame. */
+/* Receive an SRT stream (url: the output's own srt:// stream, or a PiNDI sender's offer) until it is switched
+ * (returns switch_poll's result), or the display goes away (0). splash_at: the previous stream's picture stays
+ * up until then, or the first frame. shown: the name in the status (NULL: from the url). offer: a PiNDI
+ * sender's offer, taken instead of its NDI stream: given up (-1) when it fails, so NDI takes over again. */
 static int srt_play(struct output *o, uint64_t *switch_seen, NDIlib_find_instance_t find, bool audio_on,
-                    int stats_ms, uint64_t splash_at)
+                    int stats_ms, uint64_t splash_at, const char *url, const char *shown, bool offer)
 {
     char src[200];
-    stream_shown(o->target, src, sizeof src);
+    if (shown)
+        snprintf(src, sizeof src, "%s", shown);
+    else
+        stream_shown(url, src, sizeof src);
     struct srt_url u;
     const char *err;
-    bool url_ok = srt_parse(o->target, &u, &err), lib_ok = url_ok && srt_load();
+    bool url_ok = srt_parse(url, &u, &err), lib_ok = url_ok && srt_load();
     int ret = 0;
+    if (offer && (!url_ok || !lib_ok))
+        return -1;
     if (!url_ok || !lib_ok) { /* nothing to do until the stream is switched */
         if (!url_ok)
             LOG("srt: output %d: \"%s\": %s", o->n, src, err);
@@ -4853,6 +4860,10 @@ static int srt_play(struct output *o, uint64_t *switch_seen, NDIlib_find_instanc
                 srt.close(sock);
                 sock = -1;
                 in_eid--;
+                if (offer) {
+                    ret = -1;
+                    break;
+                }
                 char state[160];
                 snprintf(state, sizeof state, "cannot connect: %s", why);
                 if (!x->got)
@@ -4888,9 +4899,19 @@ static int srt_play(struct output *o, uint64_t *switch_seen, NDIlib_find_instanc
             sock = -1;
             in_eid--;
             connected = false;
+            if (offer) /* the sender went, or was full: NDI finds it again */
+                ret = -1;
             ts_reset(&x->t);
             x->r.dp.resync = true;
             next_try = u.listen ? now : now + 1000;
+            break;
+        }
+        if (ret)
+            break;
+        /* An offer that gives no picture within 6 s isn't kept waiting for: NDI does better. */
+        if (offer && !x->got && now - x->start > 6000) {
+            LOG("srt: output %d: no picture from %s in 6 s", o->n, *x->from ? x->from : src);
+            ret = -1;
             break;
         }
         if (x->r.hw_on)
@@ -4919,6 +4940,10 @@ static int srt_play(struct output *o, uint64_t *switch_seen, NDIlib_find_instanc
         }
         if (x->got && now - x->last_video > RTP_LOST_MS) {
             LOG("srt: output %d: lost %s", o->n, src);
+            if (offer) {
+                ret = -1;
+                break;
+            }
             share_set_lost(o, true);
             x->got = false;
             x->r.dp.resync = true;
@@ -5013,6 +5038,89 @@ static bool srt_probe(struct output *o)
     return found;
 }
 
+/* PINDI_OUT<n>_TRANSPORT: how a stream from another PiNDI is received. auto: H.264 over SRT when its sender
+ * offers it (pindi-sender's offer_open) and this board decodes H.264 in hardware (Pi 3/4), else NDI. ndi:
+ * never SRT. srt: only SRT (NDI just finds the sender: no picture from one that doesn't offer it). A stream
+ * set as rtp:// or srt:// is received that way whatever this says. */
+enum { TR_AUTO, TR_NDI, TR_SRT };
+
+/* "<pindi_offer ... srt_port="9101" codec="h264"/>" in a sender's connection metadata -> url: srt://<the NDI
+ * stream's IP>:<port>. */
+static bool offer_parse(const char *md, const char *ndi_url, char *url, size_t n)
+{
+    const char *p = md ? strstr(md, "<pindi_offer") : NULL;
+    if (!p || !ndi_url)
+        return false;
+    const char *q = strstr(p, "srt_port=\""), *c = strstr(p, "codec=\"");
+    int port = q ? atoi(q + 10) : 0;
+    if (port < 1 || port > 65535 || (c && strncmp(c + 7, "h264\"", 5)))
+        return false;
+    char host[INET_ADDRSTRLEN];
+    const char *colon = strrchr(ndi_url, ':');
+    size_t hl = colon ? (size_t)(colon - ndi_url) : strlen(ndi_url);
+    struct in_addr a;
+    if (!hl || hl >= sizeof host)
+        return false;
+    memcpy(host, ndi_url, hl);
+    host[hl] = 0;
+    if (inet_pton(AF_INET, host, &a) != 1)
+        return false;
+    snprintf(url, n, "srt://%s:%d", host, port);
+    return true;
+}
+
+/* Is an offer worth taking? Tried on the side while NDI goes on showing the stream: it is, when the sender
+ * sends something within 3 s (one with all its places taken accepts the call and closes it at once). */
+struct offer_probe {
+    pthread_t thr;
+    bool on;
+    int result; /* LOAD/STORE: 0 running, 1 yes, -1 no */
+    char url[96];
+};
+
+static void *offer_probe_thread(void *arg)
+{
+    struct offer_probe *p = arg;
+    struct srt_url u;
+    const char *err;
+    int ok = -1;
+    if (srt_parse(p->url, &u, &err) && srt_load()) {
+        struct addrinfo hints = { .ai_family = AF_INET, .ai_socktype = SOCK_DGRAM }, *ai = NULL;
+        char port[8];
+        snprintf(port, sizeof port, "%d", u.port);
+        int s = srt_socket(&u);
+        if (s >= 0 && !getaddrinfo(u.host, port, &hints, &ai) && ai &&
+            srt.connect(s, ai->ai_addr, (int)ai->ai_addrlen) >= 0) {
+            char buf[1500];
+            for (int i = 0; i < 60 && ok < 0 && running; i++) {
+                int st = srt.getsockstate(s);
+                if (st > SRTS_CONNECTED)
+                    break;
+                if (st == SRTS_CONNECTED && srt.recvmsg(s, buf, sizeof buf) > 0)
+                    ok = 1;
+                else
+                    usleep(50000);
+            }
+        }
+        if (ai)
+            freeaddrinfo(ai);
+        if (s >= 0)
+            srt.close(s);
+    }
+    STORE(p->result, ok);
+    return NULL;
+}
+
+/* The probe's answer once it has one (and the thread is joined): 1 or -1; 0 while it runs or there is none. */
+static int offer_probe_reap(struct offer_probe *p)
+{
+    if (!p->on || !LOAD(p->result))
+        return 0;
+    pthread_join(p->thr, NULL);
+    p->on = false;
+    return p->result;
+}
+
 static void *receiver(void *arg)
 {
     struct output *o = arg;
@@ -5039,6 +5147,16 @@ static void *receiver(void *arg)
                                                                       : NDIlib_recv_color_format_BGRX_BGRA;
     bool audio_on = strcasecmp(o->audio_s, "off") != 0;
     audio_info(o, audio_on ? "" : "off");
+    const char *tr_s = ocfg(o->n, "TRANSPORT", cfg("PINDI_TRANSPORT", "auto"));
+    int transport = !strcasecmp(tr_s, "ndi") ? TR_NDI : !strcasecmp(tr_s, "srt") ? TR_SRT : TR_AUTO;
+    /* SRT where the sender offers it: always when asked for, else with the hardware decoder (NDI's SpeedHQ is
+     * the better picture where both are decoded in software). */
+    bool offer_ok = transport == TR_SRT || (transport == TR_AUTO && *hw_dev && o->has_nv12);
+    char offer_src[256] = "", offer_url[96] = "";
+    uint64_t offer_retry_at = 0, offer_said = 0;
+    bool offer_warned = false;
+    int offer_fails = 0; /* in a row: each doubles the wait before the next try (auto: 1 min to 16 min) */
+    struct offer_probe probe = { .on = false };
 
     NDIlib_find_instance_t find = NULL;
     NDIlib_recv_instance_t recv = NULL;
@@ -5423,7 +5541,7 @@ static void *receiver(void *arg)
                 continue;
             }
             int sw = rtp ? rtp_play(o, &switch_seen, find, audio_on, stats_ms, splash_at)
-                         : srt_play(o, &switch_seen, find, audio_on, stats_ms, splash_at);
+                         : srt_play(o, &switch_seen, find, audio_on, stats_ms, splash_at, o->target, NULL, false);
             share_release(o);
             now = now_ms();
             if (audio_on)
@@ -5520,7 +5638,8 @@ static void *receiver(void *arg)
                 NDIlib_recv_create_v3_t rc = {
                     .source_to_connect_to = *pick,
                     .color_format = color,
-                    .bandwidth = bandwidth,
+                    /* SRT only: NDI just to find the sender and read its offer */
+                    .bandwidth = transport == TR_SRT ? NDIlib_recv_bandwidth_metadata_only : bandwidth,
                     .allow_video_fields = false,
                     .p_ndi_recv_name = recv_name,
                 };
@@ -5581,7 +5700,8 @@ static void *receiver(void *arg)
         /* HX: never wait on the decoder (NDI drops frames it can't hand over, which breaks the H.264
          * references); while pictures are in flight, come back every few ms to collect them. */
         int wait = !hx_mode ? 100 : hw.fed > hw.decoded ? 4 : 20;
-        NDIlib_frame_type_e t = ndi->recv_capture_v3(recv, &v, audio_on ? &a : NULL, NULL, wait);
+        NDIlib_metadata_frame_t md;
+        NDIlib_frame_type_e t = ndi->recv_capture_v3(recv, &v, audio_on ? &a : NULL, &md, wait);
         uint64_t recv_us = clock_us(CLOCK_MONOTONIC);
         now = now_ms();
         bool hx_leave = false;
@@ -5624,6 +5744,89 @@ static void *receiver(void *arg)
             audio_play(o, &a);
             share_audio(o, &a);
             ndi->recv_free_audio_v3(recv, &a);
+        }
+        if (t == NDIlib_frame_type_metadata) {
+            /* A PiNDI sender's offer comes with each connection: (re)try it at once. */
+            char url[96];
+            if (offer_ok && offer_parse(md.p_data, cur_url, url, sizeof url)) {
+                if (strcmp(url, offer_url) || strcmp(cur_src, offer_src)) { /* a new offer: tried at once */
+                    LOG("ndi: output %d: %s offers H.264 over SRT (%s)", o->n, cur_src, url);
+                    offer_warned = false;
+                    offer_fails = 0;
+                    offer_retry_at = now;
+                } /* the same one again (NDI reconnected): when its wait after a failure is over */
+                snprintf(offer_url, sizeof offer_url, "%s", url);
+                snprintf(offer_src, sizeof offer_src, "%s", cur_src);
+            }
+            ndi->recv_free_metadata(recv, &md);
+        }
+
+        /* The offer: checked on the side (NDI goes on meanwhile), then taken while it works. */
+        int pr = offer_probe_reap(&probe);
+        bool offered = offer_ok && !on_backup && *offer_url && !strcmp(offer_src, cur_src);
+        if (offered && pr < 0 && !strcmp(probe.url, offer_url)) {
+            if (!offer_warned)
+                LOG("ndi: output %d: H.264 over SRT from %s is not available (its places are taken, or it can't "
+                    "be reached)%s", o->n, cur_src, transport == TR_SRT ? "" : ": staying on NDI");
+            offer_warned = true;
+            offer_retry_at = now + (transport == TR_SRT ? 3000 : 60000);
+            if (transport == TR_SRT)
+                status_set(o, "waiting: H.264 over SRT from this source is not available (all its places taken?)",
+                           cur_src, cur_url, "");
+        } else if (offered && pr > 0 && !strcmp(probe.url, offer_url)) {
+            LOG("ndi: output %d: taking %s as H.264 over SRT from %s", o->n, cur_src, offer_url);
+            offer_warned = false;
+            ndi->recv_destroy(recv);
+            recv = NULL;
+            if (hx_mode) {
+                hwdec_close(o, &hw);
+                hx_mode = false;
+            }
+            audio_close(o);
+            char shown[300];
+            snprintf(shown, sizeof shown, "%s (H.264 over SRT)", cur_src);
+            uint64_t began = now;
+            int sw = srt_play(o, &switch_seen, find, audio_on, stats_ms, now + 6000, offer_url, shown, true);
+            share_release(o);
+            now = now_ms();
+            if (audio_on)
+                audio_info(o, "");
+            splash_at = now + 6000; /* keep the picture until the next stream's first frame */
+            search_since = now;
+            if (sw > 0) {
+                failed_src[0] = 0;
+                status_set(o, "searching", "", "", "");
+                if (sw == 2 && find) {
+                    snprintf(extra_ips, sizeof extra_ips, "%s%s%s", extra, *o->source_ip && *extra ? "," : "",
+                             o->source_ip);
+                    ndi->find_destroy(find);
+                    find = NULL;
+                }
+            } else if (sw < 0) {
+                /* One that played a while had a good run (the sender restarted...); one that failed at once will
+                 * likely fail again: wait longer each time, so the picture isn't broken off over and over. */
+                offer_fails = now - began > 60000 ? 0 : offer_fails < 4 ? offer_fails + 1 : 4;
+                uint64_t delay = (transport == TR_SRT ? 3000ULL : 60000ULL) << (offer_fails ? offer_fails - 1 : 0);
+                LOG("ndi: output %d: H.264 over SRT from %s stopped: %s in %llu s", o->n, cur_src,
+                    transport == TR_SRT ? "trying again" : "back to NDI, trying SRT again",
+                    (unsigned long long)(delay / 1000));
+                offer_retry_at = now + delay;
+            } else {
+                request_splash(o);
+                splash_at = 0;
+            }
+            continue;
+        } else if (offered && !probe.on && now >= offer_retry_at) {
+            snprintf(probe.url, sizeof probe.url, "%s", offer_url);
+            probe.result = 0;
+            probe.on = !pthread_create(&probe.thr, NULL, offer_probe_thread, &probe);
+            if (!probe.on)
+                offer_retry_at = now + 5000;
+        }
+        if (transport == TR_SRT && !offered && now - recv_start > 5000 && now - offer_said > 2000) {
+            status_set(o, "waiting: no H.264 over SRT from this source (Transport is SRT only)", cur_src, cur_url,
+                       "");
+            offer_said = now;
         }
 
         if (hx_mode && !hx_leave) {
@@ -5763,6 +5966,8 @@ static void *receiver(void *arg)
     share_release(o);
     share_leave(o);
     hwdec_close(o, &hw);
+    if (probe.on)
+        pthread_join(probe.thr, NULL);
     if (rtp_probe >= 0)
         close(rtp_probe);
     if (recv)
