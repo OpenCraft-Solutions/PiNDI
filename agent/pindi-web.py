@@ -1917,19 +1917,20 @@ def overlay_text(n):
     return st["state"] + (" · %s" % st["source"] if st["source"] else "") + (" · %s" % st["video"] if st["video"] else "")
 
 
-def check_overlay(stream, ip):
-    """An error message for an output's overlay (an NDI stream with alpha) and its source IP, or None."""
+def check_overlay(stream, ip, what="overlay"):
+    """An error message for an output's overlay (an NDI stream with alpha) and its source IP, or None. what: what
+    the messages call it (the mixer's graphics are one too)."""
     if not stream:
-        return "A source IP for the overlay needs its stream name too." if ip else None
+        return "A source IP for the %s needs its stream name too." % what if ip else None
     if not valid_name(stream) or len(stream) > 159:
-        return "Invalid overlay stream name."
+        return "Invalid %s stream name." % what
     if stream.lower().startswith(("rtp://", "srt://")):
-        return "The overlay must be an NDI stream (H.264 has no transparency)."
+        return "The %s must be an NDI stream (H.264 has no transparency)." % what
     if ip:
         try:
             ipaddress.IPv4Address(ip)
         except ValueError:
-            return "The overlay's source IP must be an IPv4 address, or empty for any host."
+            return "The %s's source IP must be an IPv4 address, or empty for any host." % what
     return None
 
 
@@ -1944,6 +1945,150 @@ def visible_sources():
             m = re.match(r"^(.*?) \((.*)\)$", name)
             out.append({"name": name, "stream": m.group(2) if m else name, "ip": host})
     return out
+
+
+# ---------------------------------------------------------------- mixer (switcher)
+
+# PINDI_MIXER=1: the device switches between up to MIX_SRC NDI sources; each output's role (PINDI_OUT<n>_MIXER) says
+# whether it shows the program, the preview or the multiview. The broker writes the wanted state to CTL_DIR/mixer
+# ("program=", "preview=", "graphics="), the player applies it and writes what it reached to RUN_DIR/mixer. A cut is
+# a swap of program and preview, done here: the player only applies states.
+MIX_SRC = 8
+MIXER_ROLES = [("", "Its own stream (not part of the mixer)"), ("program", "Mixer: program"),
+               ("preview", "Mixer: preview"), ("multiview", "Mixer: multiview")]
+MIXER_CTL = CTL_DIR + "/mixer"
+MIXER_STATE = RUN_DIR + "/mixer"
+_mixer_lock = threading.Lock()  # the broker's read, change, write of MIXER_CTL (several clients at once)
+
+
+def mixer_config(env=None):
+    """Mixer mode's settings: on, sources (k, stream, ip, label), graphics stream and IP, each output's role."""
+    env = read_env() if env is None else env
+    srcs = []
+    for k in range(1, MIX_SRC + 1):
+        stream = env.get("PINDI_MIXER_SRC%d" % k, "")
+        srcs.append({"k": k, "stream": stream, "ip": env.get("PINDI_MIXER_SRC%d_IP" % k, "") if stream else "",
+                     "label": env.get("PINDI_MIXER_SRC%d_LABEL" % k, "") if stream else ""})
+    roles = {}
+    for key, val in env.items():
+        m = re.match(r"^PINDI_OUT(\d+)_MIXER$", key)
+        if m and val in dict(MIXER_ROLES):
+            roles[int(m.group(1))] = val
+    return {"on": env.get("PINDI_MIXER") == "1", "sources": srcs, "graphics": env.get("PINDI_MIXER_GRAPHICS", ""),
+            "graphics_ip": env.get("PINDI_MIXER_GRAPHICS_IP", "") if env.get("PINDI_MIXER_GRAPHICS") else "",
+            "roles": roles}
+
+
+def mixer_label(s):
+    return s["label"] or s["stream"]
+
+
+def _mixer_kv(text):
+    st = {}
+    for line in text.splitlines():
+        k, sep, v = line.partition("=")
+        if sep:
+            st[k.strip()] = v
+    return st
+
+
+def _mixer_num(v):
+    try:
+        return int(str(v).strip())
+    except ValueError:
+        return 0
+
+
+def mixer_state(cfg=None):
+    """What the mixer shows now: as the player last wrote it, else as last asked for. sources: each set-up source
+    with its state (live, no video, connecting, on the network, not found) and video."""
+    cfg = mixer_config() if cfg is None else cfg
+    used = [s for s in cfg["sources"] if s["stream"]]
+    running = player_running()
+    st = _mixer_kv(read_text(MIXER_STATE)) if running else {}
+    ctl = _mixer_kv(read_text(MIXER_CTL))
+    ks = [s["k"] for s in used]
+    program = _mixer_num(st.get("program") or ctl.get("program"))
+    preview = _mixer_num(st.get("preview") or ctl.get("preview"))
+    if program not in ks:
+        program = ks[0] if ks else 0
+    if preview not in ks:
+        preview = ks[1] if len(ks) > 1 else program
+    graphics = (st.get("graphics") or ctl.get("graphics") or "0").strip() == "1"
+    sources = []
+    for s in used:
+        state, _, video = st.get("src%d" % s["k"], "").partition("\t")
+        sources.append({"source": s["k"], "stream": s["stream"], "source_ip": s["ip"], "label": mixer_label(s),
+                        "state": state or ("player not running" if not running else "starting"), "video": video})
+    roles = {n: r for n, r in cfg["roles"].items() if r}
+    return {"on": cfg["on"] and bool(used) and bool(roles), "program": program, "preview": preview,
+            "graphics": graphics, "graphics_stream": cfg["graphics"], "sources": sources,
+            "outputs": {str(n): r for n, r in sorted(roles.items())}, "player": running}
+
+
+def _mixer_bool(v):
+    if isinstance(v, bool):
+        return v
+    v = str(v).strip().lower()
+    if v in ("1", "true", "on", "yes"):
+        return True
+    if v in ("0", "false", "off", "no", ""):
+        return False
+    raise ValueError(v)
+
+
+def mixer_apply(data):
+    """Broker: a change to what the mixer shows. data: preview, program (source numbers), cut (swap the two),
+    graphics (true, false or "toggle"), applied in that order. Returns (code, result)."""
+    cfg = mixer_config()
+    ks = [s["k"] for s in cfg["sources"] if s["stream"]]
+    if not (cfg["on"] and ks and any(cfg["roles"].values())):
+        return 409, {"error": "Mixer mode is off (or has no sources or outputs set up)."}
+    with _mixer_lock:
+        cur = mixer_state(cfg)
+        ctl = _mixer_kv(read_text(MIXER_CTL))  # the last wish counts: the player may not have taken it yet
+        program = _mixer_num(ctl.get("program")) if _mixer_num(ctl.get("program")) in ks else cur["program"]
+        preview = _mixer_num(ctl.get("preview")) if _mixer_num(ctl.get("preview")) in ks else cur["preview"]
+        graphics = ctl["graphics"].strip() == "1" if "graphics" in ctl else cur["graphics"]
+        for key in ("preview", "program"):
+            if key in data and data[key] not in (None, ""):
+                k = _mixer_num(data[key])
+                if k not in ks:
+                    return 400, {"error": "%s: no source %s is set up (sources: %s)." % (
+                        key, data[key], ", ".join(str(x) for x in ks))}
+                if key == "preview":
+                    preview = k
+                else:
+                    program = k
+        try:
+            cut = _mixer_bool(data.get("cut", False))
+            g = data.get("graphics")
+            if g is not None and g != "":
+                graphics = not graphics if str(g).lower() == "toggle" else _mixer_bool(g)
+        except ValueError:
+            return 400, {"error": "cut and graphics must be true or false (graphics may also be \"toggle\")."}
+        if cut:
+            program, preview = preview, program
+        write_atomic(MIXER_CTL, "program=%d\npreview=%d\ngraphics=%d\n" % (program, preview, 1 if graphics else 0))
+    return 200, {"ok": True, "program": program, "preview": preview, "graphics": graphics}
+
+
+def check_mixer_source(stream, ip, label, k):
+    """An error message for mixer source k (an NDI stream), or None."""
+    if not stream:
+        return "Source %d: a source IP or label needs its stream name too." % k if ip or label else None
+    if not valid_name(stream) or len(stream) > 159:
+        return "Source %d: invalid stream name." % k
+    if stream.lower().startswith(("rtp://", "srt://")):
+        return "Source %d: mixer sources are NDI streams." % k
+    if label and (not valid_name(label) or len(label) > 40):
+        return "Source %d: the label may have at most 40 characters." % k
+    if ip:
+        try:
+            ipaddress.IPv4Address(ip)
+        except ValueError:
+            return "Source %d: the source IP must be an IPv4 address, or empty for any host." % k
+    return None
 
 
 # ---------------------------------------------------------------- remote control over HDMI-CEC (experimental)
@@ -2419,7 +2564,7 @@ r.readAsText(f);});
 """
 
 
-def page(title, body, user=None, csrf=None):
+def page(title, body, user=None, csrf=None, script="", wide=False):
     who = ""
     if user:
         who = ('<div class="who">%s &middot; <form class="inline" method="post" action="/logout">'
@@ -2431,24 +2576,29 @@ def page(title, body, user=None, csrf=None):
             "<meta name=viewport content='width=device-width,initial-scale=1'>"
             "<title>%s</title><link rel=icon href=/favicon.svg type='image/svg+xml'>"
             "<link rel=stylesheet href=/style.css></head><body>"
-            "<header><h1>Pi<span>NDI</span> <small class=device>%s</small></h1>%s</header><main>%s</main>"
-            "<script src=/app.js></script></body></html>") % (
+            "<header><h1>Pi<span>NDI</span> <small class=device>%s</small></h1>%s</header><main%s>%s</main>"
+            "<script src=/app.js></script>%s</body></html>") % (
         html.escape("PiNDI · %s" % title if name.lower() == "pindi" else
                     "%s · %s" % (name, title) if title != "PiNDI" else "%s · PiNDI" % name),
-        "" if name.lower() == "pindi" else html.escape(name), who, body)
+        "" if name.lower() == "pindi" else html.escape(name), who, " class=wide" if wide else "", body,
+        "<script src=%s></script>" % script if script else "")
 
 
 def esc(v):
     return html.escape(str(v or ""), quote=True)
 
 
-def login_page(error=""):
+LOGIN_NEXT = ("/mixer",)  # pages a sign-in may return to (else the dashboard): nothing given by a link elsewhere
+
+
+def login_page(error="", next_page=""):
     err = '<div class="msg err">%s</div>' % esc(error) if error else ""
-    body = ('<div class="login card"><h2>Sign in</h2>%s<form method="post" action="/login">'
+    nxt = '<input type="hidden" name="next" value="%s">' % esc(next_page) if next_page in LOGIN_NEXT else ""
+    body = ('<div class="login card"><h2>Sign in</h2>%s<form method="post" action="/login">%s'
             '<label>User</label><input type="text" name="user" autocomplete="username" autofocus required>'
             '<label>Password</label><input type="password" name="password" autocomplete="current-password" required>'
             '<button>Sign in</button></form>'
-            '<p class="hint">%s &middot; serial %s</p></div>' % (err, esc(device_name()), esc(SERIAL)))
+            '<p class="hint">%s &middot; serial %s</p></div>' % (err, nxt, esc(device_name()), esc(SERIAL)))
     return page("Sign in", body)
 
 
@@ -3411,6 +3561,63 @@ def act_output(form):
         dict(BANDWIDTHS)[o["bandwidth"]].lower()))
 
 
+def act_mixer(form):
+    """Mixer mode's settings: on/off, the sources, the graphics, each output's role. Restarts the player."""
+    outs = [o["n"] for o in outputs()]
+    on = form.get("on") == "1"
+    updates = {"PINDI_MIXER": "1" if on else ""}
+    used = 0
+    for k in range(1, MIX_SRC + 1):
+        stream = form.get("src%d" % k, "").strip()
+        ip = form.get("src%d_ip" % k, "").strip()
+        label = form.get("src%d_label" % k, "").strip()
+        err = check_mixer_source(stream, ip, label, k)
+        if err:
+            return ("err", err)
+        if ip:
+            ip = str(ipaddress.IPv4Address(ip))
+        used += bool(stream)
+        updates.update({"PINDI_MIXER_SRC%d" % k: stream, "PINDI_MIXER_SRC%d_IP" % k: ip if stream else "",
+                        "PINDI_MIXER_SRC%d_LABEL" % k: label if stream else ""})
+    gfx, gfx_ip = form.get("graphics", "").strip(), form.get("graphics_ip", "").strip()
+    err = check_overlay(gfx, gfx_ip, "graphics")
+    if err:
+        return ("err", err)
+    updates.update({"PINDI_MIXER_GRAPHICS": gfx, "PINDI_MIXER_GRAPHICS_IP": gfx_ip if gfx else ""})
+    roles = {}
+    for n in outs:
+        role = form.get("role%d" % n, "")
+        if role not in dict(MIXER_ROLES):
+            return ("err", "Invalid mixer role for output %d." % n)
+        roles[n] = role
+        updates["PINDI_OUT%d_MIXER" % n] = role
+    if on and not used:
+        return ("err", "Set up at least one source for the mixer (or switch mixer mode off).")
+    if on and not any(roles.values()):
+        return ("err", "Give at least one output a mixer role: program, preview or multiview.")
+    before = read_env()
+    write_env(updates)
+    if before == read_env():
+        return ("ok", "Mixer: nothing changed.")
+    later(0.5, run, "systemctl", "restart", "pindi.service")
+    if not on:
+        log("mixer: off")
+        return ("ok", "Mixer mode off: every output plays its own stream again. The player is restarting.")
+    log("mixer: on, %d source%s, %s" % (used, "" if used == 1 else "s", ", ".join(
+        "output %d %s" % (n, r) for n, r in roles.items() if r)))
+    return ("ok", "Mixer saved: %d source%s, %s. The player is restarting; what was on air stays on air." % (
+        used, "" if used == 1 else "s", ", ".join("output %d shows the %s" % (n, r) for n, r in roles.items() if r)))
+
+
+def act_mixer_set(form):
+    """The control page: preview, program, cut, graphics (see mixer_apply). Answered with the state, as JSON."""
+    code, result = mixer_apply(form)
+    if code == 200:
+        log("mixer: program %d, preview %d, graphics %s" % (result["program"], result["preview"],
+                                                            "on" if result["graphics"] else "off"))
+    return {"json": result, "code": code}
+
+
 def act_outgoing(form):
     device = form.get("device", "")
     known = {i["id"]: i for i in inputs()}
@@ -3716,7 +3923,8 @@ API_TOKEN_FILE = "/etc/pindi/api-token"
 # 4 = H.264 RTP and SRT: rtp:// and srt:// output streams, the inputs' codec, RTP destination and SRT address,
 #     their SDP files.
 # 5 = overlays: each output's "overlay" (stream, source_ip, state, source, video).
-API_VERSION = 5
+# 6 = mixer: POST /api/v1/mixer (preview, program, cut, graphics), "mixer" in the status.
+API_VERSION = 6
 
 
 def api_token(create=True):
@@ -3763,7 +3971,8 @@ def api_status():
             "device": {"name": device_name(), "ndi_name": ndi_host_name(), "serial": SERIAL, "model": MODEL,
                        "version": version(), "ip": live_network()["address"], "health": hl, "power": hw,
                        "network": TRAFFIC.text(), "metrics": metrics(), "update": update_state()},
-            "outputs": outs, "inputs": ins, "sources": visible_sources(), "recording": recording_info}
+            "outputs": outs, "inputs": ins, "sources": visible_sources(), "recording": recording_info,
+            "mixer": mixer_state()}
 
 
 def api_post(path, data):
@@ -3799,6 +4008,12 @@ def api_post(path, data):
         log("api: output %d -> %s from %s" % (n, srt_shown(stream) or default_out_stream(n), source_ip or "any"))
         return 200, {"ok": True, "output": n, "stream": stream or default_out_stream(n), "source_ip": source_ip,
                      "backup": backup}
+    if path == "/api/v1/mixer":
+        code, result = mixer_apply(data)
+        if code == 200:
+            log("api: mixer program %d, preview %d, graphics %s" % (result["program"], result["preview"],
+                                                                     "on" if result["graphics"] else "off"))
+        return code, result
     if path == "/api/v1/identify":
         try:
             n = int(data.get("output", 0))
@@ -5054,7 +5269,8 @@ ACTIONS = {
     "/api-token": lambda s, f: act_api_token(), "/restart": lambda s, f: _restart(s),
     "/reboot": lambda s, f: _reboot(s), "/tls": lambda s, f: act_tls(f), "/tls/self": lambda s, f: act_tls_self(),
     "/recording": lambda s, f: act_recording(f), "/recording/eject": lambda s, f: act_eject(),
-    "/cec-remote": lambda s, f: act_cec_remote(f),
+    "/cec-remote": lambda s, f: act_cec_remote(f), "/mixer": lambda s, f: act_mixer(f),
+    "/mixer/set": lambda s, f: act_mixer_set(f),
 }
 
 
@@ -5308,6 +5524,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return self.send(200, CSS, "text/css")
         if path == "/app.js":
             return self.send(200, JS, "application/javascript")
+        if path == "/mixer.js":
+            return self.send(200, MIXER_JS, "application/javascript")
         if path in ("/favicon.svg", "/favicon.ico"):
             return self.send(200, FAVICON, "image/svg+xml")
         if path.startswith("/api/v1/"):
@@ -5327,11 +5545,18 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return self.send(404, json.dumps({"error": "unknown endpoint"}), "application/json")
         s = self.session(pop_flash=path == "/", with_secrets=path in ("/", "/diagnostics"))
         if path == "/login":
-            return self.redirect("/") if s else self.send(200, login_page())
+            nxt = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query).get("next", [""])[0]
+            return self.redirect(nxt if s and nxt in LOGIN_NEXT else "/") if s else self.send(200, login_page("", nxt))
         if not s:
+            if path in LOGIN_NEXT:
+                return self.redirect("/login?next=" + urllib.parse.quote(path))
             return self.redirect("/login") if path == "/" else self.send(401, "Unauthorized", "text/plain")
         if path == "/":
             return self.send(200, dashboard(s))
+        if path == "/mixer":
+            return self.send(200, mixer_page(s))
+        if path == "/mixer/state":
+            return self.send(200, json.dumps(mixer_state()), "application/json")
         if path == "/logs":
             return self.send(200, logs_page(s, urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)))
         if path == "/os-update":
@@ -5420,10 +5645,11 @@ class Handler(http.server.BaseHTTPRequestHandler):
                        ip=self.client_address[0])
             if r is None:
                 return self.unavailable()
+            nxt = form.get("next", "")
             if "token" in r:
-                return self.redirect("/", [("Set-Cookie", "pindi_session=%s; Path=/; Secure; HttpOnly; "
-                                                          "SameSite=Strict" % r["token"])])
-            return self.send(r.get("code", 401), login_page(r.get("error", "")))
+                return self.redirect(nxt if nxt in LOGIN_NEXT else "/", [(
+                    "Set-Cookie", "pindi_session=%s; Path=/; Secure; HttpOnly; SameSite=Strict" % r["token"])])
+            return self.send(r.get("code", 401), login_page(r.get("error", ""), nxt))
         r = broker("action", token=self.cookie_token() or "", csrf=form.pop("csrf", ""), path=path, form=form)
         if r is None:
             return self.unavailable()
@@ -5431,6 +5657,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return self.redirect("/login")
         if r.get("logout"):
             return self.redirect("/login", [("Set-Cookie", "pindi_session=; Path=/; Secure; Max-Age=0")])
+        if "json" in r:  # the mixer's control page: an answer for its script, not a page
+            return self.send(r.get("code", 200), json.dumps(r["json"]), "application/json")
         if r.get("page") == "reboot":
             return self.send(200, page("PiNDI", '<div class="card"><h2>Rebooting&hellip;</h2>'
                                                  '<p>The device will be back in about 20 seconds.</p></div>'))
