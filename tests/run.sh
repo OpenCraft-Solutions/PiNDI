@@ -1,0 +1,36 @@
+#!/bin/sh
+# Build checks and tests without a Pi, in a Debian Bookworm container (Docker):
+#   tests/run.sh <NDI SDK archive> [arm64]
+# The archive is Install_NDI_SDK_v6_Linux.tar.gz or Install_NDI_Advanced_SDK_v6_Linux.tar.gz: only its headers are
+# used. Compiles pindi-player.c, pindi-sender.c and pindi-recorder.c with install.sh's flags and pindi-web.py, then
+# runs tests/mixer-test.c (the mixer with a fake NDI library and outputs in memory). Its multiview picture is
+# written to tests/out/multiview.png. arm64 (under emulation, slower) also compiles the NEON code paths.
+set -e
+cd "$(dirname "$0")/.."
+SDK=${1:?usage: tests/run.sh <NDI SDK archive> [arm64]}
+PLAT=linux/amd64
+[ "${2:-}" = arm64 ] && PLAT=linux/arm64
+IMG=pindi-test-$(echo "$PLAT" | tr / -)
+docker build -q --platform "$PLAT" -t "$IMG" tests >/dev/null
+mkdir -p tests/out
+SDKDIR=$(cd "$(dirname "$SDK")" && pwd)
+MSYS_NO_PATHCONV=1 docker run --rm --platform "$PLAT" -v "$(pwd):/src:ro" -v "$(pwd)/tests/out:/out" \
+    -v "$SDKDIR:/sdk:ro" -e SDK="/sdk/$(basename "$SDK")" "$IMG" sh -c '
+set -e
+LINE=$( (tar xzOf "$SDK" || true) | awk "/^__NDI_ARCHIVE_BEGIN__/ { print NR + 1; exit 0; }")
+mkdir -p /ndi && tar xzOf "$SDK" | tail -n +"$LINE" | tar xz -C /tmp --wildcards "*/include/*.h"
+cp /tmp/NDI*/include/*.h /ndi/
+cd /src/agent
+H="-D_FORTIFY_SOURCE=2 -fstack-protector-strong -Wformat -Werror=format-security"
+gcc -O2 -Wall $H -pthread -o /tmp/pindi-player pindi-player.c -I/ndi $(pkg-config --cflags --libs libdrm freetype2) \
+    -ljpeg -lasound -lm -ldl
+gcc -O2 -Wall $H -pthread -o /tmp/pindi-sender pindi-sender.c -I/ndi -lturbojpeg -lasound -lm -ldl
+gcc -O2 -Wall $H -pthread -o /tmp/pindi-recorder pindi-recorder.c
+PYTHONPYCACHEPREFIX=/tmp/pyc python3 -m py_compile pindi-web.py
+echo "build: ok"
+cd /src/tests
+gcc -O2 -g -Wall -Wno-unused-function -pthread -o /tmp/mixer-test mixer-test.c -I/ndi \
+    $(pkg-config --cflags --libs libdrm freetype2) -ljpeg -lasound -lm -ldl
+OUT=/out/multiview.ppm /tmp/mixer-test | grep -v "^ndi:\|^audio:"
+python3 ppm2png.py /out/multiview.ppm /out/multiview.png && rm /out/multiview.ppm
+'

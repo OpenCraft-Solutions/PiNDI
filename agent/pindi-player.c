@@ -554,6 +554,7 @@ struct output {
 
     /* Configuration. */
     bool disabled; /* PINDI_OUT<n>_ENABLED=0: no NDI, HDMI signal off (e.g. encoder-only units) */
+    int mix_role;  /* MIX_*: what this output shows in mixer mode (PINDI_OUT<n>_MIXER); MIX_NONE: its own stream */
     char target[160], alt[160], source_ip[64];
     char backup[160]; /* PINDI_OUT<n>_BACKUP_STREAM: played while the main stream is unavailable */
     uint64_t source_stale; /* out<n>.source's time stamp at start: a switch from before then is ignored */
@@ -591,6 +592,7 @@ struct output {
     uint64_t ov_coverage, ov_zpos; /* blend mode for straight (not premultiplied) alpha; zpos above the video */
     bool ov_premult;     /* no such blend mode: premultiply the pictures instead */
     bool ov_broken;      /* the display refused the overlay plane: no overlay (atomic) */
+    bool ov_mute;        /* the mixer's graphics are off: the overlay stays received but not shown (atomic) */
     pthread_t ov_thr;
     bool ov_thr_started;
     char ov_st[448];     /* overlay receiver: its status as last written */
@@ -1190,7 +1192,7 @@ static bool ov_pick(struct output *o, bool show)
     if (!o->ov_plane)
         return false;
     pthread_mutex_lock(&o->lock);
-    show = show && o->ov_on && !o->ov_want_realloc && !o->ov_broken;
+    show = show && o->ov_on && !o->ov_want_realloc && !o->ov_broken && !__atomic_load_n(&o->ov_mute, __ATOMIC_RELAXED);
     int idx = -1;
     if (show && o->ov_ready >= 0) {
         idx = o->ov_ready;
@@ -2101,7 +2103,8 @@ static void output_service(struct output *o)
     if (o->ov_plane) {
         if (o->ov_want_realloc && o->ov_scanout < 0 && o->ov_queued < 0)
             ov_realloc(o);
-        bool want = !o->on_splash && o->ov_on && !o->ov_want_realloc && !o->ov_broken;
+        bool want = !o->on_splash && o->ov_on && !o->ov_want_realloc && !o->ov_broken &&
+                    !__atomic_load_n(&o->ov_mute, __ATOMIC_RELAXED);
         if ((want && o->ov_ready >= 0) || (!want && o->ov_scanout >= 0)) {
             pthread_mutex_unlock(&o->lock);
             ov_commit(o, !o->on_splash);
@@ -6645,6 +6648,1192 @@ static void configure_output(struct output *o)
         LOG("output %d: overlay %s from %s", o->n, o->ov_target, *o->ov_ip ? o->ov_ip : "any host");
 }
 
+/* ------------------------------------------------------------------ mixer (switcher)
+ *
+ * PINDI_MIXER=1: this device switches between up to MIX_SRC NDI sources (PINDI_MIXER_SRC<k>, _IP, _LABEL). Each
+ * output has a role (PINDI_OUT<n>_MIXER): program (the source on air, full quality, with its sound and the
+ * graphics PINDI_MIXER_GRAPHICS on the overlay plane), preview (the source that goes on air at the next cut) or
+ * multiview (every source small, preview and program large, with tally borders). An output without a role plays
+ * its own stream as usual.
+ *
+ * The web UI (or the API) writes the wanted state to CTL_DIR/mixer: "program=<k>", "preview=<k>",
+ * "graphics=<0|1>". A cut is the web UI swapping program and preview: the player only applies states. It looks
+ * at the file on every pass of its loops and writes the state it reached to RUN_DIR/mixer.
+ *
+ * One thread (mix_av_thread) feeds every program and preview output from two full-quality receivers, the
+ * program's and the preview's. The preview's is kept connected and decoding, so a cut only swaps the two: the
+ * next frame shown is the new program's, with no reconnect (SpeedHQ has only keyframes). Another thread
+ * (mix_mv_thread) receives every source's low-bandwidth stream and draws the multiview. Senders are told which
+ * source is on program and preview (NDI tally): cameras with tally lights show it. */
+
+#define MIX_SRC 8
+enum { MIX_NONE, MIX_PROGRAM, MIX_PREVIEW, MIX_MULTIVIEW };
+static const char *const mix_role_names[] = { "", "program", "preview", "multiview" };
+/* What is known of a source, worst to best: the highest of the two threads' views is published. */
+enum { MS_NOTFOUND, MS_VISIBLE, MS_CONNECTING, MS_NOVIDEO, MS_LIVE };
+static const char *const mix_state_names[] = { "not found", "on the network", "connecting", "no video", "live" };
+
+static struct {
+    bool on;      /* mixer mode, with at least one source and one output that has a role */
+    struct { bool set; char stream[160], ip[64], label[64]; } src[MIX_SRC];
+    char gfx[160], gfx_ip[64];
+    pthread_t av_thr, mv_thr;
+    bool av_started, mv_started;
+    pthread_mutex_t lock;
+    /* lock: */
+    int program, preview; /* 1-based source numbers */
+    bool graphics;
+    uint64_t ctl_mtime, ctl_ino; /* CTL_DIR/mixer as last read (written by rename: a new inode each time) */
+    int lvl_av[MIX_SRC], lvl_mv[MIX_SRC]; /* MS_*: what each thread sees of each source */
+    bool visible[MIX_SRC];
+    char vid[MIX_SRC][48];
+    char published[1024];
+} mix = { .lock = PTHREAD_MUTEX_INITIALIZER };
+
+static void mix_publish(void);
+
+/* The source's name for people: its label, else its stream name. */
+static const char *mix_label(int k)
+{
+    return *mix.src[k - 1].label ? mix.src[k - 1].label : mix.src[k - 1].stream;
+}
+
+/* The graphics shown or not: the overlay of every program output. */
+static void mix_graphics_apply(bool on)
+{
+    for (int i = 0; i < nout; i++)
+        if (outs[i].mix_role == MIX_PROGRAM)
+            __atomic_store_n(&outs[i].ov_mute, !on, __ATOMIC_RELAXED);
+    wake();
+}
+
+/* Any thread of the mixer: take a new CTL_DIR/mixer. Numbers of sources that are not set up are ignored. */
+static void mix_poll(void)
+{
+    struct stat st;
+    if (stat(CTL_DIR "/mixer", &st))
+        return;
+    uint64_t mtime = (uint64_t)st.st_mtim.tv_sec * 1000000000ull + (uint64_t)st.st_mtim.tv_nsec;
+    pthread_mutex_lock(&mix.lock);
+    bool same = mtime == mix.ctl_mtime && (uint64_t)st.st_ino == mix.ctl_ino;
+    mix.ctl_mtime = mtime;
+    mix.ctl_ino = (uint64_t)st.st_ino;
+    pthread_mutex_unlock(&mix.lock);
+    if (same)
+        return;
+    FILE *f = fopen(CTL_DIR "/mixer", "r");
+    if (!f)
+        return;
+    int p = 0, v = 0, g = -1;
+    char line[128];
+    while (fgets(line, sizeof line, f)) {
+        if (!strncmp(line, "program=", 8))
+            p = atoi(line + 8);
+        else if (!strncmp(line, "preview=", 8))
+            v = atoi(line + 8);
+        else if (!strncmp(line, "graphics=", 9))
+            g = atoi(line + 9) != 0;
+    }
+    fclose(f);
+    pthread_mutex_lock(&mix.lock);
+    int old_p = mix.program, old_v = mix.preview;
+    bool old_g = mix.graphics;
+    if (p >= 1 && p <= MIX_SRC && mix.src[p - 1].set)
+        mix.program = p;
+    if (v >= 1 && v <= MIX_SRC && mix.src[v - 1].set)
+        mix.preview = v;
+    if (g >= 0)
+        mix.graphics = g;
+    bool changed = mix.program != old_p || mix.preview != old_v || mix.graphics != old_g;
+    bool gfx_changed = mix.graphics != old_g;
+    int np = mix.program, nv = mix.preview;
+    bool ng = mix.graphics;
+    pthread_mutex_unlock(&mix.lock);
+    if (!changed)
+        return;
+    if (gfx_changed)
+        mix_graphics_apply(ng);
+    LOG("mixer: program %d (%s), preview %d (%s), graphics %s", np, mix_label(np), nv, mix_label(nv),
+        ng ? "on" : "off");
+    mix_publish();
+}
+
+/* RUN_DIR/mixer for the web UI and the API, when it changed. */
+static void mix_publish(void)
+{
+    char buf[sizeof mix.published];
+    pthread_mutex_lock(&mix.lock);
+    size_t len = (size_t)snprintf(buf, sizeof buf, "program=%d\npreview=%d\ngraphics=%d\n", mix.program, mix.preview,
+                                  mix.graphics);
+    for (int k = 1; k <= MIX_SRC && len < sizeof buf; k++) {
+        if (!mix.src[k - 1].set)
+            continue;
+        int lvl = mix.lvl_av[k - 1] > mix.lvl_mv[k - 1] ? mix.lvl_av[k - 1] : mix.lvl_mv[k - 1];
+        if (lvl < MS_VISIBLE && mix.visible[k - 1])
+            lvl = MS_VISIBLE;
+        len += (size_t)snprintf(buf + len, sizeof buf - len, "src%d=%s\t%s\n", k, mix_state_names[lvl],
+                                lvl == MS_LIVE ? mix.vid[k - 1] : "");
+    }
+    bool write = strcmp(buf, mix.published) != 0;
+    if (write)
+        snprintf(mix.published, sizeof mix.published, "%s", buf);
+    pthread_mutex_unlock(&mix.lock);
+    if (write)
+        write_file_atomic(RUN_DIR "/mixer", buf);
+}
+
+/* A thread's view of source k changed (lvl: MS_*; av: the program/preview thread, else the multiview's). */
+static void mix_source_state(bool av, int k, int lvl, const char *vid)
+{
+    pthread_mutex_lock(&mix.lock);
+    int *p = av ? &mix.lvl_av[k - 1] : &mix.lvl_mv[k - 1];
+    bool changed = *p != lvl || (vid && strcmp(vid, mix.vid[k - 1]));
+    *p = lvl;
+    if (vid)
+        snprintf(mix.vid[k - 1], sizeof mix.vid[k - 1], "%s", vid);
+    pthread_mutex_unlock(&mix.lock);
+    if (changed)
+        mix_publish();
+}
+
+/* The discovered sources: which configured ones are on the network. */
+static void mix_visible(const NDIlib_source_t *srcs, uint32_t count);
+
+/* Source k among the discovered sources: its stream name (or the whole "HOST (STREAM)" name), from its IP if
+ * one is set. */
+static const NDIlib_source_t *mix_find(const NDIlib_source_t *srcs, uint32_t count, int k)
+{
+    const char *want = mix.src[k - 1].stream, *ip = mix.src[k - 1].ip;
+    for (uint32_t i = 0; i < count; i++) {
+        if (!srcs[i].p_ndi_name || (strcasecmp(srcs[i].p_ndi_name, want) && !name_matches(srcs[i].p_ndi_name, want, "")))
+            continue;
+        if (*ip && !url_has_ip(srcs[i].p_url_address, ip))
+            continue;
+        return &srcs[i];
+    }
+    return NULL;
+}
+
+static void mix_visible(const NDIlib_source_t *srcs, uint32_t count)
+{
+    bool vis[MIX_SRC], changed = false;
+    for (int k = 1; k <= MIX_SRC; k++)
+        vis[k - 1] = mix.src[k - 1].set && mix_find(srcs, count, k);
+    pthread_mutex_lock(&mix.lock);
+    for (int k = 0; k < MIX_SRC; k++) {
+        changed |= mix.visible[k] != vis[k];
+        mix.visible[k] = vis[k];
+    }
+    pthread_mutex_unlock(&mix.lock);
+    if (changed)
+        mix_publish();
+}
+
+/* Discovery for the mixer's threads: PINDI_EXTRA_IPS and every source's IP are asked directly (other subnets). */
+static NDIlib_find_instance_t mix_find_create(void)
+{
+    char ips[1024];
+    size_t len = (size_t)snprintf(ips, sizeof ips, "%s", cfg("PINDI_EXTRA_IPS", ""));
+    for (int k = 0; k < MIX_SRC && len < sizeof ips; k++)
+        if (mix.src[k].set && *mix.src[k].ip)
+            len += (size_t)snprintf(ips + len, sizeof ips - len, "%s%s", len ? "," : "", mix.src[k].ip);
+    NDIlib_find_create_t fc = { .show_local_sources = true, .p_groups = NULL, .p_extra_ips = *ips ? ips : NULL };
+    return ndi->find_create_v2(&fc);
+}
+
+/* The output whose thread keeps the web UI's list of visible sources (sources_owner) has this role. */
+static bool mix_sources_owner(int role)
+{
+    for (int i = 0; i < nout; i++)
+        if (sources_owner(&outs[i]))
+            return outs[i].mix_role == role;
+    return false;
+}
+
+/* ---- program and preview */
+
+/* One of the two full-quality receivers: for source k (0 = none). */
+struct mix_rx {
+    NDIlib_recv_instance_t recv;
+    int k;
+    char src[256], url[128], vid[48];
+    bool got;                    /* a frame since it connected */
+    uint64_t start, alive, frame; /* ms: connected, last seen connected, last frame */
+    int tally;                   /* what the sender was told: 0 nothing, MIX_PROGRAM, MIX_PREVIEW; -1 not yet */
+};
+
+static void mix_rx_close(struct mix_rx *r)
+{
+    if (r->recv)
+        ndi->recv_destroy(r->recv);
+    r->recv = NULL;
+    r->got = false;
+    r->vid[0] = 0;
+    r->tally = -1;
+}
+
+/* Status of the program or preview outputs (list os, n of them) for receiver r. */
+static void mix_status(struct output **os, int n, const struct mix_rx *r, uint64_t now)
+{
+    for (int i = 0; i < n; i++) {
+        struct output *o = os[i];
+        if (r->k && strcmp(o->target, mix.src[r->k - 1].stream)) { /* what its splash says it waits for */
+            snprintf(o->target, sizeof o->target, "%s", mix.src[r->k - 1].stream);
+            snprintf(o->source_ip, sizeof o->source_ip, "%s", mix.src[r->k - 1].ip);
+        }
+        pthread_mutex_lock(&o->lock);
+        bool usable = o->usable;
+        pthread_mutex_unlock(&o->lock);
+        if (!usable)
+            status_set(o, "no monitor", "", "", "");
+        else if (!r->k)
+            status_set(o, "no sources set up", "", "", "");
+        else if (!r->recv)
+            status_set(o, "searching", "", "", "");
+        else if (!r->got || now - r->frame > 3000)
+            status_set(o, r->got ? "connected, no frames" : "connecting", r->src, r->url, "");
+        else
+            status_set(o, "playing", r->src, r->url, r->vid);
+    }
+}
+
+static void *mix_av_thread(void *arg)
+{
+    (void)arg;
+    struct output *P[MAX_OUT], *V[MAX_OUT], *A[MAX_OUT];
+    int np = 0, nv = 0, na = 0;
+    for (int i = 0; i < nout; i++) {
+        struct output *o = &outs[i];
+        if (o->disabled)
+            continue;
+        if (o->mix_role == MIX_PROGRAM)
+            P[np++] = A[na++] = o;
+        else if (o->mix_role == MIX_PREVIEW)
+            V[nv++] = A[na++] = o;
+    }
+    if (!na)
+        return NULL;
+    /* The plane decides the pixel format, as in receiver(); BGRA (a source with alpha) can go on any plane. */
+    NDIlib_recv_color_format_e color = (A[0]->has_uyvy || A[0]->has_nv16) ? NDIlib_recv_color_format_UYVY_BGRA
+                                                                            : NDIlib_recv_color_format_BGRX_BGRA;
+    bool publish_sources = mix_sources_owner(MIX_PROGRAM) || mix_sources_owner(MIX_PREVIEW);
+    int stats_ms = atoi(cfg("PINDI_STATS_SEC", "60")) * 1000;
+    for (int i = 0; i < np; i++)
+        if (strcasecmp(P[i]->audio_s, "off"))
+            audio_info(P[i], "");
+    for (int i = 0; i < nv; i++)
+        audio_info(V[i], "off (preview)");
+
+    struct mix_rx rx[2] = { { .tally = -1 }, { .tally = -1 } };
+    NDIlib_find_instance_t find = NULL;
+    uint64_t find_created = 0, last_list = 0, last_sources = 0, last_stats = 0, last_found = 0;
+    uint64_t prog_since = 0, prev_since = 0;
+    int shown_slot = -1, shown_k = 0; /* the receiver and source on the program outputs */
+    int shown_vk = 0;                  /* the source on the preview outputs */
+    bool prog_splash = false, prev_splash = false; /* those outputs show their splash (source lost) */
+
+    while (running) {
+        uint64_t now = now_ms();
+        mix_poll();
+        pthread_mutex_lock(&mix.lock);
+        int want_p = mix.program, want_v = mix.preview;
+        pthread_mutex_unlock(&mix.lock);
+        if (want_v == want_p)
+            want_v = 0;
+
+        bool usable = false;
+        for (int i = 0; i < na; i++) {
+            pthread_mutex_lock(&A[i]->lock);
+            usable |= A[i]->usable;
+            pthread_mutex_unlock(&A[i]->lock);
+        }
+        if (!usable) { /* no monitor on any of them: receive nothing, still discover for the web UI */
+            for (int s = 0; s < 2; s++)
+                if (rx[s].recv) {
+                    LOG("mixer: no monitor on the program and preview outputs, disconnecting %s", rx[s].src);
+                    mix_rx_close(&rx[s]);
+                    mix_source_state(true, rx[s].k, MS_NOTFOUND, NULL);
+                }
+            for (int i = 0; i < np; i++)
+                audio_close(P[i]);
+            mix_status(A, na, &rx[0], now);
+            if (!find && !access("/run/avahi-daemon/socket", F_OK)) {
+                find = mix_find_create();
+                find_created = now;
+            }
+            if (find && now - last_sources >= 2000) {
+                uint32_t count = 0;
+                const NDIlib_source_t *srcs = ndi->find_get_current_sources(find, &count);
+                if (publish_sources)
+                    sources_publish(srcs, count);
+                mix_visible(srcs, count);
+                last_sources = now;
+            }
+            usleep(300000);
+            continue;
+        }
+
+        if (!find) {
+            if (access("/run/avahi-daemon/socket", F_OK) && now - start_ms < 20000) {
+                for (int i = 0; i < na; i++)
+                    status_set(A[i], "waiting for network", "", "", "");
+                usleep(100000);
+                continue;
+            }
+            find = mix_find_create();
+            find_created = last_list = now;
+            if (!find) {
+                LOG("mixer: cannot create finder");
+                usleep(1000000);
+                continue;
+            }
+        }
+
+        /* Which receiver holds the program and which the preview: a cut that swaps them keeps both. */
+        int ip = rx[0].k == want_p ? 0 : rx[1].k == want_p ? 1 : -1;
+        int iv = !want_v ? -1 : rx[0].k == want_v && ip != 0 ? 0 : rx[1].k == want_v && ip != 1 ? 1 : -1;
+        if (ip < 0)
+            ip = iv == 0 ? 1 : 0;
+        if (want_v && iv < 0)
+            iv = 1 - ip;
+        if (rx[ip].k != want_p) {
+            if (rx[ip].k)
+                mix_source_state(true, rx[ip].k, MS_NOTFOUND, NULL);
+            mix_rx_close(&rx[ip]);
+            rx[ip].k = want_p;
+        }
+        if (iv >= 0 && rx[iv].k != want_v) {
+            if (rx[iv].k)
+                mix_source_state(true, rx[iv].k, MS_NOTFOUND, NULL);
+            mix_rx_close(&rx[iv]);
+            rx[iv].k = want_v;
+        }
+        if (iv < 0 && rx[1 - ip].k) { /* program and preview are the same source: one receiver */
+            mix_source_state(true, rx[1 - ip].k, MS_NOTFOUND, NULL);
+            mix_rx_close(&rx[1 - ip]);
+            rx[1 - ip].k = 0;
+        }
+
+        /* A cut (or a new program): the sound starts afresh on the new source; the last picture stays up until
+         * the new program's first frame, at most 3 s. A receiver that already delivers is shown at once. */
+        if (ip != shown_slot || want_p != shown_k) {
+            for (int i = 0; i < np; i++) {
+                audio_close(P[i]);
+                if (strcasecmp(P[i]->audio_s, "off"))
+                    audio_info(P[i], "");
+                P[i]->au.extra_ms = 0;
+            }
+            shown_slot = ip;
+            shown_k = want_p;
+            prog_since = now;
+        }
+        if (!prog_splash && (!rx[ip].got || now - rx[ip].frame > 3000) && now - prog_since > 3000) {
+            for (int i = 0; i < np; i++)
+                request_splash(P[i]);
+            prog_splash = true;
+        }
+        /* The preview outputs: the preview's receiver, or the program's when both are the same source. */
+        struct mix_rx *vr = iv >= 0 ? &rx[iv] : &rx[ip];
+        if (vr->k != shown_vk) {
+            shown_vk = vr->k;
+            prev_since = now;
+        }
+        if (nv && !prev_splash && (!vr->got || now - vr->frame > 3000) && now - prev_since > 3000) {
+            for (int i = 0; i < nv; i++)
+                request_splash(V[i]);
+            prev_splash = true;
+        }
+
+        /* Tally: the senders' tally lights. */
+        for (int s = 0; s < 2; s++) {
+            int t = s == ip ? MIX_PROGRAM : s == iv ? MIX_PREVIEW : 0;
+            if (rx[s].recv && rx[s].tally != t) {
+                NDIlib_tally_t tl = { .on_program = t == MIX_PROGRAM, .on_preview = t == MIX_PREVIEW };
+                ndi->recv_set_tally(rx[s].recv, &tl);
+                rx[s].tally = t;
+            }
+        }
+
+        /* Connect what is missing (sources are looked for every 250 ms), and keep the lists fresh. */
+        bool missing = (rx[ip].k && !rx[ip].recv) || (iv >= 0 && rx[iv].k && !rx[iv].recv);
+        if ((missing && now - last_list >= 250) || now - last_sources >= 2000) {
+            uint32_t count = 0;
+            const NDIlib_source_t *srcs = ndi->find_get_current_sources(find, &count);
+            last_list = now;
+            if (now - last_sources >= 2000) {
+                if (publish_sources)
+                    sources_publish(srcs, count);
+                mix_visible(srcs, count);
+                last_sources = now;
+            }
+            if (!missing)
+                last_found = now;
+            for (int s = 0; s < 2; s++) {
+                struct mix_rx *r = &rx[s];
+                if (!r->k || r->recv)
+                    continue;
+                const NDIlib_source_t *pick = mix_find(srcs, count, r->k);
+                if (!pick)
+                    continue;
+                last_found = now;
+                char name[128];
+                snprintf(name, sizeof name, "PiNDI %s mixer %s", serial, s ? "B" : "A");
+                NDIlib_recv_create_v3_t rc = { .source_to_connect_to = *pick, .color_format = color,
+                                               .bandwidth = NDIlib_recv_bandwidth_highest,
+                                               .allow_video_fields = false, .p_ndi_recv_name = name };
+                snprintf(r->src, sizeof r->src, "%s", pick->p_ndi_name);
+                snprintf(r->url, sizeof r->url, "%s", pick->p_url_address ? pick->p_url_address : "");
+                r->recv = ndi->recv_create_v3(&rc);
+                if (!r->recv) {
+                    LOG("mixer: cannot create receiver for %s", r->src);
+                    continue;
+                }
+                LOG("mixer: source %d (%s): connecting to %s (%s)", r->k, mix_label(r->k), r->src, r->url);
+                r->start = now;
+                r->alive = now + 5000; /* grace period for the first connection */
+                r->got = false;
+                r->tally = -1;
+                mix_source_state(true, r->k, MS_CONNECTING, NULL);
+            }
+            if (missing && now - last_found > 30000 && now - find_created > 30000) {
+                LOG("mixer: sources not found for 30 s, restarting discovery"); /* the network may have changed */
+                ndi->find_destroy(find);
+                find = NULL;
+                last_found = now;
+                continue;
+            }
+        }
+
+        /* The program: video to the program outputs (and to the preview outputs when they show the same source),
+         * sound to the program outputs. Up to 8 frames a pass, so a burst never queues. */
+        NDIlib_video_frame_v2_t v;
+        NDIlib_audio_frame_v3_t a;
+        for (int s = 0; s < 2; s++) {
+            struct mix_rx *r = &rx[s];
+            if (!r->recv)
+                continue;
+            bool prog = s == ip;
+            for (int n = 0; n < 8; n++) {
+                int wait = n || !prog ? 0 : 10;
+                NDIlib_frame_type_e t = ndi->recv_capture_v3(r->recv, &v, prog ? &a : NULL, NULL, (uint32_t)wait);
+                uint64_t recv_us = clock_us(CLOCK_MONOTONIC);
+                now = now_ms();
+                if (t == NDIlib_frame_type_video) {
+                    if (!r->got)
+                        LOG("mixer: source %d (%s): first frame after %llu ms (%dx%d)", r->k, mix_label(r->k),
+                            (unsigned long long)(now - r->start), v.xres, v.yres);
+                    snprintf(r->vid, sizeof r->vid, "%dx%d %.2f fps", v.xres, v.yres,
+                             v.frame_rate_D ? (double)v.frame_rate_N / v.frame_rate_D : 0.0);
+                    if (prog)
+                        for (int i = 0; i < np; i++)
+                            post_frame(P[i], &v, recv_us);
+                    if (r == vr)
+                        for (int i = 0; i < nv; i++)
+                            post_frame(V[i], &v, recv_us);
+                    ndi->recv_free_video_v2(r->recv, &v);
+                    if (!r->got || now - r->frame > 3000)
+                        mix_source_state(true, r->k, MS_LIVE, r->vid);
+                    r->got = true;
+                    r->frame = r->alive = now;
+                    if (prog)
+                        prog_splash = false;
+                    if (r == vr)
+                        prev_splash = false;
+                } else if (t == NDIlib_frame_type_audio) {
+                    for (int i = 0; i < np; i++)
+                        if (strcasecmp(P[i]->audio_s, "off"))
+                            audio_play(P[i], &a);
+                    ndi->recv_free_audio_v3(r->recv, &a);
+                } else if (t == NDIlib_frame_type_error) {
+                    r->alive = 0;
+                    break;
+                } else if (t == NDIlib_frame_type_none) {
+                    break;
+                }
+            }
+        }
+        if (!rx[ip].recv)
+            usleep(10000); /* nothing to wait on */
+
+        /* Lost sources: no connection for 3 s. The receiver is made again once discovery lists it. */
+        for (int s = 0; s < 2; s++) {
+            struct mix_rx *r = &rx[s];
+            if (!r->recv)
+                continue;
+            int conns = ndi->recv_get_no_connections(r->recv);
+            if (conns > 0 && now > r->alive)
+                r->alive = now;
+            if (r->got && now - r->frame > 3000)
+                mix_source_state(true, r->k, MS_NOVIDEO, NULL);
+            if (now > r->alive && now - r->alive > 3000) {
+                LOG("mixer: source %d (%s): lost %s", r->k, mix_label(r->k), r->src);
+                mix_rx_close(r);
+                mix_source_state(true, r->k, MS_NOTFOUND, NULL);
+            }
+        }
+        if (np) {
+            for (int i = 0; i < np; i++)
+                if (strcasecmp(P[i]->audio_s, "off") && rx[ip].got && P[i]->au.last_frame + 3000 < now &&
+                    now - prog_since > 3000 && P[i]->au.pcm) {
+                    audio_close(P[i]);
+                    audio_info(P[i], "no audio in this stream");
+                }
+            mix_status(P, np, &rx[ip], now);
+        }
+        if (nv)
+            mix_status(V, nv, vr, now);
+
+        if (stats_ms > 0 && now - last_stats >= (uint64_t)stats_ms) {
+            for (int s = 0; s < 2; s++) {
+                if (!rx[s].recv)
+                    continue;
+                NDIlib_recv_performance_t total, dropped;
+                ndi->recv_get_performance(rx[s].recv, &total, &dropped);
+                LOG("mixer: %s %s: video frames %lld received, %lld dropped", s == ip ? "program" : "preview",
+                    rx[s].src, (long long)total.video_frames, (long long)dropped.video_frames);
+            }
+            last_stats = now;
+        }
+    }
+    for (int s = 0; s < 2; s++)
+        mix_rx_close(&rx[s]);
+    for (int i = 0; i < np; i++)
+        audio_close(P[i]);
+    if (find)
+        ndi->find_destroy(find);
+    return NULL;
+}
+
+/* ---- multiview
+ *
+ * A 1920x1080 UYVY picture, made here and handed to the multiview outputs like a received frame (their plane
+ * scales it to the display): PREVIEW (left) and PROGRAM (right) large on top, the MIX_SRC sources in two rows of
+ * four below. Every source's low-bandwidth stream (typically 640x360) is scaled into its tile, and into a large
+ * view when it is on preview or program. Borders: red program, green preview. Labels have their own FreeType
+ * library and face: the main thread's are not shared. */
+
+#define MV_W 1920
+#define MV_H 1080
+#define MV_FPS 30
+#define MV_VIEWS (2 + MIX_SRC)          /* 0: preview, 1: program, 2..: source 1.. */
+enum { MV_Y_BLACK = 16, MV_Y_EMPTY = 28 }; /* video range */
+
+struct mv_text {
+    char s[160];
+    int px, w, h, base;
+    uint8_t *a; /* w x h coverage */
+};
+
+struct mv_view {
+    int x, y, w, h;
+    uint8_t *px;     /* its picture, UYVY w x h (the canvas gets it with the labels and border over it) */
+    int k;           /* the source shown (large views: the preview or program; tiles: their own) */
+    bool has;        /* px holds a picture of source k */
+    bool dirty;      /* px changed since it was put on the canvas */
+    char sig[256];   /* what is drawn over it: redrawn when it changes */
+    struct mv_text label, note;
+};
+
+static void uyvy_fill(uint8_t *d, int stride, int x, int y, int w, int h, int Y, int U, int V)
+{
+    x &= ~1;
+    for (int r = 0; r < h; r++) {
+        uint8_t *p = d + (size_t)(y + r) * stride + (size_t)x * 2;
+        for (int c = 0; c < w; c += 2, p += 4) {
+            p[0] = (uint8_t)U;
+            p[1] = (uint8_t)Y;
+            p[2] = (uint8_t)V;
+            p[3] = (uint8_t)Y;
+        }
+    }
+}
+
+/* Darker, for a label bar over the picture: 3/8 of the brightness and colour. */
+static void uyvy_shade(uint8_t *d, int stride, int x, int y, int w, int h)
+{
+    x &= ~1;
+    for (int r = 0; r < h; r++) {
+        uint8_t *p = d + (size_t)(y + r) * stride + (size_t)x * 2;
+        for (int c = 0; c < w * 2; c += 2) {
+            p[c] = (uint8_t)(128 + ((int)p[c] - 128) * 3 / 8);
+            p[c + 1] = (uint8_t)(16 + ((int)p[c + 1] - 16) * 3 / 8);
+        }
+    }
+}
+
+/* Nearest-neighbour scaling of a UYVY picture (s: sw x sh, ss bytes a row) to dw x dh at d (ds bytes a row).
+ * Luma per pixel, chroma per pair from the left pixel's macropixel. dw is even. */
+static void uyvy_scale(const uint8_t *s, int sw, int sh, int ss, uint8_t *d, int dw, int dh, int ds)
+{
+    int xm[MV_W];
+    for (int x = 0; x < dw; x++)
+        xm[x] = (int)((int64_t)x * sw / dw);
+    for (int y = 0; y < dh; y++) {
+        const uint8_t *sr = s + (size_t)((int64_t)y * sh / dh) * ss;
+        uint8_t *dr = d + (size_t)y * ds;
+        for (int x = 0; x < dw; x += 2, dr += 4) {
+            int s0 = xm[x], s1 = xm[x + 1];
+            const uint8_t *m = sr + (size_t)(s0 & ~1) * 2;
+            dr[0] = m[0];
+            dr[1] = sr[s0 * 2 + 1];
+            dr[2] = m[2];
+            dr[3] = sr[s1 * 2 + 1];
+        }
+    }
+}
+
+/* The same from 32-bit RGB (a source with alpha arrives as BGRA; alpha is ignored), to BT.709 video range. */
+static void rgb_scale(const uint8_t *s, int sw, int sh, int ss, bool bgr, uint8_t *d, int dw, int dh, int ds)
+{
+    int xm[MV_W];
+    for (int x = 0; x < dw; x++)
+        xm[x] = (int)((int64_t)x * sw / dw);
+    int ri = bgr ? 2 : 0, bi = bgr ? 0 : 2;
+    for (int y = 0; y < dh; y++) {
+        const uint8_t *sr = s + (size_t)((int64_t)y * sh / dh) * ss;
+        uint8_t *dr = d + (size_t)y * ds;
+        for (int x = 0; x < dw; x += 2, dr += 4) {
+            const uint8_t *p0 = sr + (size_t)xm[x] * 4, *p1 = sr + (size_t)xm[x + 1] * 4;
+            int r = p0[ri], g = p0[1], b = p0[bi];
+            dr[1] = (uint8_t)(((47 * r + 157 * g + 16 * b + 128) >> 8) + 16);
+            dr[0] = (uint8_t)((-26 * r - 87 * g + 112 * b + 128 * 256 + 128) >> 8);
+            dr[2] = (uint8_t)((112 * r - 102 * g - 10 * b + 128 * 256 + 128) >> 8);
+            dr[3] = (uint8_t)(((47 * p1[ri] + 157 * p1[1] + 16 * p1[bi] + 128) >> 8) + 16);
+        }
+    }
+}
+
+/* Received frame -> view's picture, kept in its aspect ratio (black bars). False: a pixel format not shown. */
+static bool mv_take(struct mv_view *vw, const NDIlib_video_frame_v2_t *v)
+{
+    uint32_t cc = (uint32_t)v->FourCC;
+    bool uyvy = cc == NDIlib_FourCC_video_type_UYVY || cc == NDIlib_FourCC_video_type_UYVA;
+    bool bgr = cc == NDIlib_FourCC_video_type_BGRA || cc == NDIlib_FourCC_video_type_BGRX;
+    bool rgb = cc == NDIlib_FourCC_video_type_RGBA || cc == NDIlib_FourCC_video_type_RGBX;
+    if ((!uyvy && !bgr && !rgb) || v->xres < 2 || v->yres < 2 || !vw->px)
+        return false;
+    double ar = v->picture_aspect_ratio > 0 ? v->picture_aspect_ratio : (double)v->xres / v->yres;
+    int dw = vw->w, dh = (int)lround(vw->w / ar);
+    if (dh > vw->h) {
+        dh = vw->h;
+        dw = (int)lround(vw->h * ar);
+    }
+    dw &= ~1;
+    if (dw < 2 || dh < 1)
+        return false;
+    int dx = ((vw->w - dw) / 2) & ~1, dy = (vw->h - dh) / 2;
+    if (dw != vw->w || dh != vw->h)
+        uyvy_fill(vw->px, vw->w * 2, 0, 0, vw->w, vw->h, MV_Y_BLACK, 128, 128);
+    uint8_t *d = vw->px + (size_t)dy * vw->w * 2 + (size_t)dx * 2;
+    if (uyvy)
+        uyvy_scale(v->p_data, v->xres, v->yres, v->line_stride_in_bytes, d, dw, dh, vw->w * 2);
+    else
+        rgb_scale(v->p_data, v->xres, v->yres, v->line_stride_in_bytes, bgr, d, dw, dh, vw->w * 2);
+    vw->has = vw->dirty = true;
+    return true;
+}
+
+/* Coverage mask of text s at px pixels, at most maxw wide (cut off); kept while s and px stay the same. */
+static void mv_text_make(FT_Face f, struct mv_text *t, const char *s, int px, int maxw)
+{
+    if (t->a && t->px == px && !strcmp(t->s, s))
+        return;
+    free(t->a);
+    memset(t, 0, sizeof *t);
+    snprintf(t->s, sizeof t->s, "%s", s);
+    t->px = px;
+    if (!f || !*s)
+        return;
+    FT_Set_Pixel_Sizes(f, 0, (FT_UInt)px);
+    t->base = (int)(f->size->metrics.ascender >> 6);
+    t->h = t->base - (int)(f->size->metrics.descender >> 6);
+    int w = 0;
+    for (const char *p = s; *p;)
+        if (!FT_Load_Char(f, utf8_next(&p), FT_LOAD_DEFAULT))
+            w += (int)(f->glyph->advance.x >> 6);
+    t->w = (w < maxw ? w : maxw) & ~1;
+    if (t->w <= 0 || t->h <= 0 || !(t->a = calloc((size_t)t->w * t->h, 1)))
+        return;
+    int x = 0;
+    for (const char *p = s; *p && x < t->w;) {
+        if (FT_Load_Char(f, utf8_next(&p), FT_LOAD_RENDER))
+            continue;
+        FT_GlyphSlot g = f->glyph;
+        for (int r = 0; r < (int)g->bitmap.rows; r++) {
+            int y = t->base - g->bitmap_top + r;
+            if (y < 0 || y >= t->h)
+                continue;
+            for (int c = 0; c < (int)g->bitmap.width; c++) {
+                int xx = x + g->bitmap_left + c;
+                uint8_t a = g->bitmap.buffer[r * g->bitmap.pitch + c];
+                if (xx >= 0 && xx < t->w && a > t->a[(size_t)y * t->w + xx])
+                    t->a[(size_t)y * t->w + xx] = a;
+            }
+        }
+        x += (int)(g->advance.x >> 6);
+    }
+}
+
+/* Text onto the canvas at (x, y) (top left), in brightness Y, without colour. */
+static void mv_text_draw(uint8_t *cv, const struct mv_text *t, int x, int y, int Y)
+{
+    if (!t->a)
+        return;
+    x &= ~1;
+    for (int r = 0; r < t->h; r++) {
+        if (y + r < 0 || y + r >= MV_H)
+            continue;
+        uint8_t *row = cv + (size_t)(y + r) * MV_W * 2;
+        const uint8_t *m = t->a + (size_t)r * t->w;
+        for (int c = 0; c + 1 < t->w && x + c + 1 < MV_W; c += 2) {
+            int a0 = m[c], a1 = m[c + 1], am = (a0 + a1) / 2;
+            if (!a0 && !a1)
+                continue;
+            uint8_t *p = row + (size_t)(x + c) * 2;
+            p[1] = (uint8_t)(p[1] + (Y - p[1]) * a0 / 255);
+            p[3] = (uint8_t)(p[3] + (Y - p[3]) * a1 / 255);
+            p[0] = (uint8_t)(p[0] + (128 - p[0]) * am / 255);
+            p[2] = (uint8_t)(p[2] + (128 - p[2]) * am / 255);
+        }
+    }
+}
+
+/* Video range YUV of the tally colours (BT.709). */
+static const uint8_t mv_red[3] = { 63, 102, 240 }, mv_green[3] = { 173, 42, 26 }, mv_grey[3] = { 60, 128, 128 };
+
+/* View vw onto the canvas: its picture, label bar, a note when it has no picture, its border. */
+static void mv_compose(uint8_t *cv, struct mv_view *vw, FT_Face f, bool big, const char *label, const char *note,
+                       const uint8_t *border)
+{
+    for (int r = 0; r < vw->h; r++)
+        memcpy(cv + (size_t)(vw->y + r) * MV_W * 2 + (size_t)vw->x * 2, vw->px + (size_t)r * vw->w * 2,
+               (size_t)vw->w * 2);
+    int bar = big ? 44 : 32, pad = big ? 14 : 10, bw = big ? 6 : 4;
+    uyvy_shade(cv, MV_W * 2, vw->x, vw->y + vw->h - bar, vw->w, bar);
+    mv_text_make(f, &vw->label, label, big ? 26 : 20, vw->w - 2 * pad - 2 * bw);
+    mv_text_draw(cv, &vw->label, vw->x + bw + pad, vw->y + vw->h - bar + (bar - vw->label.h) / 2, 235);
+    if (*note) {
+        mv_text_make(f, &vw->note, note, big ? 32 : 22, vw->w - 2 * pad);
+        mv_text_draw(cv, &vw->note, vw->x + (vw->w - vw->note.w) / 2, vw->y + (vw->h - bar - vw->note.h) / 2, 150);
+    }
+    uyvy_fill(cv, MV_W * 2, vw->x, vw->y, vw->w, bw, border[0], border[1], border[2]);
+    uyvy_fill(cv, MV_W * 2, vw->x, vw->y + vw->h - bw, vw->w, bw, border[0], border[1], border[2]);
+    uyvy_fill(cv, MV_W * 2, vw->x, vw->y, bw, vw->h, border[0], border[1], border[2]);
+    uyvy_fill(cv, MV_W * 2, vw->x + vw->w - bw, vw->y, bw, vw->h, border[0], border[1], border[2]);
+}
+
+/* A low-bandwidth receiver per source. */
+struct mv_rx {
+    NDIlib_recv_instance_t recv;
+    char src[256];
+    bool got;
+    uint64_t start, alive, frame;
+    int tally; /* -1: not told yet */
+    int lvl;   /* MS_* as published */
+};
+
+static void *mix_mv_thread(void *arg)
+{
+    (void)arg;
+    struct output *M[MAX_OUT];
+    int nm = 0;
+    for (int i = 0; i < nout; i++)
+        if (!outs[i].disabled && outs[i].mix_role == MIX_MULTIVIEW)
+            M[nm++] = &outs[i];
+    if (!nm)
+        return NULL;
+    uint8_t *cv = malloc((size_t)MV_W * MV_H * 2);
+    struct mv_view vw[MV_VIEWS];
+    memset(vw, 0, sizeof vw);
+    for (int i = 0; i < MV_VIEWS; i++) {
+        vw[i].w = i < 2 ? MV_W / 2 : MV_W / 4;
+        vw[i].h = i < 2 ? MV_H / 2 : MV_H / 4;
+        vw[i].x = i < 2 ? i * MV_W / 2 : ((i - 2) % 4) * MV_W / 4;
+        vw[i].y = i < 2 ? 0 : MV_H / 2 + ((i - 2) / 4) * MV_H / 4;
+        vw[i].k = i < 2 ? 0 : i - 1;
+        vw[i].px = malloc((size_t)vw[i].w * vw[i].h * 2);
+        if (vw[i].px)
+            uyvy_fill(vw[i].px, vw[i].w * 2, 0, 0, vw[i].w, vw[i].h, MV_Y_EMPTY, 128, 128);
+        vw[i].dirty = true;
+    }
+    bool ok = cv != NULL;
+    for (int i = 0; i < MV_VIEWS; i++)
+        ok &= vw[i].px != NULL;
+    FT_Library lib = NULL;
+    FT_Face face_mv = NULL;
+    if (ok && (FT_Init_FreeType(&lib) ||
+               FT_New_Face(lib, cfg("PINDI_FONT", "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"), 0, &face_mv))) {
+        LOG("mixer: multiview: font not available, no labels");
+        face_mv = NULL;
+    }
+    if (cv)
+        uyvy_fill(cv, MV_W * 2, 0, 0, MV_W, MV_H, MV_Y_BLACK, 128, 128);
+    bool publish_sources = mix_sources_owner(MIX_MULTIVIEW);
+    for (int i = 0; i < nm; i++) {
+        snprintf(M[i]->target, sizeof M[i]->target, "Multiview");
+        audio_info(M[i], "off (multiview)");
+    }
+
+    struct mv_rx rx[MIX_SRC];
+    memset(rx, 0, sizeof rx);
+    for (int k = 0; k < MIX_SRC; k++)
+        rx[k].tally = -1;
+    NDIlib_find_instance_t find = NULL;
+    uint64_t find_created = 0, last_list = 0, last_sources = 0, next_tick = 0, last_post = 0, last_found = 0;
+    bool was_usable = false;
+
+    while (running && ok) {
+        uint64_t now = now_ms();
+        mix_poll();
+        pthread_mutex_lock(&mix.lock);
+        int prog = mix.program, prev = mix.preview;
+        bool gfx = mix.graphics;
+        pthread_mutex_unlock(&mix.lock);
+
+        bool usable = false;
+        for (int i = 0; i < nm; i++) {
+            pthread_mutex_lock(&M[i]->lock);
+            bool u = M[i]->usable;
+            pthread_mutex_unlock(&M[i]->lock);
+            usable |= u;
+            status_set(M[i], u ? "playing" : "no monitor", u ? "Multiview" : "", "", u ? "1920x1080, 30 fps" : "");
+        }
+        if (!usable) { /* no monitor: receive nothing (the sources' list is still kept for the web UI) */
+            for (int k = 0; k < MIX_SRC; k++)
+                if (rx[k].recv) {
+                    ndi->recv_destroy(rx[k].recv);
+                    rx[k].recv = NULL;
+                    rx[k].lvl = MS_NOTFOUND;
+                    mix_source_state(false, k + 1, MS_NOTFOUND, NULL);
+                }
+            if (publish_sources && !find && !access("/run/avahi-daemon/socket", F_OK)) {
+                find = mix_find_create();
+                find_created = now;
+            }
+            if (find && now - last_sources >= 2000) {
+                uint32_t count = 0;
+                const NDIlib_source_t *srcs = ndi->find_get_current_sources(find, &count);
+                if (publish_sources)
+                    sources_publish(srcs, count);
+                mix_visible(srcs, count);
+                last_sources = now;
+            }
+            was_usable = false;
+            usleep(300000);
+            continue;
+        }
+        if (!was_usable) { /* a monitor came: everything onto the canvas again */
+            for (int i = 0; i < MV_VIEWS; i++)
+                vw[i].sig[0] = 0;
+            last_post = 0;
+            was_usable = true;
+        }
+
+        if (!find) {
+            if (access("/run/avahi-daemon/socket", F_OK) && now - start_ms < 20000) {
+                usleep(100000);
+                continue;
+            }
+            find = mix_find_create();
+            find_created = last_list = last_found = now;
+            if (!find) {
+                LOG("mixer: multiview: cannot create finder");
+                usleep(1000000);
+                continue;
+            }
+        }
+
+        /* Connect the sources not connected yet (looked for every 500 ms), keep the web UI's list fresh. */
+        bool missing = false;
+        for (int k = 0; k < MIX_SRC; k++)
+            missing |= mix.src[k].set && !rx[k].recv;
+        if ((missing && now - last_list >= 500) || now - last_sources >= 2000) {
+            uint32_t count = 0;
+            const NDIlib_source_t *srcs = ndi->find_get_current_sources(find, &count);
+            last_list = now;
+            if (now - last_sources >= 2000) {
+                if (publish_sources)
+                    sources_publish(srcs, count);
+                mix_visible(srcs, count);
+                last_sources = now;
+            }
+            if (!missing)
+                last_found = now;
+            for (int k = 0; k < MIX_SRC; k++) {
+                struct mv_rx *r = &rx[k];
+                if (!mix.src[k].set || r->recv)
+                    continue;
+                const NDIlib_source_t *pick = mix_find(srcs, count, k + 1);
+                if (!pick)
+                    continue;
+                last_found = now;
+                char name[128];
+                snprintf(name, sizeof name, "PiNDI %s multiview %d", serial, k + 1);
+                NDIlib_recv_create_v3_t rc = { .source_to_connect_to = *pick,
+                                               .color_format = NDIlib_recv_color_format_UYVY_BGRA,
+                                               .bandwidth = NDIlib_recv_bandwidth_lowest,
+                                               .allow_video_fields = false, .p_ndi_recv_name = name };
+                r->recv = ndi->recv_create_v3(&rc);
+                if (!r->recv)
+                    continue;
+                snprintf(r->src, sizeof r->src, "%s", pick->p_ndi_name);
+                LOG("mixer: multiview: source %d (%s): connecting to %s", k + 1, mix_label(k + 1), r->src);
+                r->start = now;
+                r->alive = now + 5000;
+                r->got = false;
+                r->tally = -1;
+                r->lvl = MS_CONNECTING;
+                mix_source_state(false, k + 1, MS_CONNECTING, NULL);
+            }
+            if (missing && now - last_found > 30000 && now - find_created > 30000) {
+                ndi->find_destroy(find); /* nothing for a while: in case the network changed */
+                find = NULL;
+                continue;
+            }
+        }
+
+        /* The large views follow the preview and program: at once from the source's tile (coarser) until its next
+         * frame comes. */
+        int big_k[2] = { prev, prog };
+        for (int b = 0; b < 2; b++) {
+            if (vw[b].k == big_k[b])
+                continue;
+            vw[b].k = big_k[b];
+            struct mv_view *t = big_k[b] ? &vw[1 + big_k[b]] : NULL;
+            if (t && t->has) {
+                uyvy_scale(t->px, t->w, t->h, t->w * 2, vw[b].px, vw[b].w, vw[b].h, vw[b].w * 2);
+                vw[b].has = true;
+            } else {
+                uyvy_fill(vw[b].px, vw[b].w * 2, 0, 0, vw[b].w, vw[b].h, MV_Y_EMPTY, 128, 128);
+                vw[b].has = false;
+            }
+            vw[b].dirty = true;
+        }
+
+        /* New pictures: each into its tile and large views. Tally to the senders. */
+        for (int k = 0; k < MIX_SRC; k++) {
+            struct mv_rx *r = &rx[k];
+            if (!r->recv)
+                continue;
+            int t = k + 1 == prog ? MIX_PROGRAM : k + 1 == prev ? MIX_PREVIEW : 0;
+            if (r->tally != t) {
+                NDIlib_tally_t tl = { .on_program = t == MIX_PROGRAM, .on_preview = t == MIX_PREVIEW };
+                ndi->recv_set_tally(r->recv, &tl);
+                r->tally = t;
+            }
+            for (int n = 0; n < 4; n++) {
+                NDIlib_video_frame_v2_t v;
+                NDIlib_frame_type_e ft = ndi->recv_capture_v3(r->recv, &v, NULL, NULL, 0);
+                if (ft == NDIlib_frame_type_error) {
+                    r->alive = 0;
+                    break;
+                }
+                if (ft != NDIlib_frame_type_video) {
+                    if (ft == NDIlib_frame_type_none)
+                        break;
+                    continue;
+                }
+                if (!r->got)
+                    LOG("mixer: multiview: source %d: first frame after %llu ms (%dx%d)", k + 1,
+                        (unsigned long long)(now - r->start), v.xres, v.yres);
+                bool shown = mv_take(&vw[2 + k], &v);
+                for (int b = 0; b < 2; b++)
+                    if (vw[b].k == k + 1)
+                        mv_take(&vw[b], &v);
+                ndi->recv_free_video_v2(r->recv, &v);
+                r->got = true;
+                r->frame = r->alive = now;
+                if (shown && r->lvl != MS_LIVE) {
+                    r->lvl = MS_LIVE;
+                    mix_source_state(false, k + 1, MS_LIVE, NULL);
+                }
+            }
+            int conns = ndi->recv_get_no_connections(r->recv);
+            if (conns > 0 && now > r->alive)
+                r->alive = now;
+            if (r->got && now - r->frame > 3000 && r->lvl != MS_NOVIDEO) {
+                r->lvl = MS_NOVIDEO;
+                mix_source_state(false, k + 1, MS_NOVIDEO, NULL);
+            }
+            if (now > r->alive && now - r->alive > 3000) {
+                LOG("mixer: multiview: source %d: lost %s", k + 1, r->src);
+                ndi->recv_destroy(r->recv);
+                r->recv = NULL;
+                r->lvl = MS_NOTFOUND;
+                mix_source_state(false, k + 1, MS_NOTFOUND, NULL);
+            }
+        }
+
+        if (now < next_tick) {
+            usleep(5000);
+            continue;
+        }
+        next_tick = now + 1000 / MV_FPS;
+
+        /* Onto the canvas: the views whose picture or labels changed. */
+        bool changed = false;
+        pthread_mutex_lock(&mix.lock);
+        bool vis[MIX_SRC];
+        memcpy(vis, mix.visible, sizeof vis);
+        pthread_mutex_unlock(&mix.lock);
+        for (int i = 0; i < MV_VIEWS; i++) {
+            struct mv_view *v = &vw[i];
+            int k = v->k;
+            struct mv_rx *r = k ? &rx[k - 1] : NULL;
+            bool live = r && r->recv && r->got && now - r->frame <= 3000;
+            const char *note = !k ? "" : !mix.src[k - 1].set ? "" : live ? "" :
+                               r->recv && r->got ? "no video" : r->recv ? "connecting" :
+                               vis[k - 1] ? "on the network" : "not found";
+            if (!live && v->has && k && mix.src[k - 1].set) { /* its last picture would look live: grey */
+                uyvy_fill(v->px, v->w * 2, 0, 0, v->w, v->h, MV_Y_EMPTY, 128, 128);
+                v->has = false;
+                v->dirty = true;
+            }
+            char label[200], num[16] = "";
+            int tally = i == 0 ? MIX_PREVIEW : i == 1 ? MIX_PROGRAM : k == prog ? MIX_PROGRAM : k == prev ? MIX_PREVIEW : 0;
+            const uint8_t *border = tally == MIX_PROGRAM ? mv_red : tally == MIX_PREVIEW ? mv_green : mv_grey;
+            if (k)
+                snprintf(num, sizeof num, "%d", k);
+            const char *name = k && mix.src[k - 1].set ? mix_label(k) : "";
+            if (i < 2)
+                snprintf(label, sizeof label, "%s   %s  %s%s", i ? "PROGRAM" : "PREVIEW", num, name,
+                         i && gfx ? "   +  GRAPHICS" : "");
+            else
+                snprintf(label, sizeof label, "%s  %s", num, name);
+            char sig[sizeof v->sig];
+            snprintf(sig, sizeof sig, "%s|%s|%d", label, note, tally);
+            if (!v->dirty && !strcmp(sig, v->sig))
+                continue;
+            snprintf(v->sig, sizeof v->sig, "%s", sig);
+            v->dirty = false;
+            mv_compose(cv, v, face_mv, i < 2, label, note, border);
+            changed = true;
+        }
+        if (changed || now - last_post >= 1000) {
+            NDIlib_video_frame_v2_t f = { .xres = MV_W, .yres = MV_H, .FourCC = NDIlib_FourCC_video_type_UYVY,
+                                          .frame_rate_N = MV_FPS, .frame_rate_D = 1,
+                                          .picture_aspect_ratio = 16.0f / 9.0f,
+                                          .frame_format_type = NDIlib_frame_format_type_progressive,
+                                          .timecode = 0, .p_data = cv, .line_stride_in_bytes = MV_W * 2,
+                                          .timestamp = INT64_MAX };
+            uint64_t us = clock_us(CLOCK_MONOTONIC);
+            for (int i = 0; i < nm; i++)
+                post_frame(M[i], &f, us);
+            last_post = now;
+        }
+    }
+    for (int k = 0; k < MIX_SRC; k++)
+        if (rx[k].recv)
+            ndi->recv_destroy(rx[k].recv);
+    if (find)
+        ndi->find_destroy(find);
+    for (int i = 0; i < MV_VIEWS; i++) {
+        free(vw[i].px);
+        free(vw[i].label.a);
+        free(vw[i].note.a);
+    }
+    if (face_mv)
+        FT_Done_Face(face_mv);
+    if (lib)
+        FT_Done_FreeType(lib);
+    free(cv);
+    return NULL;
+}
+
+/* After configure_output() on every output: mixer mode's settings and each output's role. */
+static void configure_mixer(void)
+{
+    mix.on = !strcmp(cfg("PINDI_MIXER", "0"), "1");
+    int nsrc = 0, first = 0, second = 0;
+    for (int k = 1; k <= MIX_SRC; k++) {
+        char key[48];
+        snprintf(key, sizeof key, "PINDI_MIXER_SRC%d", k);
+        const char *s = cfg(key, "");
+        if (!*s)
+            continue;
+        mix.src[k - 1].set = true;
+        snprintf(mix.src[k - 1].stream, sizeof mix.src[k - 1].stream, "%s", s);
+        snprintf(key, sizeof key, "PINDI_MIXER_SRC%d_IP", k);
+        snprintf(mix.src[k - 1].ip, sizeof mix.src[k - 1].ip, "%s", cfg(key, ""));
+        snprintf(key, sizeof key, "PINDI_MIXER_SRC%d_LABEL", k);
+        snprintf(mix.src[k - 1].label, sizeof mix.src[k - 1].label, "%s", cfg(key, ""));
+        nsrc++;
+        if (!first)
+            first = k;
+        else if (!second)
+            second = k;
+    }
+    snprintf(mix.gfx, sizeof mix.gfx, "%s", cfg("PINDI_MIXER_GRAPHICS", ""));
+    snprintf(mix.gfx_ip, sizeof mix.gfx_ip, "%s", cfg("PINDI_MIXER_GRAPHICS_IP", ""));
+    int roles = 0;
+    for (int i = 0; i < nout; i++) {
+        struct output *o = &outs[i];
+        const char *r = ocfg(o->n, "MIXER", "");
+        o->mix_role = MIX_NONE;
+        for (int j = MIX_PROGRAM; j <= MIX_MULTIVIEW && mix.on && !o->disabled; j++)
+            if (!strcasecmp(r, mix_role_names[j]))
+                o->mix_role = j;
+        roles += o->mix_role != MIX_NONE;
+    }
+    if (mix.on && (!nsrc || !roles)) {
+        LOG("mixer: on, but %s: mixer off", !nsrc ? "no sources are set up" : "no output has a mixer role");
+        mix.on = false;
+        for (int i = 0; i < nout; i++)
+            outs[i].mix_role = MIX_NONE;
+    }
+    if (!mix.on)
+        return;
+    mix.program = first;
+    mix.preview = second ? second : first;
+    mix.graphics = false;
+    for (int i = 0; i < nout; i++) {
+        struct output *o = &outs[i];
+        if (o->mix_role == MIX_NONE)
+            continue;
+        /* The mixer decides what these show: their own stream settings are not used. Program and preview have the
+         * lowest delay (the room hears the sound live); a display without video stays on. */
+        o->low_delay = true;
+        o->pacing = false;
+        o->standby_min = 0;
+        o->backup[0] = 0;
+        if (o->mix_role == MIX_PROGRAM && *mix.gfx) {
+            snprintf(o->ov_target, sizeof o->ov_target, "%s", mix.gfx);
+            snprintf(o->ov_ip, sizeof o->ov_ip, "%s", mix.gfx_ip);
+        } else if (o->mix_role != MIX_PROGRAM) {
+            o->ov_target[0] = 0; /* graphics go on program only */
+        }
+        snprintf(o->target, sizeof o->target, "%s", o->mix_role == MIX_MULTIVIEW ? "Multiview" : mix.src[first - 1].stream);
+        o->source_ip[0] = 0;
+        LOG("output %d: mixer %s%s%s", o->n, mix_role_names[o->mix_role],
+            o->mix_role == MIX_PROGRAM && *mix.gfx ? ", graphics " : "", o->mix_role == MIX_PROGRAM ? mix.gfx : "");
+    }
+    for (int k = 1; k <= MIX_SRC; k++)
+        if (mix.src[k - 1].set)
+            LOG("mixer: source %d: %s%s%s%s%s", k, mix.src[k - 1].stream, *mix.src[k - 1].ip ? " from " : "",
+                mix.src[k - 1].ip, *mix.src[k - 1].label ? " - " : "", mix.src[k - 1].label);
+    mix_poll(); /* the last state the web UI asked for (it outlives a restart of the player) */
+    pthread_mutex_lock(&mix.lock);
+    bool g = mix.graphics;
+    pthread_mutex_unlock(&mix.lock);
+    mix_graphics_apply(g);
+    mix_publish();
+}
+
+static void mix_start(void)
+{
+    if (!mix.on)
+        return;
+    bool av = false, mv = false;
+    for (int i = 0; i < nout; i++) {
+        av |= outs[i].mix_role == MIX_PROGRAM || outs[i].mix_role == MIX_PREVIEW;
+        mv |= outs[i].mix_role == MIX_MULTIVIEW;
+    }
+    if (av && !mix.av_started && !pthread_create(&mix.av_thr, NULL, mix_av_thread, NULL))
+        mix.av_started = true;
+    if (mv && !mix.mv_started && !pthread_create(&mix.mv_thr, NULL, mix_mv_thread, NULL))
+        mix.mv_started = true;
+}
+
 /* ------------------------------------------------------------------ preview for the web UI */
 
 #define THUMB_W 384
@@ -6885,7 +8074,8 @@ static void start_receivers(void)
 {
     for (int i = 0; i < nout; i++) {
         struct output *o = &outs[i];
-        if (!o->thr_started && !pthread_create(&o->thr, NULL, receiver, o))
+        /* An output with a mixer role is fed by the mixer's threads (mix_start), not a receiver of its own. */
+        if (!o->mix_role && !o->thr_started && !pthread_create(&o->thr, NULL, receiver, o))
             o->thr_started = true;
         if (!*o->ov_target || o->disabled || o->ov_thr_started)
             continue;
@@ -6894,6 +8084,7 @@ static void start_receivers(void)
         else if (!pthread_create(&o->ov_thr, NULL, ov_thread, o))
             o->ov_thr_started = true;
     }
+    mix_start();
 }
 
 /* HDMI-CEC device of this output's port (cec0 = HDMI-A-1, cec1 = HDMI-A-2). */
@@ -7493,6 +8684,7 @@ int main(void)
                 output_enable(&outs[i]);
             drmModeFreeConnector(c);
         }
+        configure_mixer(); /* after every output is configured: it sets the roles */
         outputs_publish();
         LOG("splash up after %llu ms (%d output%s)", (unsigned long long)(now_ms() - start_ms), nout,
             nout == 1 ? "" : "s");
@@ -7534,6 +8726,7 @@ int main(void)
                 discover_outputs();
                 for (int i = 0; i < nout; i++)
                     configure_output(&outs[i]);
+                configure_mixer();
                 if (ndi_ok)
                     start_receivers();
                 cec_start();
@@ -7559,6 +8752,10 @@ int main(void)
         if (outs[i].ov_thr_started)
             pthread_join(outs[i].ov_thr, NULL);
     }
+    if (mix.av_started)
+        pthread_join(mix.av_thr, NULL);
+    if (mix.mv_started)
+        pthread_join(mix.mv_thr, NULL);
     if (thumb_ok)
         pthread_join(thumb_thr, NULL);
     for (int i = 0; i < nout; i++)
