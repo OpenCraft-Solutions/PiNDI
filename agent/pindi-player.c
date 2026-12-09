@@ -7025,7 +7025,7 @@ static void rc_publish(struct output *o, struct rc_state *r)
     pthread_mutex_unlock(&o->lock);
     char key[8] = ""; /* "" = no button yet */
     if (r->key >= 0)
-        snprintf(key, sizeof key, "%02x", r->key);
+        snprintf(key, sizeof key, "%02x", (unsigned)r->key & 0xffu); /* a CEC key code is one byte */
     snprintf(buf, sizeof buf, "state=%s\nseq=%u\nkey=%s\nhold=%s\n", r->state, r->seq, key,
              hold == HOLD_BLANK ? "blank" : hold == HOLD_SPLASH ? "splash" : "");
     if (!strcmp(buf, r->shown))
