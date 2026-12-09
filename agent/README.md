@@ -532,8 +532,7 @@ the H.264 encoder and decoder. That's fine for lobby and hallway screens.
 ### Lip sync: screens in the room with the performers
 
 Where the picture must keep up with the live sound, such as projectors
-behind the singers, tick **In the room with the performers: lowest delay** in
-the output's settings. That output then always receives Full NDI and shows
+behind the singers, tick **Lowest delay** in the output's settings. That output then always receives Full NDI and shows
 each frame at the next refresh, whatever its other settings say.
 
 People notice a picture that trails the sound at about 45 ms, which is

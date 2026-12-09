@@ -41,7 +41,7 @@ Before building on the mixer, test the RC on two Pis (see the README of each fea
 - The overlay plane blends.
 - A SpeedHQ input's decoder switches to "H.264 over SRT (from a PiNDI sender)" and falls back to NDI when the
   sender stops.
-- "In the room with the performers" stays on Full NDI.
+- "Lowest delay" stays on Full NDI.
 
 Fix what fails on the RC branches first. The mixer depends on the overlay and on the low-delay path.
 
