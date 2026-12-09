@@ -56,6 +56,7 @@
 #include FT_FREETYPE_H
 
 #include <dlfcn.h>
+#include <linux/cec.h>
 #include <linux/videodev2.h>
 #include <Processing.NDI.Lib.h>
 #include <Processing.NDI.DynamicLoad.h>
@@ -72,6 +73,8 @@
 #define NBUF 8 /* per output; outputs showing its source hold some of them (decode once) */
 #define RUN_DIR "/run/pindi"     /* status, previews (this program and pindi-sender write here) */
 #define CTL_DIR "/run/pindi-ctl" /* live switches, Identify: written by the web interface only (root) */
+#define CEC_REMOTE_FILE "/etc/pindi/cec-remote.v1" /* the remote's button mappings, written by the web UI */
+enum { HOLD_NONE, HOLD_BLANK, HOLD_SPLASH }; /* the remote's Blank and Splash: video held back */
 #define WEB_RUN "/run/pindi-web" /* preview requests from the web front end */
 
 static const NDIlib_v6 *ndi;
@@ -560,6 +563,20 @@ struct output {
     int standby_min;     /* PINDI_OUT<n>_STANDBY_MIN: display off after this long without video (0 = never) */
     bool cec;            /* PINDI_OUT<n>_CEC=1: also put the TV in standby / wake it over HDMI-CEC */
     int brightness;      /* PINDI_OUT<n>_BRIGHTNESS: -50..50, 0 = unchanged (the display's gamma table) */
+
+    /* Remote control over HDMI-CEC (experimental, PINDI_OUT<n>_CEC_REMOTE=1): the TV remote's buttons,
+     * mapped to actions in the web UI (CEC_REMOTE_FILE). The CEC thread owns the device. */
+    bool cec_remote;
+    int cec_tx;          /* CEC_TX_*: standby / wake for the CEC thread to send (atomic), 0 = none */
+    pthread_t cec_thr;
+    bool cec_thr_started;
+    int shown_hold;      /* main thread: the hold the splash buffer was drawn for */
+    /* o->lock: */
+    int hold;            /* HOLD_*: the remote's Blank (black) or Splash, video held back */
+    char cur_stream[160], cur_ip[64]; /* the stream (o->target) and source IP being looked for */
+    char home_stream[160], home_ip[64], home_backup[160]; /* the saved source (or the web UI's last switch) */
+    bool rc_pending;     /* a switch asked for by the remote, taken by the receiver thread (switch_poll) */
+    char rc_stream[160], rc_ip[64], rc_backup[160];
 
     /* Audio playback (receiver thread only). */
     struct {
@@ -1183,16 +1200,22 @@ static void splash_update_text(struct output *o, const char *ip, bool force)
     char msg[192];
     pthread_mutex_lock(&o->lock);
     snprintf(msg, sizeof msg, "%s", o->splash_msg);
+    int hold = o->hold;
     pthread_mutex_unlock(&o->lock);
     if (o->identify)
         snprintf(msg, sizeof msg, "%s", "");
-    if (!o->active || (!force && !strcmp(ip, o->shown_ip) && !strcmp(msg, o->shown_msg)))
+    if (!o->active || (!force && !strcmp(ip, o->shown_ip) && !strcmp(msg, o->shown_msg) && hold == o->shown_hold))
         return;
     snprintf(o->shown_ip, sizeof o->shown_ip, "%s", ip);
     snprintf(o->shown_msg, sizeof o->shown_msg, "%s", msg);
-    memcpy(o->comp, o->base, (size_t)o->W * o->H * 4);
+    o->shown_hold = hold;
+    bool black = hold == HOLD_BLANK && !o->identify; /* the remote's Blank: the splash buffer is all black */
+    if (black)
+        memset(o->comp, 0, (size_t)o->W * o->H * 4);
+    else
+        memcpy(o->comp, o->base, (size_t)o->W * o->H * 4);
 
-    if (font_ok && splash_info) {
+    if (font_ok && splash_info && !black) {
         /* Font size: the smaller of 2% of the screen height and 16pt. */
         int px = (int)lround(o->H * 0.02);
         if (px > FONT_PT_PX) px = FONT_PT_PX;
@@ -1671,7 +1694,7 @@ static void output_service(struct output *o)
         return;
     }
 
-    if (o->identify) {
+    if (o->identify || o->hold) { /* Identify, or the remote's Blank / Splash: the splash buffer, no video */
         ready_clear(o);
         bool show = !o->on_splash;
         pthread_mutex_unlock(&o->lock);
@@ -1700,7 +1723,7 @@ static void output_service(struct output *o)
     if (flush) {
         ext_clear_ready(o);
         L = NULL;
-    } else if (L && o->ready < 0 && !o->identify) {
+    } else if (L && o->ready < 0 && !o->identify && !o->hold) {
         if (o->ext_ready2 < 0) {
             o->backlog = 0;
         } else if (++o->backlog >= BACKLOG_DROP) { /* a standing backlog: skip a frame to lose it */
@@ -2670,6 +2693,8 @@ static void audio_play(struct output *o, const NDIlib_audio_frame_v3_t *a)
         o->au.buf[i * 2] = (int16_t)(lv > 32767.0f ? 32767 : lv < -32768.0f ? -32768 : lv);
         o->au.buf[i * 2 + 1] = (int16_t)(rv > 32767.0f ? 32767 : rv < -32768.0f ? -32768 : rv);
     }
+    if (__atomic_load_n(&o->hold, __ATOMIC_RELAXED)) /* the remote's Blank or Splash: silence, timing kept */
+        memset(o->au.buf, 0, n * 2 * sizeof(int16_t));
 
     /* Keep the queue just before a write near the target: if it has grown beyond target + slack
      * (sender clock faster than ours), drop the oldest part of this frame. An underrun restarts
@@ -2768,13 +2793,27 @@ static bool url_has_ip(const char *url, const char *ip)
 
 static uint64_t start_ms;
 static void set_target(struct output *o, const char *stream, const char *source_ip, const char *backup);
+static int switch_to(struct output *o, const char *stream, const char *ip, const char *backup, const char *by);
 
 /* Live source switching (web UI / API): out<n>.source holds "stream=", "source_ip=", "backup=" lines.
- * Returns 1 if the target changed, 2 if the source IP changed too (discovery must restart). */
+ * Also a switch asked for by the TV remote (HDMI-CEC). Returns 1 if the target changed, 2 if the source IP
+ * changed too (discovery must restart). */
 static int switch_poll(struct output *o, uint64_t *seen)
 {
     char path[64], buf[1024], stream[160] = "", ip[64] = "", backup[160] = "";
     struct stat st;
+    bool remote = false;
+    pthread_mutex_lock(&o->lock);
+    if (o->rc_pending) {
+        o->rc_pending = false;
+        remote = true;
+        snprintf(stream, sizeof stream, "%s", o->rc_stream);
+        snprintf(ip, sizeof ip, "%s", o->rc_ip);
+        snprintf(backup, sizeof backup, "%s", o->rc_backup);
+    }
+    pthread_mutex_unlock(&o->lock);
+    if (remote)
+        return switch_to(o, stream, ip, backup, "remote control");
     snprintf(path, sizeof path, CTL_DIR "/out%d.source", o->n);
     if (stat(path, &st))
         return 0;
@@ -2795,6 +2834,17 @@ static int switch_poll(struct output *o, uint64_t *seen)
             snprintf(backup, sizeof backup, "%.159s", buf + 7);
     }
     fclose(f);
+    pthread_mutex_lock(&o->lock); /* the web UI's choice: also where the remote's Home goes from now on */
+    snprintf(o->home_stream, sizeof o->home_stream, "%s", stream);
+    snprintf(o->home_ip, sizeof o->home_ip, "%s", ip);
+    snprintf(o->home_backup, sizeof o->home_backup, "%s", backup);
+    pthread_mutex_unlock(&o->lock);
+    return switch_to(o, stream, ip, backup, NULL);
+}
+
+/* Receiver thread: look for stream (from ip, with backup) from now on. by: who asked, for the log. */
+static int switch_to(struct output *o, const char *stream, const char *ip, const char *backup, const char *by)
+{
     char old_target[160], old_ip[64], old_backup[160];
     snprintf(old_target, sizeof old_target, "%s", o->target);
     snprintf(old_ip, sizeof old_ip, "%s", o->source_ip);
@@ -2804,8 +2854,8 @@ static int switch_poll(struct output *o, uint64_t *seen)
         return 0;
     char shown[sizeof o->target];
     stream_shown(o->target, shown, sizeof shown);
-    LOG("ndi: output %d: switching to %s from %s%s%s", o->n, shown, *o->source_ip ? o->source_ip : "any host",
-        *o->backup ? ", backup " : "", o->backup);
+    LOG("ndi: output %d: switching to %s from %s%s%s%s%s", o->n, shown, *o->source_ip ? o->source_ip : "any host",
+        *o->backup ? ", backup " : "", o->backup, by ? " - " : "", by ? by : "");
     return strcmp(old_ip, o->source_ip) ? 2 : 1;
 }
 
@@ -5797,11 +5847,18 @@ static void set_target(struct output *o, const char *stream, const char *source_
     }
     snprintf(o->source_ip, sizeof o->source_ip, "%s", source_ip);
     snprintf(o->backup, sizeof o->backup, "%s", backup);
+    pthread_mutex_lock(&o->lock); /* for the remote's Next / Previous (CEC thread) */
+    snprintf(o->cur_stream, sizeof o->cur_stream, "%s", o->target);
+    snprintf(o->cur_ip, sizeof o->cur_ip, "%s", source_ip);
+    pthread_mutex_unlock(&o->lock);
 }
 
 static void configure_output(struct output *o)
 {
     set_target(o, ocfg(o->n, "STREAM", ""), ocfg(o->n, "SOURCE_IP", ""), ocfg(o->n, "BACKUP_STREAM", ""));
+    snprintf(o->home_stream, sizeof o->home_stream, "%s", ocfg(o->n, "STREAM", ""));
+    snprintf(o->home_ip, sizeof o->home_ip, "%s", ocfg(o->n, "SOURCE_IP", ""));
+    snprintf(o->home_backup, sizeof o->home_backup, "%s", ocfg(o->n, "BACKUP_STREAM", ""));
     /* A live switch from before a restart: the saved settings win. (The file is the web interface's, in a
      * directory only it can write to: noted, not removed.) */
     char path[64];
@@ -5813,6 +5870,7 @@ static void configure_output(struct output *o)
     o->audio_s = ocfg(o->n, "AUDIO", "hdmi");
     o->standby_min = atoi(ocfg(o->n, "STANDBY_MIN", "0"));
     o->cec = !strcmp(ocfg(o->n, "CEC", "0"), "1");
+    o->cec_remote = !strcmp(ocfg(o->n, "CEC_REMOTE", "0"), "1"); /* experimental: off unless chosen */
     o->brightness = atoi(ocfg(o->n, "BRIGHTNESS", "0"));
     if (o->brightness < -50)
         o->brightness = -50;
@@ -6078,16 +6136,29 @@ static void start_receivers(void)
             outs[i].thr_started = true;
 }
 
-/* HDMI-CEC to the TV on this output's port (cec0 = HDMI-A-1, cec1 = HDMI-A-2), in the background:
- * cec-ctl first claims a playback-device address, then sends the command. */
-static void cec_send(struct output *o, const char *cmd)
+/* HDMI-CEC device of this output's port (cec0 = HDMI-A-1, cec1 = HDMI-A-2). */
+static void cec_dev(const struct output *o, char *dev, size_t n)
+{
+    int port = 1;
+    sscanf(o->conn_name, "HDMI-A-%d", &port);
+    snprintf(dev, n, "/dev/cec%d", port > 0 ? port - 1 : 0);
+}
+
+enum { CEC_TX_WAKE = 1, CEC_TX_STANDBY = 2 };
+
+/* HDMI-CEC to the TV on this output's port, in the background: cec-ctl first claims a playback-device address,
+ * then sends the command. With the remote control on, its thread owns the device and sends it (tx). */
+static void cec_send(struct output *o, const char *cmd, int tx)
 {
     if (!o->cec)
         return;
-    int port = 1;
-    sscanf(o->conn_name, "HDMI-A-%d", &port);
+    if (o->cec_remote) {
+        LOG("cec: output %d: %s", o->n, cmd);
+        __atomic_store_n(&o->cec_tx, tx, __ATOMIC_RELAXED);
+        return;
+    }
     char dev[32], line[256];
-    snprintf(dev, sizeof dev, "/dev/cec%d", port > 0 ? port - 1 : 0);
+    cec_dev(o, dev, sizeof dev);
     if (access(dev, F_OK)) {
         LOG("cec: output %d: %s not present", o->n, dev);
         return;
@@ -6098,6 +6169,465 @@ static void cec_send(struct output *o, const char *cmd)
     if (fork() == 0) {
         execl("/bin/sh", "sh", "-c", line, (char *)NULL);
         _exit(1);
+    }
+}
+
+/* ------------------------------------------------------------------ remote control over HDMI-CEC
+ *
+ * Experimental, per output (PINDI_OUT<n>_CEC_REMOTE=1). A thread claims a playback-device address on the
+ * output's CEC device once, answers what TVs ask a playback device before they pass it the remote's buttons
+ * (name, power status, menu status, active source), and runs the action each button is mapped to in
+ * CEC_REMOTE_FILE, one line per mapping, tab separated:
+ *   <output> key <UI command code, hex> <source|next|previous|home|blank|splash> [<stream> <source IP>]
+ *   <output> channel <stream> <source IP>     (Next / Previous go through these; none: the visible sources)
+ * The last button received is in /run/pindi/out<n>.cec (seq counts them), for the web UI's Learn. */
+
+enum { RC_SOURCE = 1, RC_NEXT, RC_PREVIOUS, RC_HOME, RC_BLANK, RC_SPLASH };
+#define RC_MAX_KEYS 128
+#define RC_MAX_CHANNELS 64
+
+struct rc_entry { int code, action; char stream[160], ip[64]; };
+struct rc_map {
+    struct rc_entry keys[RC_MAX_KEYS], ch[RC_MAX_CHANNELS];
+    int nkeys, nch;
+    uint64_t stamp; /* the file's modification time when read (1 = not read yet, 0 = no file) */
+};
+
+struct rc_state {
+    int fd;
+    int la;            /* our logical address, -1 = not configured */
+    uint16_t pa;       /* our physical address (0xffff = none: no TV connected) */
+    bool active;       /* we are the TV's active source (what it sends the remote's buttons to) */
+    int last_ui;       /* button held: the TV repeats its press */
+    bool released;
+    uint64_t last_ms;
+    unsigned seq;      /* buttons received */
+    int key;           /* the last one, -1 = none yet */
+    char state[160], shown[320];
+};
+
+static const char *rc_action_name(int a)
+{
+    static const char *names[] = { "", "source", "next", "previous", "home", "blank", "splash" };
+    return a > 0 && a <= RC_SPLASH ? names[a] : "";
+}
+
+/* CEC thread: (re)read the mappings for output o if the file changed. */
+static void rc_load(const struct output *o, struct rc_map *m)
+{
+    struct stat st;
+    uint64_t stamp = stat(CEC_REMOTE_FILE, &st) ? 0 :
+                     (uint64_t)st.st_mtim.tv_sec * 1000000000ull + (uint64_t)st.st_mtim.tv_nsec;
+    if (stamp == m->stamp)
+        return;
+    m->stamp = stamp;
+    m->nkeys = m->nch = 0;
+    FILE *f = stamp ? fopen(CEC_REMOTE_FILE, "r") : NULL;
+    char line[512];
+    while (f && fgets(line, sizeof line, f)) {
+        line[strcspn(line, "\r\n")] = 0;
+        char *field[6] = { 0 }, *p = line;
+        int nf = 0;
+        while (nf < 6 && p)
+            field[nf++] = strsep(&p, "\t");
+        if (nf < 3 || line[0] == '#' || atoi(field[0]) != o->n)
+            continue;
+        if (!strcmp(field[1], "key") && nf >= 4 && m->nkeys < RC_MAX_KEYS) {
+            struct rc_entry *e = &m->keys[m->nkeys];
+            memset(e, 0, sizeof *e);
+            e->code = (int)strtol(field[2], NULL, 16) & 0xff;
+            for (int a = RC_SOURCE; a <= RC_SPLASH; a++)
+                if (!strcmp(field[3], rc_action_name(a)))
+                    e->action = a;
+            snprintf(e->stream, sizeof e->stream, "%s", nf > 4 ? field[4] : "");
+            snprintf(e->ip, sizeof e->ip, "%s", nf > 5 ? field[5] : "");
+            if (e->action && (e->action != RC_SOURCE || *e->stream))
+                m->nkeys++;
+        } else if (!strcmp(field[1], "channel") && *field[2] && m->nch < RC_MAX_CHANNELS) {
+            struct rc_entry *e = &m->ch[m->nch++];
+            memset(e, 0, sizeof *e);
+            snprintf(e->stream, sizeof e->stream, "%s", field[2]);
+            snprintf(e->ip, sizeof e->ip, "%s", nf > 3 ? field[3] : "");
+        }
+    }
+    if (f)
+        fclose(f);
+    LOG("cec: output %d: %d button%s mapped, %d channel%s%s", o->n, m->nkeys, m->nkeys == 1 ? "" : "s", m->nch,
+        m->nch == 1 ? "" : "s", m->nch ? "" : " (Next / Previous: the visible sources)");
+}
+
+/* CEC thread: /run/pindi/out<n>.cec for the web UI, when it changed. */
+static void rc_publish(struct output *o, struct rc_state *r)
+{
+    char buf[320], path[64];
+    pthread_mutex_lock(&o->lock);
+    int hold = o->hold;
+    pthread_mutex_unlock(&o->lock);
+    char key[8] = ""; /* "" = no button yet */
+    if (r->key >= 0)
+        snprintf(key, sizeof key, "%02x", r->key);
+    snprintf(buf, sizeof buf, "state=%s\nseq=%u\nkey=%s\nhold=%s\n", r->state, r->seq, key,
+             hold == HOLD_BLANK ? "blank" : hold == HOLD_SPLASH ? "splash" : "");
+    if (!strcmp(buf, r->shown))
+        return;
+    snprintf(r->shown, sizeof r->shown, "%s", buf);
+    snprintf(path, sizeof path, RUN_DIR "/out%d.cec", o->n);
+    write_file_atomic(path, buf);
+}
+
+static void rc_state_set(struct output *o, struct rc_state *r, const char *state)
+{
+    if (strcmp(r->state, state))
+        LOG("cec: output %d: %s", o->n, state);
+    snprintf(r->state, sizeof r->state, "%s", state);
+    rc_publish(o, r);
+}
+
+static void cec_tx_msg(struct rc_state *r, int to, const uint8_t *data, int len)
+{
+    if (r->la < 0 || len < 1 || len > 15)
+        return;
+    struct cec_msg m;
+    memset(&m, 0, sizeof m);
+    m.len = 1 + (uint32_t)len;
+    m.msg[0] = (uint8_t)(r->la << 4 | (to & 0xf));
+    memcpy(m.msg + 1, data, (size_t)len);
+    ioctl(r->fd, CEC_TRANSMIT, &m); /* non-blocking: the result comes back through CEC_RECEIVE (ignored) */
+}
+
+/* Tell everyone we are the source to show (the TV then sends us the remote's buttons). */
+static void cec_announce(struct rc_state *r)
+{
+    uint8_t d[] = { CEC_MSG_ACTIVE_SOURCE, (uint8_t)(r->pa >> 8), (uint8_t)r->pa };
+    cec_tx_msg(r, CEC_LOG_ADDR_BROADCAST, d, sizeof d);
+    r->active = true;
+}
+
+/* Ask the receiver thread for a switch (the remote's Blank or Splash ends with it). */
+static void rc_request(struct output *o, const char *stream, const char *ip, const char *backup)
+{
+    pthread_mutex_lock(&o->lock);
+    snprintf(o->rc_stream, sizeof o->rc_stream, "%s", stream);
+    snprintf(o->rc_ip, sizeof o->rc_ip, "%s", ip);
+    snprintf(o->rc_backup, sizeof o->rc_backup, "%s", backup);
+    o->rc_pending = true;
+    if (o->hold) {
+        __atomic_store_n(&o->hold, HOLD_NONE, __ATOMIC_RELAXED);
+        o->restore_video = true;
+    }
+    pthread_mutex_unlock(&o->lock);
+    wake();
+}
+
+static int rc_entry_cmp(const void *a, const void *b)
+{
+    return strcasecmp(((const struct rc_entry *)a)->stream, ((const struct rc_entry *)b)->stream);
+}
+
+/* Next (dir 1) or previous (-1): through the channel list, else the visible NDI sources by name. */
+static void rc_step(struct output *o, const struct rc_map *m, int dir)
+{
+    static struct rc_entry vis[RC_MAX_CHANNELS]; /* the CEC threads take turns (rc_step_mu) */
+    static pthread_mutex_t rc_step_mu = PTHREAD_MUTEX_INITIALIZER;
+    pthread_mutex_lock(&rc_step_mu);
+    const struct rc_entry *list = m->ch;
+    int n = m->nch;
+    if (!n) {
+        FILE *f = fopen(RUN_DIR "/sources", "r");
+        char line[512];
+        while (f && n < RC_MAX_CHANNELS && fgets(line, sizeof line, f)) {
+            line[strcspn(line, "\r\n")] = 0;
+            char *url = strchr(line, '\t');
+            if (url)
+                *url++ = 0;
+            size_t len;
+            const char *st = stream_part(line, &len);
+            if (!len)
+                continue;
+            struct rc_entry *e = &vis[n++];
+            memset(e, 0, sizeof *e);
+            snprintf(e->stream, sizeof e->stream, "%.*s", (int)len, st);
+            if (url) /* "192.168.1.5:5961": the host */
+                snprintf(e->ip, sizeof e->ip, "%.*s", (int)strcspn(url, ":"), url);
+        }
+        if (f)
+            fclose(f);
+        qsort(vis, (size_t)n, sizeof vis[0], rc_entry_cmp);
+        /* The host only where two senders have a stream of the same name: a source IP restarts discovery. */
+        for (int i = 0; i < n; i++)
+            if ((i == 0 || strcasecmp(vis[i - 1].stream, vis[i].stream)) &&
+                (i == n - 1 || strcasecmp(vis[i + 1].stream, vis[i].stream)))
+                vis[i].ip[0] = 0;
+        list = vis;
+    }
+    if (!n) {
+        pthread_mutex_unlock(&rc_step_mu);
+        LOG("cec: output %d: %s: no sources to choose from", o->n, dir > 0 ? "next" : "previous");
+        return;
+    }
+    char cur[160], cur_ip[64], backup[160];
+    pthread_mutex_lock(&o->lock);
+    snprintf(cur, sizeof cur, "%s", o->cur_stream);
+    snprintf(cur_ip, sizeof cur_ip, "%s", o->cur_ip);
+    snprintf(backup, sizeof backup, "%s", o->home_backup);
+    pthread_mutex_unlock(&o->lock);
+    int at = -1;
+    for (int i = 0; i < n && at < 0; i++)
+        if (!strcasecmp(list[i].stream, cur) && (!*list[i].ip || !*cur_ip || !strcmp(list[i].ip, cur_ip)))
+            at = i;
+    int to = at < 0 ? (dir > 0 ? 0 : n - 1) : (at + dir + n) % n;
+    struct rc_entry pick = list[to];
+    pthread_mutex_unlock(&rc_step_mu);
+    rc_request(o, pick.stream, pick.ip, backup);
+}
+
+static void rc_action(struct output *o, const struct rc_map *m, const struct rc_entry *e)
+{
+    switch (e->action) {
+    case RC_BLANK:
+    case RC_SPLASH: {
+        int want = e->action == RC_BLANK ? HOLD_BLANK : HOLD_SPLASH;
+        pthread_mutex_lock(&o->lock);
+        bool off = o->hold == want; /* pressed again: the picture back */
+        __atomic_store_n(&o->hold, off ? HOLD_NONE : want, __ATOMIC_RELAXED);
+        if (off)
+            o->restore_video = true;
+        pthread_mutex_unlock(&o->lock);
+        LOG("cec: output %d: %s %s", o->n, rc_action_name(e->action), off ? "off" : "on");
+        wake();
+        break;
+    }
+    case RC_HOME: {
+        char st[160], ip[64], bk[160];
+        pthread_mutex_lock(&o->lock);
+        snprintf(st, sizeof st, "%s", o->home_stream);
+        snprintf(ip, sizeof ip, "%s", o->home_ip);
+        snprintf(bk, sizeof bk, "%s", o->home_backup);
+        pthread_mutex_unlock(&o->lock);
+        rc_request(o, st, ip, bk);
+        break;
+    }
+    case RC_SOURCE: {
+        char bk[160];
+        pthread_mutex_lock(&o->lock);
+        snprintf(bk, sizeof bk, "%s", o->home_backup);
+        pthread_mutex_unlock(&o->lock);
+        rc_request(o, e->stream, e->ip, bk);
+        break;
+    }
+    case RC_NEXT:
+    case RC_PREVIOUS:
+        rc_step(o, m, e->action == RC_NEXT ? 1 : -1);
+        break;
+    }
+}
+
+/* A button: once per press (a held button repeats its press until released). */
+static void rc_press(struct output *o, struct rc_state *r, const struct rc_map *m, int ui)
+{
+    uint64_t now = now_ms();
+    bool repeat = ui == r->last_ui && !r->released && now - r->last_ms < 800;
+    r->last_ui = ui;
+    r->released = false;
+    r->last_ms = now;
+    if (repeat)
+        return;
+    r->seq++;
+    r->key = ui;
+    const struct rc_entry *e = NULL;
+    for (int i = 0; i < m->nkeys && !e; i++)
+        if (m->keys[i].code == ui)
+            e = &m->keys[i];
+    LOG("cec: output %d: button 0x%02x%s%s", o->n, ui, e ? ": " : " (not mapped)", e ? rc_action_name(e->action) : "");
+    if (e)
+        rc_action(o, m, e);
+    rc_publish(o, r);
+}
+
+/* A message for us (or broadcast) from the TV or another device. */
+static void rc_receive(struct output *o, struct rc_state *r, const struct rc_map *m, const struct cec_msg *msg)
+{
+    if (msg->len < 2 || r->la < 0)
+        return;
+    int from = msg->msg[0] >> 4, to = msg->msg[0] & 0xf, op = msg->msg[1];
+    bool bcast = to == CEC_LOG_ADDR_BROADCAST;
+    uint16_t a2 = msg->len >= 4 ? (uint16_t)(msg->msg[2] << 8 | msg->msg[3]) : 0xffff;
+    switch (op) {
+    case CEC_MSG_USER_CONTROL_PRESSED:
+        if (msg->len >= 3)
+            rc_press(o, r, m, msg->msg[2]);
+        break;
+    case CEC_MSG_USER_CONTROL_RELEASED:
+        r->released = true;
+        break;
+    case CEC_MSG_GIVE_OSD_NAME:
+        if (!bcast) {
+            uint8_t d[] = { CEC_MSG_SET_OSD_NAME, 'P', 'i', 'N', 'D', 'I' };
+            cec_tx_msg(r, from, d, sizeof d);
+        }
+        break;
+    case CEC_MSG_GIVE_DEVICE_POWER_STATUS:
+        if (!bcast) {
+            uint8_t d[] = { CEC_MSG_REPORT_POWER_STATUS, CEC_OP_POWER_STATUS_ON };
+            cec_tx_msg(r, from, d, sizeof d);
+        }
+        break;
+    case CEC_MSG_MENU_REQUEST: /* some TVs pass the buttons on only to a device whose menu is "activated" */
+        if (!bcast) {
+            uint8_t d[] = { CEC_MSG_MENU_STATUS, CEC_OP_MENU_STATE_ACTIVATED };
+            cec_tx_msg(r, from, d, sizeof d);
+        }
+        break;
+    case CEC_MSG_REQUEST_ACTIVE_SOURCE:
+        if (r->active)
+            cec_announce(r);
+        break;
+    case CEC_MSG_SET_STREAM_PATH: /* the TV switched to our input (or another one) */
+    case CEC_MSG_ROUTING_INFORMATION:
+        if (a2 == r->pa)
+            cec_announce(r);
+        else if (a2 != 0xffff)
+            r->active = false;
+        break;
+    case CEC_MSG_ROUTING_CHANGE: {
+        uint16_t to_pa = msg->len >= 6 ? (uint16_t)(msg->msg[4] << 8 | msg->msg[5]) : 0xffff;
+        if (to_pa == r->pa)
+            cec_announce(r);
+        else if (to_pa != 0xffff)
+            r->active = false;
+        break;
+    }
+    case CEC_MSG_ACTIVE_SOURCE:
+        if (a2 != r->pa)
+            r->active = false;
+        break;
+    case CEC_MSG_FEATURE_ABORT:
+    case CEC_MSG_STANDBY:
+    case CEC_MSG_INACTIVE_SOURCE:
+    case CEC_MSG_REPORT_PHYSICAL_ADDR:
+    case CEC_MSG_DEVICE_VENDOR_ID:
+    case CEC_MSG_REPORT_POWER_STATUS:
+    case CEC_MSG_SET_OSD_NAME:
+    case CEC_MSG_CEC_VERSION:
+        break;
+    default:
+        if (!bcast) { /* what a playback device need not do: say so, as the standard asks */
+            uint8_t d[] = { CEC_MSG_FEATURE_ABORT, (uint8_t)op, CEC_OP_ABORT_UNRECOGNIZED_OP };
+            cec_tx_msg(r, from, d, sizeof d);
+        }
+    }
+}
+
+/* Claim a playback-device address named PiNDI, unless the device already has exactly that (cec-ctl). */
+static bool cec_configure(int fd)
+{
+    struct cec_log_addrs la;
+    memset(&la, 0, sizeof la);
+    if (!ioctl(fd, CEC_ADAP_G_LOG_ADDRS, &la) && la.num_log_addrs == 1 &&
+        la.log_addr_type[0] == CEC_LOG_ADDR_TYPE_PLAYBACK && !strcmp(la.osd_name, "PiNDI"))
+        return true;
+    memset(&la, 0, sizeof la);
+    ioctl(fd, CEC_ADAP_S_LOG_ADDRS, &la); /* clear first: the kernel refuses to change a configured one */
+    la.cec_version = CEC_OP_CEC_VERSION_1_4;
+    la.vendor_id = CEC_VENDOR_ID_NONE;
+    la.num_log_addrs = 1;
+    la.flags = CEC_LOG_ADDRS_FL_ALLOW_UNREG_FALLBACK;
+    snprintf(la.osd_name, sizeof la.osd_name, "PiNDI");
+    la.log_addr_type[0] = CEC_LOG_ADDR_TYPE_PLAYBACK;
+    la.primary_device_type[0] = CEC_OP_PRIM_DEVTYPE_PLAYBACK;
+    la.all_device_types[0] = CEC_OP_ALL_DEVTYPE_PLAYBACK;
+    return !ioctl(fd, CEC_ADAP_S_LOG_ADDRS, &la);
+}
+
+static void *cec_thread(void *arg)
+{
+    struct output *o = arg;
+    struct rc_map *m = calloc(1, sizeof *m);
+    struct rc_state r = { .fd = -1, .la = -1, .pa = 0xffff, .last_ui = -1, .key = -1 };
+    if (!m)
+        return NULL;
+    m->stamp = 1;
+    char dev[32], text[160];
+    cec_dev(o, dev, sizeof dev);
+    while (running) {
+        rc_load(o, m);
+        r.fd = open(dev, O_RDWR | O_NONBLOCK | O_CLOEXEC);
+        uint32_t mode = CEC_MODE_INITIATOR | CEC_MODE_FOLLOWER;
+        struct cec_caps caps;
+        memset(&caps, 0, sizeof caps);
+        if (r.fd < 0 || ioctl(r.fd, CEC_ADAP_G_CAPS, &caps) || !(caps.capabilities & CEC_CAP_LOG_ADDRS) ||
+            ioctl(r.fd, CEC_S_MODE, &mode) || !cec_configure(r.fd)) {
+            snprintf(text, sizeof text, "no HDMI-CEC on %s (%s)", dev, r.fd < 0 ? strerror(errno) : "cannot use it");
+            rc_state_set(o, &r, text);
+            if (r.fd >= 0)
+                close(r.fd);
+            r.fd = -1;
+            for (int i = 0; i < 50 && running; i++)
+                usleep(100000);
+            continue;
+        }
+        while (running) {
+            struct pollfd pfd = { .fd = r.fd, .events = POLLIN | POLLPRI };
+            int n = poll(&pfd, 1, 250);
+            rc_load(o, m);
+            if (n > 0 && (pfd.revents & (POLLERR | POLLHUP | POLLNVAL)))
+                break; /* device gone */
+            struct cec_event ev;
+            while (n > 0 && (pfd.revents & POLLPRI) && !ioctl(r.fd, CEC_DQEVENT, &ev)) {
+                if (ev.event != CEC_EVENT_STATE_CHANGE)
+                    continue;
+                int la = ev.state_change.log_addr_mask ? __builtin_ctz(ev.state_change.log_addr_mask) : -1;
+                bool was = r.la >= 0;
+                r.la = la;
+                r.pa = ev.state_change.phys_addr;
+                if (la >= 0) {
+                    snprintf(text, sizeof text, "ready, physical address %x.%x.%x.%x%s", r.pa >> 12, r.pa >> 8 & 0xf,
+                             r.pa >> 4 & 0xf, r.pa & 0xf, la == CEC_LOG_ADDR_UNREGISTERED ?
+                             " (no playback-device address left: the TV may not send buttons)" : "");
+                    rc_state_set(o, &r, text);
+                    if (!was)
+                        cec_announce(&r); /* many TVs send the buttons to the active source only */
+                } else {
+                    r.active = false;
+                    rc_state_set(o, &r, r.pa == CEC_PHYS_ADDR_INVALID ? "waiting for the TV (no HDMI-CEC connection)"
+                                                                       : "claiming an address");
+                }
+            }
+            struct cec_msg msg;
+            while (n > 0 && (pfd.revents & POLLIN)) {
+                memset(&msg, 0, sizeof msg);
+                if (ioctl(r.fd, CEC_RECEIVE, &msg))
+                    break;
+                if (!msg.sequence) /* not the result of one of our own transmits */
+                    rc_receive(o, &r, m, &msg);
+            }
+            int tx = __atomic_exchange_n(&o->cec_tx, 0, __ATOMIC_RELAXED);
+            if (tx == CEC_TX_STANDBY) {
+                uint8_t d[] = { CEC_MSG_STANDBY };
+                cec_tx_msg(&r, CEC_LOG_ADDR_TV, d, sizeof d);
+            } else if (tx == CEC_TX_WAKE) {
+                uint8_t d[] = { CEC_MSG_IMAGE_VIEW_ON };
+                cec_tx_msg(&r, CEC_LOG_ADDR_TV, d, sizeof d);
+                cec_announce(&r);
+            }
+            rc_publish(o, &r); /* a hold ended by a switch from the web UI, ... */
+        }
+        close(r.fd);
+        r.fd = -1;
+        r.la = -1;
+        r.active = false;
+    }
+    free(m);
+    return NULL;
+}
+
+static void cec_start(void)
+{
+    for (int i = 0; i < nout; i++) {
+        struct output *o = &outs[i];
+        if (o->cec_remote && !o->disabled && !o->cec_thr_started &&
+            !pthread_create(&o->cec_thr, NULL, cec_thread, o))
+            o->cec_thr_started = true;
     }
 }
 
@@ -6112,7 +6642,7 @@ static void standby_service(struct output *o)
     if (o->standby) {
         if (wake_req) {
             LOG("display: output %d: waking up from standby", o->n);
-            cec_send(o, "--image-view-on");
+            cec_send(o, "--image-view-on", CEC_TX_WAKE);
             o->standby = false;
             o->enable_retry_at = 0;
             if (!output_enable(o))
@@ -6120,10 +6650,13 @@ static void standby_service(struct output *o)
         }
         return;
     }
-    if (o->active && o->standby_min > 0 && o->splash_since && !o->identify && o->pending == P_NONE &&
+    pthread_mutex_lock(&o->lock);
+    bool held = o->hold != HOLD_NONE; /* the remote's Blank or Splash was chosen: not "no video" */
+    pthread_mutex_unlock(&o->lock);
+    if (o->active && o->standby_min > 0 && o->splash_since && !o->identify && !held && o->pending == P_NONE &&
         now_ms() - o->splash_since > (uint64_t)o->standby_min * 60000) {
         LOG("display: output %d: no video for %d min, display off (standby)", o->n, o->standby_min);
-        cec_send(o, "--standby");
+        cec_send(o, "--standby", CEC_TX_STANDBY);
         output_disable(o);
         o->standby = true;
         pthread_mutex_lock(&o->lock);
@@ -6212,6 +6745,7 @@ int main(void)
     bool ndi_ok = load_ndi();
     if (ndi_ok)
         start_receivers();
+    cec_start();
 
     drmEventContext ev = { .version = 4, .page_flip_handler2 = on_flip, .sequence_handler = on_vblank };
     uint64_t last_poll = now_ms(), last_ip = 0;
@@ -6242,6 +6776,7 @@ int main(void)
                     configure_output(&outs[i]);
                 if (ndi_ok)
                     start_receivers();
+                cec_start();
             }
         }
         if (drm_fd >= 0 && now - last_poll >= 1000) {
@@ -6263,6 +6798,9 @@ int main(void)
             pthread_join(outs[i].thr, NULL);
     if (thumb_ok)
         pthread_join(thumb_thr, NULL);
+    for (int i = 0; i < nout; i++)
+        if (outs[i].cec_thr_started)
+            pthread_join(outs[i].cec_thr, NULL);
     if (ndi_ok)
         ndi->destroy();
     for (int i = 0; i < nout; i++)

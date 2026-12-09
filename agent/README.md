@@ -172,9 +172,52 @@ and longer explanations under **More info**.
   without video, so the monitor sleeps. It comes back on when the stream
   appears. With **HDMI-CEC** ticked, a TV is also sent Standby and Image View
   On.
+- **Remote control (experimental, off by default):** see
+  [The TV remote](#the-tv-remote-experimental).
 - **Audio:** the first two channels play at the delay you set (80 ms by
   default). If a sender's audio arrives unevenly, the delay grows automatically
   so the sound doesn't drop out.
+
+### The TV remote (experimental)
+
+With **Use the TV remote's buttons (HDMI-CEC)** ticked in an output's
+settings, the buttons of the TV's own remote can switch that output. It is
+off unless ticked, per output.
+
+1. Turn on HDMI-CEC in the TV's settings. Brands give it their own name:
+   Anynet+, SimpLink, Bravia Sync, VIERA Link and so on.
+2. Tick the box and save the output. The player restarts. PiNDI then tells the
+   TV it is a playback device called PiNDI and that it is the source to show,
+   so the TV may switch to its input.
+3. Open **Remote buttons** in the output's card and click **Add mapping**.
+   Press a button on the remote within 20 seconds. Then choose what it does:
+   - **Next source** / **Previous source**: step through the channel list.
+     With no channel list, they go through the NDI sources on the network,
+     A–Z.
+   - **Show a source…**: an NDI stream name, optionally with its source IP, or
+     an `rtp://` or `srt://` address.
+   - **Saved source (home)**: the stream in the output's settings.
+   - **Blank**: a black screen, with the sound off.
+   - **Splash screen**: the splash, with the sound off.
+
+   Press Blank or Splash screen again, or any source button, to get the
+   picture back.
+4. Click **Save remote buttons**. This takes effect straight away and
+   restarts nothing.
+
+Things to know:
+
+- **The TV decides which buttons it passes on.** Usually it passes the
+  arrows, OK, the numbers, the colour buttons and play/pause/stop. It rarely
+  passes channel and volume. If nothing shows up when you press a button, the
+  TV is keeping that button for itself.
+- A button held down acts once.
+- A source picked with the remote lasts until the player restarts. Then the
+  saved source plays again.
+- An HDMI switch, AV receiver or adapter between the Pi and the TV often stops
+  CEC from getting through.
+- The last button received is shown in the card. The log (`cec:` lines) shows
+  every button and what it did.
 
 ### Outgoing streams
 
@@ -532,6 +575,8 @@ always works.
 | `/run/pindi/in<n>.levels` | The capture device's audio level, one line per second |
 | `/run/pindi/in<n>.sdp` | The SDP file of an input sent as H.264 RTP |
 | `/etc/pindi/api-token` | HTTP API token |
+| `/etc/pindi/cec-remote.v1` | The TV remote's button mappings and channel lists (readable by root and `pindi-media` only) |
+| `/run/pindi/out<n>.cec` | The remote control's state and the last button received |
 | `/etc/systemd/network/20-pindi-wired.network` | Network settings |
 | `/etc/wpa_supplicant/wpa_supplicant-wlan0.conf`, `/etc/systemd/network/25-pindi-wifi.network` | Wi-Fi settings (the password is stored only as the derived WPA key) |
 | `/run/pindi/` | Live state from the player, sender and recorder (status, previews, `rec.status`, `in<n>.rec`); root never writes here |
