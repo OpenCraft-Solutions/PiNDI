@@ -174,6 +174,7 @@ and longer explanations under **More info**.
   On.
 - **Remote control (experimental, off by default):** see
   [The TV remote](#the-tv-remote-experimental).
+- **Overlay:** see [Graphics over the video](#graphics-over-the-video-overlay).
 - **Audio:** the first two channels play at the delay you set (80 ms by
   default). If a sender's audio arrives unevenly, the delay grows automatically
   so the sound doesn't drop out.
@@ -218,6 +219,29 @@ Things to know:
   CEC from getting through.
 - The last button received is shown in the card. The log (`cec:` lines) shows
   every button and what it did.
+
+### Graphics over the video (overlay)
+
+An output can show a second NDI stream over its video: lower thirds, a logo, a
+score. Set **Overlay stream** (and optionally its source IP) in the output's
+settings and save. The player restarts.
+
+- **Transparency comes from the sender.** The overlay stream must carry an
+  alpha channel, which says how transparent each pixel is. CasparCG, vMix,
+  OBS (with the NDI plugin), Resolume and NDI Tools can send one. This is not
+  a chroma key. A stream without alpha isn't shown, and the output's card says
+  so.
+- **The display hardware blends it** on a layer of its own, so the video
+  costs no extra time to show. Receiving the overlay still costs about as much
+  as a second stream. At 1080p60 that's a lot for a Pi 3 or 4, so send
+  graphics at 30 fps or less, or use a Pi 5.
+- The overlay keeps its own aspect ratio, full screen, and follows the
+  output's rotation and mirror.
+- It shows **over video only**. When the main stream is lost, the splash
+  comes back without the overlay, and the overlay returns with the video.
+- The overlay stream's sound is not played. The sound is the main stream's.
+- Senders of graphics often send a picture only when it changes. The last one
+  stays up for as long as the sender is connected.
 
 ### Outgoing streams
 
@@ -572,6 +596,7 @@ always works.
 | `/var/lib/pindi/previous/` | Files the last installation replaced (for a manual rollback) |
 | `/var/log/pindi-os-update.log` | Last operating-system update |
 | `/etc/sysctl.d/90-pindi-ndi.conf` | Large network buffers (Device settings) |
+| `/run/pindi/out<n>.overlay` | The overlay's state, source and picture |
 | `/run/pindi/in<n>.levels` | The capture device's audio level, one line per second |
 | `/run/pindi/in<n>.sdp` | The SDP file of an input sent as H.264 RTP |
 | `/etc/pindi/api-token` | HTTP API token |
