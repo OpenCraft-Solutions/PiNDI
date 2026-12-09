@@ -23,6 +23,7 @@ The API every PiNDI device serves, and that the endpoint manager is built agains
 | 2 | 1.3.0 | `api_version`, `device.metrics`, `device.update`; reboot, update, update log, thumbnails, token from a sign-in |
 | 3 | 1.4.0 | shutdown |
 | 4 | 1.7.0 | H.264 RTP and SRT: `rtp://` and `srt://` output streams, the inputs' `codec`, `rtp_dest` and `srt_url`, their SDP files |
+| 5 | 1.10.0 | each output's `overlay` |
 
 ## Requests
 
@@ -40,7 +41,7 @@ in 10 minutes). The token is the device's single API token, the same one shown i
 
 ```jsonc
 {
- "api_version": 4,
+ "api_version": 5,
  "device": {
   "name": "Lobby left", "ndi_name": "LOBBY-LEFT", "serial": "10000000abcd1234", "model": "Raspberry Pi 4 Model B",
   "version": "1.3.0", "ip": "192.168.1.50",
@@ -62,7 +63,13 @@ in 10 minutes). The token is the device's single API token, the same one shown i
   "source_ip": "192.168.1.21",         // "" = any sender
   "backup": "", "source": "STUDIO-A (CAM 2)", "video": "1920x1080 59.94p", "format": "Full NDI (SpeedHQ)",
   "audio": "48 kHz stereo", "latency": "2 frames",
-  "display": {"link": "connected", "mode": "1920x1080@60"}
+  "display": {"link": "connected", "mode": "1920x1080@60"},
+  "overlay": {                         // graphics with alpha over the video (API version 5; absent before)
+   "stream": "GFX", "source_ip": "",   // the setting: "" = no overlay
+   "state": "receiving",               // "searching", "connecting", "receiving", "not shown: no transparency
+                                       // (alpha) in this stream", "off: ...", or "" without an overlay
+   "source": "CASPAR (GFX)", "video": "1920x1080 30.00 fps"
+  }
  }],
  "inputs": [{
   "slot": 1, "device": "/dev/v4l/by-id/...", "present": true, "enabled": true, "name": "IN_10000000abcd1234",

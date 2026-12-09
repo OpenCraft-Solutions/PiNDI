@@ -495,7 +495,8 @@ static void uyvy_to_nv16(const uint8_t *s, uint8_t *y, uint8_t *uv, int w)
 /* ------------------------------------------------------------------ outputs */
 
 enum { B_NONE = -1, B_FREE, B_WRITING, B_READY, B_QUEUED, B_SCANOUT };
-enum { P_NONE, P_SPLASH, P_VIDEO, P_EXT };
+enum { P_NONE, P_SPLASH, P_VIDEO, P_EXT, P_OVERLAY }; /* P_OVERLAY: only the overlay plane changes */
+#define OV_NBUF 3 /* overlay pictures: on screen, queued with a commit, being written / ready */
 
 struct output {
     int n; /* 1-based, as shown in the web UI */
@@ -560,6 +561,31 @@ struct output {
     int standby_min;     /* PINDI_OUT<n>_STANDBY_MIN: display off after this long without video (0 = never) */
     bool cec;            /* PINDI_OUT<n>_CEC=1: also put the TV in standby / wake it over HDMI-CEC */
     int brightness;      /* PINDI_OUT<n>_BRIGHTNESS: -50..50, 0 = unchanged (the display's gamma table) */
+
+    /* Overlay (PINDI_OUT<n>_OVERLAY): a second NDI stream with transparency (an alpha channel), on its own
+     * plane above the video and blended there by the display hardware, per pixel. Not a chroma key: the
+     * sender says how transparent each pixel is. Shown over video only (not the splash). */
+    char ov_target[160], ov_ip[64];
+    int crtc_idx;
+    uint32_t ov_plane;   /* 0 = none (no overlay set, or no free plane) */
+    struct { uint32_t fb, crtc, sx, sy, sw, sh, cx, cy, cw, ch, rot, blend, zpos; } op;
+    uint64_t ov_coverage, ov_zpos; /* blend mode for straight (not premultiplied) alpha; zpos above the video */
+    bool ov_premult;     /* no such blend mode: premultiply the pictures instead */
+    bool ov_broken;      /* the display refused the overlay plane: no overlay (atomic) */
+    pthread_t ov_thr;
+    bool ov_thr_started;
+    char ov_st[448];     /* overlay receiver: its status as last written */
+    /* o->lock: */
+    struct buf ov[OV_NBUF];
+    int ovstate[OV_NBUF];
+    double ovaspect[OV_NBUF];
+    int ov_pw, ov_ph;           /* size of the overlay pool (0: none yet) */
+    int ov_ww, ov_wh;           /* size the overlay receiver needs */
+    bool ov_want_realloc;
+    bool ov_on;                 /* the overlay stream delivers pictures: show them over video */
+    int ov_ready, ov_queued, ov_scanout;
+    int ov_next;                /* main thread: what the commit in flight puts on the overlay plane (-1 off) */
+    bool ov_touched;            /* main thread: the commit in flight changes the overlay plane */
 
     /* Audio playback (receiver thread only). */
     struct {
@@ -899,12 +925,75 @@ static int conn_cmp(const void *a, const void *b)
     return strcmp(((const struct output *)a)->conn_name, ((const struct output *)b)->conn_name);
 }
 
+struct ov_used { uint32_t id[MAX_OUT]; int n; };
+
+/* Whether plane property name can be set (immutable ones are reported, not set). */
+static bool prop_mutable(uint32_t obj, const char *name)
+{
+    bool ok = false;
+    drmModeObjectProperties *props = drmModeObjectGetProperties(drm_fd, obj, DRM_MODE_OBJECT_PLANE);
+    for (uint32_t k = 0; props && k < props->count_props; k++) {
+        drmModePropertyRes *p = drmModeGetProperty(drm_fd, props->props[k]);
+        if (p && !strcmp(p->name, name))
+            ok = !(p->flags & DRM_MODE_PROP_IMMUTABLE);
+        drmModeFreeProperty(p);
+    }
+    drmModeFreeObjectProperties(props);
+    return ok;
+}
+
+/* An overlay plane for o's CRTC that scans out ARGB8888, not taken by another output's overlay. */
+static void ov_discover(struct output *o, drmModePlaneRes *pr, struct ov_used *used)
+{
+    for (uint32_t p = 0; p < pr->count_planes && !o->ov_plane; p++) {
+        drmModePlane *pl = drmModeGetPlane(drm_fd, pr->planes[p]);
+        bool taken = false;
+        for (int i = 0; pl && i < used->n; i++)
+            taken |= used->id[i] == pl->plane_id;
+        bool argb = false;
+        for (uint32_t f = 0; pl && f < pl->count_formats; f++)
+            argb |= pl->formats[f] == DRM_FORMAT_ARGB8888;
+        if (pl && !taken && argb && (pl->possible_crtcs & (1u << o->crtc_idx)) &&
+            prop_value(pl->plane_id, DRM_MODE_OBJECT_PLANE, "type") == DRM_PLANE_TYPE_OVERLAY)
+            o->ov_plane = pl->plane_id;
+        drmModeFreePlane(pl);
+    }
+    if (!o->ov_plane) {
+        LOG("overlay: output %d: no free display plane for it", o->n);
+        return;
+    }
+    used->id[used->n++] = o->ov_plane;
+    uint32_t pl = o->ov_plane;
+    o->op.fb = prop_id(pl, DRM_MODE_OBJECT_PLANE, "FB_ID");
+    o->op.crtc = prop_id(pl, DRM_MODE_OBJECT_PLANE, "CRTC_ID");
+    o->op.sx = prop_id(pl, DRM_MODE_OBJECT_PLANE, "SRC_X");
+    o->op.sy = prop_id(pl, DRM_MODE_OBJECT_PLANE, "SRC_Y");
+    o->op.sw = prop_id(pl, DRM_MODE_OBJECT_PLANE, "SRC_W");
+    o->op.sh = prop_id(pl, DRM_MODE_OBJECT_PLANE, "SRC_H");
+    o->op.cx = prop_id(pl, DRM_MODE_OBJECT_PLANE, "CRTC_X");
+    o->op.cy = prop_id(pl, DRM_MODE_OBJECT_PLANE, "CRTC_Y");
+    o->op.cw = prop_id(pl, DRM_MODE_OBJECT_PLANE, "CRTC_W");
+    o->op.ch = prop_id(pl, DRM_MODE_OBJECT_PLANE, "CRTC_H");
+    o->op.rot = prop_id(pl, DRM_MODE_OBJECT_PLANE, "rotation");
+    /* NDI's alpha is straight (not premultiplied): the "Coverage" blend mode, else premultiply ourselves. */
+    o->op.blend = prop_mutable(pl, "pixel blend mode") ? prop_id(pl, DRM_MODE_OBJECT_PLANE, "pixel blend mode") : 0;
+    o->ov_coverage = o->op.blend ? prop_enum(pl, DRM_MODE_OBJECT_PLANE, "pixel blend mode", "Coverage") : 0;
+    o->ov_premult = !o->ov_coverage;
+    /* Above the video plane: where the stacking order can be set, one more than the video's. */
+    uint64_t primary_z = prop_value(o->plane_id, DRM_MODE_OBJECT_PLANE, "zpos");
+    o->op.zpos = prop_mutable(pl, "zpos") ? prop_id(pl, DRM_MODE_OBJECT_PLANE, "zpos") : 0;
+    o->ov_zpos = primary_z + 1;
+    LOG("overlay: output %d: plane %u (%s alpha%s)", o->n, pl, o->ov_premult ? "premultiplied" : "straight",
+        o->op.zpos ? "" : ", fixed stacking order");
+}
+
 /* Find every display connector and give each its own CRTC and primary plane. */
 static void discover_outputs(void)
 {
     drmModeRes *res = drmModeGetResources(drm_fd);
     drmModePlaneRes *pr = drmModeGetPlaneResources(drm_fd);
     uint32_t used_crtcs = 0;
+    struct ov_used used_ov = { 0 };
     if (!res || !pr)
         goto out;
 
@@ -956,6 +1045,7 @@ static void discover_outputs(void)
             continue;
 
         used_crtcs |= 1u << crtc_idx;
+        o->crtc_idx = crtc_idx;
         o->crtc_id = res->crtcs[crtc_idx];
         uint32_t pl = o->plane_id;
         o->pp.fb = prop_id(pl, DRM_MODE_OBJECT_PLANE, "FB_ID");
@@ -986,8 +1076,13 @@ static void discover_outputs(void)
         o->ready = o->ready2 = o->queued = o->scanout = o->last_video = -1;
         for (int b = 0; b < NBUF; b++)
             o->vstate[b] = B_NONE;
+        o->ov_ready = o->ov_queued = o->ov_scanout = o->ov_next = -1;
+        for (int b = 0; b < OV_NBUF; b++)
+            o->ovstate[b] = B_NONE;
         LOG("display: output %d = %s (video as %s)", o->n, o->conn_name,
             o->has_uyvy ? "UYVY" : o->has_nv16 ? "NV16" : "RGB");
+        if (*ocfg(o->n, "OVERLAY", "") && strcmp(ocfg(o->n, "ENABLED", "1"), "0"))
+            ov_discover(o, pr, &used_ov);
     }
 out:
     drmModeFreePlaneResources(pr);
@@ -1051,8 +1146,8 @@ static void add_plane(drmModeAtomicReq *req, struct output *o, struct buf *b, in
         drmModeAtomicAddProperty(req, pl, o->pp.enc, b->h >= 720 ? o->enc_709 : o->enc_601);
 }
 
-/* Show buffer b on output o, letterboxed to aspect ar (0 = fill). Non-blocking, page-flip event. */
-static bool commit_buf(struct output *o, struct buf *b, double ar, int kind)
+/* The largest w x h rectangle of aspect ar (0 = the whole screen) centred on output o. */
+static void fit_rect(const struct output *o, double ar, int *x, int *y, int *w, int *h)
 {
     int dw = o->W, dh = o->H;
     if (ar > 0) {
@@ -1062,14 +1157,160 @@ static bool commit_buf(struct output *o, struct buf *b, double ar, int kind)
             dw = (int)(o->H * ar + 0.5);
         }
     }
-    for (int attempt = 0; attempt < 2; attempt++) {
+    *x = (o->W - dw) / 2;
+    *y = (o->H - dh) / 2;
+    *w = dw;
+    *h = dh;
+}
+
+/* Main thread: what the next commit puts on the overlay plane, and claim it (ov_next, ov_touched): the newest
+ * overlay picture over video (show), else nothing. Returns false if the plane stays as it is. */
+static bool ov_pick(struct output *o, bool show)
+{
+    o->ov_touched = false;
+    if (!o->ov_plane)
+        return false;
+    pthread_mutex_lock(&o->lock);
+    show = show && o->ov_on && !o->ov_want_realloc && !o->ov_broken;
+    int idx = -1;
+    if (show && o->ov_ready >= 0) {
+        idx = o->ov_ready;
+        o->ov_ready = -1;
+        o->ovstate[idx] = B_QUEUED;
+        o->ov_queued = idx;
+    } else if (show) {
+        idx = o->ov_scanout; /* nothing newer: the same picture stays */
+    }
+    pthread_mutex_unlock(&o->lock);
+    if (idx == o->ov_scanout)
+        return false;
+    o->ov_next = idx;
+    o->ov_touched = true;
+    return true;
+}
+
+/* The overlay plane's part of a commit (ov_pick said what). */
+static void ov_add(drmModeAtomicReq *req, struct output *o)
+{
+    uint32_t pl = o->ov_plane;
+    struct buf *b = o->ov_next >= 0 ? &o->ov[o->ov_next] : NULL;
+    int x = 0, y = 0, w = 0, h = 0;
+    if (b)
+        fit_rect(o, o->ovaspect[o->ov_next], &x, &y, &w, &h);
+    drmModeAtomicAddProperty(req, pl, o->op.fb, b ? b->fb : 0);
+    drmModeAtomicAddProperty(req, pl, o->op.crtc, b ? o->crtc_id : 0);
+    drmModeAtomicAddProperty(req, pl, o->op.sx, 0);
+    drmModeAtomicAddProperty(req, pl, o->op.sy, 0);
+    drmModeAtomicAddProperty(req, pl, o->op.sw, b ? (uint64_t)b->w << 16 : 0);
+    drmModeAtomicAddProperty(req, pl, o->op.sh, b ? (uint64_t)b->h << 16 : 0);
+    drmModeAtomicAddProperty(req, pl, o->op.cx, x);
+    drmModeAtomicAddProperty(req, pl, o->op.cy, y);
+    drmModeAtomicAddProperty(req, pl, o->op.cw, w);
+    drmModeAtomicAddProperty(req, pl, o->op.ch, h);
+    if (b && o->op.rot)
+        drmModeAtomicAddProperty(req, pl, o->op.rot, o->rotation);
+    if (b && o->op.blend && o->ov_coverage)
+        drmModeAtomicAddProperty(req, pl, o->op.blend, o->ov_coverage);
+    if (b && o->op.zpos)
+        drmModeAtomicAddProperty(req, pl, o->op.zpos, o->ov_zpos);
+}
+
+/* Main thread: the commit that ov_pick claimed for failed: its picture waits for the next one. */
+static void ov_unpick(struct output *o)
+{
+    if (!o->ov_touched)
+        return;
+    o->ov_touched = false;
+    pthread_mutex_lock(&o->lock);
+    int q = o->ov_queued;
+    o->ov_queued = -1;
+    if (q >= 0 && o->ovstate[q] == B_QUEUED) {
+        if (o->ov_ready < 0) {
+            o->ovstate[q] = B_READY;
+            o->ov_ready = q;
+        } else {
+            o->ovstate[q] = B_FREE;
+        }
+    }
+    pthread_mutex_unlock(&o->lock);
+}
+
+/* o->lock held, page flip: the overlay plane now shows ov_next. */
+static void ov_flipped(struct output *o)
+{
+    if (!o->ov_touched)
+        return;
+    o->ov_touched = false;
+    if (o->ov_scanout >= 0 && o->ov_scanout != o->ov_next && o->ovstate[o->ov_scanout] == B_SCANOUT)
+        o->ovstate[o->ov_scanout] = B_FREE;
+    o->ov_scanout = o->ov_next;
+    if (o->ov_scanout >= 0)
+        o->ovstate[o->ov_scanout] = B_SCANOUT;
+    o->ov_queued = -1;
+}
+
+/* Main thread: the display refused the overlay plane's settings: no overlay on this output from now on. */
+static void ov_refused(struct output *o)
+{
+    if (__atomic_load_n(&o->ov_broken, __ATOMIC_RELAXED)) { /* even switching it off: stop trying */
+        pthread_mutex_lock(&o->lock);
+        o->ov_scanout = -1;
+        pthread_mutex_unlock(&o->lock);
+        return;
+    }
+    LOG("overlay: output %d: the display refused the overlay plane (%s): overlay off", o->n, strerror(EINVAL));
+    __atomic_store_n(&o->ov_broken, true, __ATOMIC_RELAXED); /* the next commit takes it off the screen */
+}
+
+/* Main thread: only the overlay plane changes (a new overlay picture over unchanged video, or it goes). */
+static bool ov_commit(struct output *o, bool show)
+{
+    if (!ov_pick(o, show))
+        return false;
+    drmModeAtomicReq *req = drmModeAtomicAlloc();
+    ov_add(req, o);
+    int r = drmModeAtomicCommit(drm_fd, req, DRM_MODE_ATOMIC_NONBLOCK | DRM_MODE_PAGE_FLIP_EVENT, o);
+    drmModeAtomicFree(req);
+    if (!r) {
+        o->pending = P_OVERLAY;
+        return true;
+    }
+    int err = errno;
+    ov_unpick(o);
+    if (err == EINVAL)
+        ov_refused(o);
+    else if (err != EBUSY && !o->commit_logged) {
+        LOG("overlay: output %d: commit failed: %s", o->n, strerror(err));
+        o->commit_logged = true;
+    }
+    return false;
+}
+
+/* Show buffer b on output o, letterboxed to aspect ar (0 = fill). Non-blocking, page-flip event. The overlay
+ * goes with it: its newest picture over video, off over the splash. */
+static bool commit_buf(struct output *o, struct buf *b, double ar, int kind)
+{
+    int dx, dy, dw, dh;
+    fit_rect(o, ar, &dx, &dy, &dw, &dh);
+    bool ov = ov_pick(o, kind == P_VIDEO || kind == P_EXT), ov_failed = false;
+    for (int attempt = 0; attempt < 3; attempt++) {
         drmModeAtomicReq *req = drmModeAtomicAlloc();
-        add_plane(req, o, b, (o->W - dw) / 2, (o->H - dh) / 2, dw, dh);
+        add_plane(req, o, b, dx, dy, dw, dh);
+        if (ov)
+            ov_add(req, o);
         int r = drmModeAtomicCommit(drm_fd, req, DRM_MODE_ATOMIC_NONBLOCK | DRM_MODE_PAGE_FLIP_EVENT, o);
         drmModeAtomicFree(req);
         if (!r) {
             o->pending = kind;
+            if (ov_failed) /* fine without it: the overlay was what the display refused */
+                ov_refused(o);
             return true;
+        }
+        if (errno == EINVAL && ov) { /* never let the overlay take the video down with it */
+            ov_unpick(o);
+            ov = false;
+            ov_failed = true;
+            continue;
         }
         if (errno == EINVAL && o->rotation != DRM_MODE_ROTATE_0) {
             if (!o->rot_logged)
@@ -1083,8 +1324,10 @@ static bool commit_buf(struct output *o, struct buf *b, double ar, int kind)
             LOG("display: output %d: commit failed: %s", o->n, strerror(errno));
             o->commit_logged = true;
         }
-        return false;
+        break;
     }
+    if (ov)
+        ov_unpick(o);
     return false;
 }
 
@@ -1238,6 +1481,15 @@ static void pool_free(struct output *o)
     o->ready = o->ready2 = o->queued = o->scanout = o->last_video = -1;
 }
 
+/* The overlay plane off, in a commit that switches the output off. */
+static void ov_off(drmModeAtomicReq *req, struct output *o)
+{
+    if (!o->ov_plane)
+        return;
+    drmModeAtomicAddProperty(req, o->ov_plane, o->op.fb, 0);
+    drmModeAtomicAddProperty(req, o->ov_plane, o->op.crtc, 0);
+}
+
 static void output_disable(struct output *o)
 {
     pthread_mutex_lock(&o->lock);
@@ -1249,6 +1501,8 @@ static void output_disable(struct output *o)
         pthread_mutex_lock(&o->lock);
         for (int b = 0; b < NBUF; b++)
             writing |= o->vstate[b] == B_WRITING;
+        for (int b = 0; b < OV_NBUF; b++)
+            writing |= o->ovstate[b] == B_WRITING;
         pthread_mutex_unlock(&o->lock);
         if (!writing)
             break;
@@ -1256,6 +1510,7 @@ static void output_disable(struct output *o)
     }
     drmModeAtomicReq *req = drmModeAtomicAlloc();
     add_plane(req, o, NULL, 0, 0, 0, 0);
+    ov_off(req, o);
     drmModeAtomicAddProperty(req, o->conn_id, o->p_conn_crtc, 0);
     drmModeAtomicAddProperty(req, o->crtc_id, o->p_active, 0);
     drmModeAtomicAddProperty(req, o->crtc_id, o->p_mode, 0);
@@ -1265,6 +1520,13 @@ static void output_disable(struct output *o)
     pthread_mutex_lock(&o->lock);
     pool_free(o);
     o->want_realloc = false;
+    for (int b = 0; b < OV_NBUF; b++) {
+        buf_destroy(&o->ov[b]);
+        o->ovstate[b] = B_NONE;
+    }
+    o->ov_ready = o->ov_queued = o->ov_scanout = o->ov_next = -1;
+    o->ov_pw = o->ov_ph = 0;
+    o->ov_touched = false;
     pthread_mutex_unlock(&o->lock);
     buf_destroy(&o->splash);
     free(o->base);
@@ -1283,6 +1545,7 @@ static void output_off(struct output *o)
 {
     drmModeAtomicReq *req = drmModeAtomicAlloc();
     add_plane(req, o, NULL, 0, 0, 0, 0);
+    ov_off(req, o);
     drmModeAtomicAddProperty(req, o->conn_id, o->p_conn_crtc, 0);
     drmModeAtomicAddProperty(req, o->crtc_id, o->p_active, 0);
     drmModeAtomicAddProperty(req, o->crtc_id, o->p_mode, 0);
@@ -1324,6 +1587,7 @@ static bool output_enable(struct output *o)
         drmModeAtomicAddProperty(req, o->crtc_id, o->p_mode, o->mode_blob);
         drmModeAtomicAddProperty(req, o->crtc_id, o->p_active, 1);
         add_plane(req, o, &o->splash, 0, 0, o->W, o->H);
+        ov_off(req, o);
         ok = !drmModeAtomicCommit(drm_fd, req, DRM_MODE_ATOMIC_ALLOW_MODESET, NULL);
         drmModeAtomicFree(req);
         if (!ok && o->rotation != DRM_MODE_ROTATE_0) {
@@ -1569,6 +1833,12 @@ static void on_flip(int fd, unsigned seq, unsigned sec, unsigned usec, unsigned 
     uint64_t flip_us = (uint64_t)sec * 1000000 + usec;
     pthread_mutex_lock(&o->lock);
     o->pace.vbl_us = flip_us;
+    ov_flipped(o);
+    if (o->pending == P_OVERLAY) { /* only the overlay changed: the video plane shows what it showed */
+        pthread_mutex_unlock(&o->lock);
+        o->pending = P_NONE;
+        return;
+    }
     /* Whatever is on screen now replaces a leader's buffer shown before. */
     pthread_mutex_lock(&share_mu);
     ext_release(o->ext_scanout_of, o->ext_scanout);
@@ -1615,6 +1885,8 @@ static void on_flip(int fd, unsigned seq, unsigned sec, unsigned usec, unsigned 
     pthread_mutex_unlock(&o->lock);
     o->pending = P_NONE;
 }
+
+static void ov_realloc(struct output *o);
 
 /* Main thread: push the next thing to the screen if the output is idle. */
 static void output_service(struct output *o)
@@ -1798,7 +2070,55 @@ static void output_service(struct output *o)
         commit_buf(o, &o->splash, 0, P_SPLASH);
         return;
     }
+
+    /* The overlay on its own: a new picture over unchanged video (senders of graphics send on change only),
+     * or off (its stream went, its size changed). A new pool once its pictures are off the screen. */
+    if (o->ov_plane) {
+        if (o->ov_want_realloc && o->ov_scanout < 0 && o->ov_queued < 0)
+            ov_realloc(o);
+        bool want = !o->on_splash && o->ov_on && !o->ov_want_realloc && !o->ov_broken;
+        if ((want && o->ov_ready >= 0) || (!want && o->ov_scanout >= 0)) {
+            pthread_mutex_unlock(&o->lock);
+            ov_commit(o, !o->on_splash);
+            return;
+        }
+    }
     pthread_mutex_unlock(&o->lock);
+}
+
+/* o->lock held, overlay off the screen: buffers for the overlay receiver's picture size. */
+static void ov_realloc(struct output *o)
+{
+    for (int b = 0; b < OV_NBUF; b++)
+        if (o->ovstate[b] == B_WRITING)
+            return; /* the receiver finishes its picture first */
+    for (int b = 0; b < OV_NBUF; b++) {
+        buf_destroy(&o->ov[b]);
+        o->ovstate[b] = B_NONE;
+    }
+    o->ov_ready = o->ov_queued = o->ov_scanout = -1;
+    o->ov_pw = o->ov_ph = 0;
+    o->ov_want_realloc = false;
+    if (!o->ov_ww || !o->ov_wh)
+        return;
+    int ok = 0;
+    for (int b = 0; b < OV_NBUF; b++)
+        if (buf_create(o->ov_ww, o->ov_wh, DRM_FORMAT_ARGB8888, &o->ov[b])) {
+            o->ovstate[b] = B_FREE;
+            ok++;
+        }
+    if (ok < 2) {
+        LOG("overlay: output %d: cannot display %dx%d (not enough video memory)", o->n, o->ov_ww, o->ov_wh);
+        for (int b = 0; b < OV_NBUF; b++) {
+            buf_destroy(&o->ov[b]);
+            o->ovstate[b] = B_NONE;
+        }
+        __atomic_store_n(&o->ov_broken, true, __ATOMIC_RELAXED);
+        return;
+    }
+    o->ov_pw = o->ov_ww;
+    o->ov_ph = o->ov_wh;
+    LOG("overlay: output %d: %dx%d with alpha", o->n, o->ov_pw, o->ov_ph);
 }
 
 /* Receiver thread: a free video buffer of w x h fmt to write a frame into (state B_WRITING), or -1:
@@ -5773,6 +6093,221 @@ static void *receiver(void *arg)
     return NULL;
 }
 
+/* ------------------------------------------------------------------ overlay receiver
+ *
+ * PINDI_OUT<n>_OVERLAY: an NDI stream with an alpha channel (graphics from CasparCG, vMix, OBS, ...), shown over
+ * the output's video on a plane of its own. Its own receiver, video only: the sound comes from the main stream. */
+
+enum { OVP_DROP, OVP_SHOWN, OVP_NOALPHA };
+
+/* Straight alpha -> premultiplied, for a plane without the Coverage blend mode. 32-bit stores: the buffer is
+ * write-combined. */
+static void bgra_premultiply(const uint8_t *s, uint32_t *d, int w)
+{
+    for (int x = 0; x < w; x++, s += 4) {
+        uint32_t a = s[3];
+        uint32_t b = (s[0] * a + 127) / 255, g = (s[1] * a + 127) / 255, r = (s[2] * a + 127) / 255;
+        d[x] = a << 24 | r << 16 | g << 8 | b;
+    }
+}
+
+/* Overlay receiver: an overlay picture into a free overlay buffer, next on screen. BGRA is ARGB8888 as it is
+ * laid out in memory, so it is copied as it is. */
+static int ov_post(struct output *o, const NDIlib_video_frame_v2_t *v)
+{
+    if (v->FourCC != NDIlib_FourCC_video_type_BGRA)
+        return OVP_NOALPHA; /* UYVY / BGRX: the sender sends no transparency */
+    int w = v->xres, h = v->yres;
+    pthread_mutex_lock(&o->lock);
+    if (!o->usable || o->ov_broken || w <= 0 || h <= 0) {
+        pthread_mutex_unlock(&o->lock);
+        return OVP_DROP;
+    }
+    if (o->ov_pw != w || o->ov_ph != h) { /* the main thread makes a pool of this size, then the next one */
+        if (!o->ov_want_realloc || o->ov_ww != w || o->ov_wh != h) {
+            o->ov_ww = w;
+            o->ov_wh = h;
+            o->ov_want_realloc = true;
+        }
+        pthread_mutex_unlock(&o->lock);
+        wake();
+        return OVP_DROP;
+    }
+    int idx = -1;
+    for (int b = 0; b < OV_NBUF && idx < 0; b++)
+        if (o->ovstate[b] == B_FREE)
+            idx = b;
+    if (idx < 0 && o->ov_ready >= 0) { /* replace the picture not shown yet */
+        idx = o->ov_ready;
+        o->ov_ready = -1;
+    }
+    if (idx < 0) {
+        pthread_mutex_unlock(&o->lock);
+        return OVP_DROP;
+    }
+    o->ovstate[idx] = B_WRITING;
+    bool premult = o->ov_premult;
+    pthread_mutex_unlock(&o->lock);
+    struct buf *b = &o->ov[idx];
+    for (int y = 0; y < h; y++) {
+        const uint8_t *src = v->p_data + (size_t)y * v->line_stride_in_bytes;
+        uint8_t *dst = b->map + (size_t)y * b->pitch;
+        if (premult)
+            bgra_premultiply(src, (uint32_t *)dst, w);
+        else
+            memcpy(dst, src, (size_t)w * 4);
+    }
+    pthread_mutex_lock(&o->lock);
+    if (o->ovstate[idx] == B_WRITING) {
+        if (o->ov_ready >= 0)
+            o->ovstate[o->ov_ready] = B_FREE;
+        o->ovstate[idx] = B_READY;
+        o->ov_ready = idx;
+        o->ovaspect[idx] = v->picture_aspect_ratio > 0 ? v->picture_aspect_ratio : (double)w / h;
+        o->ov_on = true;
+    }
+    pthread_mutex_unlock(&o->lock);
+    wake();
+    return OVP_SHOWN;
+}
+
+/* Overlay receiver: no overlay (stream gone, or without alpha): the main thread takes it off the screen. */
+static void ov_lost(struct output *o)
+{
+    pthread_mutex_lock(&o->lock);
+    o->ov_on = false;
+    if (o->ov_ready >= 0) {
+        o->ovstate[o->ov_ready] = B_FREE;
+        o->ov_ready = -1;
+    }
+    pthread_mutex_unlock(&o->lock);
+    wake();
+}
+
+/* /run/pindi/out<n>.overlay for the web UI, when it changed. */
+static void ov_status(struct output *o, const char *state, const char *src, const char *video)
+{
+    char buf[sizeof o->ov_st], path[64];
+    snprintf(buf, sizeof buf, "state=%s\nsource=%.255s\nvideo=%.63s\n", state, src, video);
+    if (!strcmp(buf, o->ov_st))
+        return;
+    if (strncmp(buf, o->ov_st, strcspn(buf, "\n") + 1))
+        LOG("overlay: output %d: %s%s%s", o->n, state, *src ? " - " : "", src);
+    snprintf(o->ov_st, sizeof o->ov_st, "%s", buf);
+    snprintf(path, sizeof path, RUN_DIR "/out%d.overlay", o->n);
+    write_file_atomic(path, buf);
+}
+
+static void *ov_thread(void *arg)
+{
+    struct output *o = arg;
+    char extra_ips[512], recv_name[128], cur_src[256] = "", cur_url[128] = "";
+    const char *extra = cfg("PINDI_EXTRA_IPS", "");
+    snprintf(extra_ips, sizeof extra_ips, "%s%s%s", extra, *o->ov_ip && *extra ? "," : "", o->ov_ip);
+    snprintf(recv_name, sizeof recv_name, "PiNDI %s overlay %d", serial, o->n);
+    NDIlib_find_instance_t find = NULL;
+    NDIlib_recv_instance_t recv = NULL;
+    uint64_t find_created = 0, last_match = 0, last_alive = 0, recv_start = 0;
+    bool got = false;
+    while (running) {
+        uint64_t now = now_ms();
+        if (__atomic_load_n(&o->ov_broken, __ATOMIC_RELAXED)) {
+            ov_status(o, "off: this display cannot show it", "", "");
+            if (recv) {
+                ndi->recv_destroy(recv);
+                recv = NULL;
+            }
+            usleep(500000);
+            continue;
+        }
+        if (!find) {
+            if (access("/run/avahi-daemon/socket", F_OK) && now - start_ms < 20000) {
+                ov_status(o, "waiting for network", "", "");
+                usleep(100000);
+                continue;
+            }
+            NDIlib_find_create_t fc = { .show_local_sources = true, .p_groups = NULL,
+                                        .p_extra_ips = *extra_ips ? extra_ips : NULL };
+            find = ndi->find_create_v2(&fc);
+            find_created = last_match = now;
+            if (!find) {
+                LOG("overlay: output %d: cannot create finder", o->n);
+                usleep(1000000);
+                continue;
+            }
+        }
+        if (!recv) {
+            ov_status(o, "searching", "", "");
+            ndi->find_wait_for_sources(find, 500);
+            uint32_t count = 0;
+            const NDIlib_source_t *srcs = ndi->find_get_current_sources(find, &count);
+            const NDIlib_source_t *pick = NULL;
+            for (uint32_t i = 0; i < count && !pick; i++)
+                if (srcs[i].p_ndi_name && name_matches(srcs[i].p_ndi_name, o->ov_target, "") &&
+                    (!*o->ov_ip || url_has_ip(srcs[i].p_url_address, o->ov_ip)))
+                    pick = &srcs[i];
+            if (pick) {
+                NDIlib_recv_create_v3_t rc = {
+                    .source_to_connect_to = *pick,
+                    .color_format = NDIlib_recv_color_format_UYVY_BGRA, /* BGRA whenever there is alpha */
+                    .bandwidth = NDIlib_recv_bandwidth_highest,
+                    .allow_video_fields = false,
+                    .p_ndi_recv_name = recv_name,
+                };
+                snprintf(cur_src, sizeof cur_src, "%s", pick->p_ndi_name);
+                snprintf(cur_url, sizeof cur_url, "%s", pick->p_url_address ? pick->p_url_address : "");
+                recv = ndi->recv_create_v3(&rc);
+                if (recv) {
+                    LOG("overlay: output %d: connecting to %s (%s)", o->n, cur_src, cur_url);
+                    ov_status(o, "connecting", cur_src, "");
+                    recv_start = now;
+                    last_alive = now + 5000; /* grace period for the first connection */
+                    got = false;
+                }
+                last_match = now;
+            } else if (now - last_match > 30000 && now - find_created > 30000) {
+                ndi->find_destroy(find); /* nothing for a while: in case the network changed */
+                find = NULL;
+            }
+            continue;
+        }
+        NDIlib_video_frame_v2_t v;
+        NDIlib_frame_type_e t = ndi->recv_capture_v3(recv, &v, NULL, NULL, 200);
+        now = now_ms();
+        if (t == NDIlib_frame_type_video) {
+            if (!got)
+                LOG("overlay: output %d: first picture after %llu ms (%dx%d)", o->n,
+                    (unsigned long long)(now - recv_start), v.xres, v.yres);
+            got = true;
+            int r = ov_post(o, &v);
+            char vid[64];
+            snprintf(vid, sizeof vid, "%dx%d %.2f fps", v.xres, v.yres,
+                     v.frame_rate_D ? (double)v.frame_rate_N / v.frame_rate_D : 0.0);
+            if (r == OVP_NOALPHA) {
+                ov_lost(o);
+                ov_status(o, "not shown: no transparency (alpha) in this stream", cur_src, vid);
+            } else {
+                ov_status(o, "receiving", cur_src, vid);
+            }
+            ndi->recv_free_video_v2(recv, &v);
+        }
+        if (ndi->recv_get_no_connections(recv) > 0 && now > last_alive)
+            last_alive = now;
+        if (t == NDIlib_frame_type_error || (now > last_alive && now - last_alive > 3000)) {
+            LOG("overlay: output %d: lost %s", o->n, cur_src);
+            ndi->recv_destroy(recv);
+            recv = NULL;
+            ov_lost(o);
+        }
+    }
+    if (recv)
+        ndi->recv_destroy(recv);
+    if (find)
+        ndi->find_destroy(find);
+    ov_lost(o);
+    return NULL;
+}
+
 /* Main stream (empty = OUT_<serial>[_n]), source IP and backup of an output. */
 static void set_target(struct output *o, const char *stream, const char *source_ip, const char *backup)
 {
@@ -5813,6 +6348,8 @@ static void configure_output(struct output *o)
     o->audio_s = ocfg(o->n, "AUDIO", "hdmi");
     o->standby_min = atoi(ocfg(o->n, "STANDBY_MIN", "0"));
     o->cec = !strcmp(ocfg(o->n, "CEC", "0"), "1");
+    snprintf(o->ov_target, sizeof o->ov_target, "%s", ocfg(o->n, "OVERLAY", ""));
+    snprintf(o->ov_ip, sizeof o->ov_ip, "%s", ocfg(o->n, "OVERLAY_SOURCE_IP", ""));
     o->brightness = atoi(ocfg(o->n, "BRIGHTNESS", "0"));
     if (o->brightness < -50)
         o->brightness = -50;
@@ -5833,6 +6370,8 @@ static void configure_output(struct output *o)
         LOG("output %d: looking for %s stream %s from %s%s%s", o->n,
             !strncasecmp(o->target, "rtp://", 6) ? "H.264 RTP" : !strncasecmp(o->target, "srt://", 6) ? "SRT" : "NDI",
             shown, *o->source_ip ? o->source_ip : "any host", *o->backup ? ", backup " : "", o->backup);
+    if (!o->disabled && *o->ov_target)
+        LOG("output %d: overlay %s from %s", o->n, o->ov_target, *o->ov_ip ? o->ov_ip : "any host");
 }
 
 /* ------------------------------------------------------------------ preview for the web UI */
@@ -6073,9 +6612,17 @@ static bool load_ndi(void)
 
 static void start_receivers(void)
 {
-    for (int i = 0; i < nout; i++)
-        if (!outs[i].thr_started && !pthread_create(&outs[i].thr, NULL, receiver, &outs[i]))
-            outs[i].thr_started = true;
+    for (int i = 0; i < nout; i++) {
+        struct output *o = &outs[i];
+        if (!o->thr_started && !pthread_create(&o->thr, NULL, receiver, o))
+            o->thr_started = true;
+        if (!*o->ov_target || o->disabled || o->ov_thr_started)
+            continue;
+        if (!o->ov_plane)
+            ov_status(o, "off: no free display plane for it", "", "");
+        else if (!pthread_create(&o->ov_thr, NULL, ov_thread, o))
+            o->ov_thr_started = true;
+    }
 }
 
 /* HDMI-CEC to the TV on this output's port (cec0 = HDMI-A-1, cec1 = HDMI-A-2), in the background:
@@ -6258,9 +6805,12 @@ int main(void)
     }
 
     LOG("shutting down");
-    for (int i = 0; i < nout; i++)
+    for (int i = 0; i < nout; i++) {
         if (outs[i].thr_started)
             pthread_join(outs[i].thr, NULL);
+        if (outs[i].ov_thr_started)
+            pthread_join(outs[i].ov_thr, NULL);
+    }
     if (thumb_ok)
         pthread_join(thumb_thr, NULL);
     if (ndi_ok)

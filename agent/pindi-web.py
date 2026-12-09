@@ -1590,6 +1590,8 @@ def outputs():
             "enabled": out_setting(env, n, "ENABLED", "1") != "0",
             "stream": out_setting(env, n, "STREAM"), "source_ip": out_setting(env, n, "SOURCE_IP"),
             "backup": out_setting(env, n, "BACKUP_STREAM"),
+            "overlay": out_setting(env, n, "OVERLAY"), "overlay_ip": out_setting(env, n, "OVERLAY_SOURCE_IP"),
+            "overlay_state": overlay_text(n) if running and out_setting(env, n, "OVERLAY") else "",
             "standby": out_setting(env, n, "STANDBY_MIN", "0"),
             "cec": out_setting(env, n, "CEC", "0") == "1",
             "rotate": out_setting(env, n, "ROTATE", "0"), "mirror": out_setting(env, n, "MIRROR", "none"),
@@ -1887,6 +1889,33 @@ def inputs():
         i["audio"] = st.get("audio", "") if i["enabled"] else ""
         i["picture"] = st.get("picture", "") if i["enabled"] else ""
     return out
+
+
+def overlay_status(n):
+    """The overlay receiver of output n (the player's out<n>.overlay): state, source, video."""
+    st = read_kv("%s/out%d.overlay" % (RUN_DIR, n))
+    return {"state": st.get("state", "starting"), "source": st.get("source", ""), "video": st.get("video", "")}
+
+
+def overlay_text(n):
+    st = overlay_status(n)
+    return st["state"] + (" · %s" % st["source"] if st["source"] else "") + (" · %s" % st["video"] if st["video"] else "")
+
+
+def check_overlay(stream, ip):
+    """An error message for an output's overlay (an NDI stream with alpha) and its source IP, or None."""
+    if not stream:
+        return "A source IP for the overlay needs its stream name too." if ip else None
+    if not valid_name(stream) or len(stream) > 159:
+        return "Invalid overlay stream name."
+    if stream.lower().startswith(("rtp://", "srt://")):
+        return "The overlay must be an NDI stream (H.264 has no transparency)."
+    if ip:
+        try:
+            ipaddress.IPv4Address(ip)
+        except ValueError:
+            return "The overlay's source IP must be an IPv4 address, or empty for any host."
+    return None
 
 
 def visible_sources():
@@ -2351,6 +2380,26 @@ def dashboard(session):
         parts.append('<section class="card" data-pane="overview"><h2>Outputs and inputs</h2><table>%s</table>'
                      '</section>' % "".join(glance))
 
+    def overlay_box(o):
+        """Output settings: the overlay, a second NDI stream with transparency over the video."""
+        n = o["n"]
+        return ('<h3 class="group">Overlay</h3><div class="row"><div><label>Overlay stream (optional)</label>'
+                '<input type="text" name="overlay" value="%s" placeholder="None" maxlength="159" list="ov-src-%d">'
+                '</div><div><label>Overlay source IP</label><input type="text" name="overlay_ip" value="%s" '
+                'placeholder="Any" maxlength="15"></div></div><datalist id="ov-src-%d">%s</datalist>%s' % (
+                    esc(o["overlay"]), n, esc(o["overlay_ip"]), n,
+                    "".join('<option value="%s">%s</option>' % (esc(x["stream"]), esc(x["name"]))
+                            for x in ov_srcs),
+                    more('Graphics with transparency over the video: lower thirds, a logo, a score, from a sender '
+                         'that gives its picture an alpha channel (CasparCG, vMix, OBS with the NDI plugin, '
+                         'Resolume, NDI Tools). The sender says how transparent each pixel is: this is not a '
+                         'chroma key, and a stream without an alpha channel is not shown. The display blends it, '
+                         'so it costs no time on the picture, but receiving it costs as much as a second stream '
+                         '(at 1080p60 that is a lot for a Pi 3 or 4: send graphics at 30 fps or less). It shows '
+                         'over the video only, not over the splash, and keeps its own aspect ratio, full screen. '
+                         'The sound is the main stream&#39;s. NDI only.')))
+    ov_srcs = visible_sources()
+
     # One card per display output
     if not outs:
         parts.append('<section class="card" data-pane="outputs"><h2>Outputs</h2><p class="hint">No display outputs '
@@ -2371,14 +2420,16 @@ def dashboard(session):
             '<dt>Output</dt><dd data-k="%sshown">%s</dd>'
             '<dt>Format</dt><dd data-k="%sformat">%s</dd>'
             '<dt>Audio</dt><dd data-k="%saudio">%s</dd>'
-            '<dt>Latency</dt><dd><span data-k="%slatency">%s</span>%s</dd></dl>' %
+            '<dt>Latency</dt><dd><span data-k="%slatency">%s</span>%s</dd>%s</dl>' %
             (k, " playing" if o["state"].startswith("playing") else "", esc(o["state"]), k, esc(o["target"]),
              k, esc(o["source"] or "-"), k, esc(o["video"] or "-"), k, esc(o["shown"] or "-"),
              k, esc(o["format"] or "-"),
              k, esc(o["audio"] or "-"),
              k, esc(o["latency"] or "-"),
              more('Measured per frame: from the moment the sender handed it to NDI until it was on screen. Not '
-                  'included: the camera/capture before the sender and the monitor&#39;s own processing.')))
+                  'included: the camera/capture before the sender and the monitor&#39;s own processing.'),
+             '<dt>Overlay</dt><dd data-k="%soverlay">%s</dd>' % (k, esc(o["overlay_state"] or "-"))
+             if o["overlay"] else ""))
         parts.append(
             '<section class="card" id="out%d" data-pane="outputs"><h2>Output %d &middot; %s %s</h2>%s'
             '<details class="cfg" id="out%d-cfg"><summary>Settings</summary>'
@@ -2392,7 +2443,7 @@ def dashboard(session):
             '</div><div><label>Backup stream (optional)</label><input type="text" name="backup" value="%s" '
             'placeholder="None" maxlength="200"></div>'
             '<div><label>Receive quality</label><select name="bandwidth">%s</select></div></div>'
-            '<p class="hint">Empty stream name = %s, empty IP = any host.</p>%s'
+            '<p class="hint">Empty stream name = %s, empty IP = any host.</p>%s%s'
             '<h3 class="group">Picture</h3><div class="row">'
             '<div><label>Display mode</label><select name="display_mode">%s</select></div>'
             '<div><label>Rotation</label><select name="rotate">%s</select></div>'
@@ -2421,7 +2472,7 @@ def dashboard(session):
                   'the sender (another PiNDI, OBS, ffmpeg, an encoder), <code>srt://:&lt;port&gt;</code> waits for '
                   'it to call; add <code>?passphrase=...</code> if it is encrypted, '
                   '<code>&amp;latency=&lt;ms&gt;</code> for a slow network. Backup and receive quality are for '
-                  'NDI only.'),
+                  'NDI only.'), overlay_box(o),
              options(mode_choices(o), o["mode_setting"]),
              options(ROTATIONS, o["rotate"]), options(MIRRORS, o["mirror"]),
              options(BRIGHTNESSES, o["brightness"]), options(PACINGS, o["pacing"]),
@@ -2972,7 +3023,7 @@ def act_output(form):
     if n not in [o["n"] for o in outputs()]:
         return ("err", "Unknown output.")
     keys = ("ENABLED", "STREAM", "SOURCE_IP", "ROTATE", "MIRROR", "BANDWIDTH", "MODE", "AUDIO", "AUDIO_DELAY_MS",
-            "BACKUP_STREAM", "STANDBY_MIN", "CEC", "BRIGHTNESS", "PACING")
+            "BACKUP_STREAM", "STANDBY_MIN", "CEC", "BRIGHTNESS", "PACING", "OVERLAY", "OVERLAY_SOURCE_IP")
     updates = {"PINDI_OUT%d_%s" % (n, k): "" for k in keys}
     if n == 1:  # settings from before multi-output support
         updates.update({"PINDI_" + k: "" for k in LEGACY_OUT1})
@@ -2998,7 +3049,8 @@ def act_output(form):
         if mode and not re.match(r"^\d{3,4}x\d{3,4}@\d{2,3}$", mode):
             return ("err", "Invalid display mode.")
         backup = form.get("backup", "").strip()
-        err = check_stream(stream) or check_stream(backup, backup=True)
+        overlay, overlay_ip = form.get("overlay", "").strip(), form.get("overlay_ip", "").strip()
+        err = check_stream(stream) or check_stream(backup, backup=True) or check_overlay(overlay, overlay_ip)
         if err:
             return ("err", err)
         if source_ip:
@@ -3026,6 +3078,8 @@ def act_output(form):
             "PINDI_OUT%d_BANDWIDTH" % n: bandwidth,
             "PINDI_OUT%d_MODE" % n: mode,
             "PINDI_OUT%d_BACKUP_STREAM" % n: backup,
+            "PINDI_OUT%d_OVERLAY" % n: overlay,
+            "PINDI_OUT%d_OVERLAY_SOURCE_IP" % n: overlay_ip if overlay else "",
             "PINDI_OUT%d_STANDBY_MIN" % n: "" if standby == "0" else standby,
             "PINDI_OUT%d_CEC" % n: "1" if form.get("cec") == "1" else "",
             "PINDI_OUT%d_AUDIO" % n: "" if audio == "hdmi" else audio,
@@ -3362,7 +3416,8 @@ API_TOKEN_FILE = "/etc/pindi/api-token"
 # 3 = shutdown.
 # 4 = H.264 RTP and SRT: rtp:// and srt:// output streams, the inputs' codec, RTP destination and SRT address,
 #     their SDP files.
-API_VERSION = 4
+# 5 = overlays: each output's "overlay" (stream, source_ip, state, source, video).
+API_VERSION = 5
 
 
 def api_token(create=True):
@@ -3383,6 +3438,8 @@ def api_status():
                                         "format", "audio", "latency", "stream", "source_ip", "backup")})
         outs[-1]["stream"] = srt_shown(o["stream"])  # an SRT passphrase isn't given out
         outs[-1]["display"] = {"link": o["link"], "mode": o["mode"]}
+        ov = overlay_status(o["n"]) if o["overlay"] and o["enabled"] else {"state": "", "source": "", "video": ""}
+        outs[-1]["overlay"] = {"stream": o["overlay"], "source_ip": o["overlay_ip"], **ov}
     # Configured inputs and their status files only: no device enumeration (control systems poll this).
     ins = []
     for slot, conf in sorted(configured_inputs(read_env()).items()):
@@ -4996,6 +5053,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
             for o in outputs():
                 for k in ("state", "target", "source", "video", "shown", "format", "audio", "latency"):
                     st["out%d.%s" % (o["n"], k)] = o[k]
+                if o["overlay"]:
+                    st["out%d.overlay" % o["n"]] = o["overlay_state"]
             # Status files only: cheap enough to poll (no device enumeration).
             for n, conf in configured_inputs(read_env()).items():
                 if conf.get("ENABLED") == "1":
