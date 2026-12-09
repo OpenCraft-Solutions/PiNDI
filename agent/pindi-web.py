@@ -1592,6 +1592,7 @@ def outputs():
             "backup": out_setting(env, n, "BACKUP_STREAM"),
             "standby": out_setting(env, n, "STANDBY_MIN", "0"),
             "cec": out_setting(env, n, "CEC", "0") == "1",
+            "cec_remote": out_setting(env, n, "CEC_REMOTE", "0") == "1",
             "rotate": out_setting(env, n, "ROTATE", "0"), "mirror": out_setting(env, n, "MIRROR", "none"),
             "brightness": out_setting(env, n, "BRIGHTNESS", "0"),
             "pacing": out_setting(env, n, "PACING", "fast"),
@@ -1902,6 +1903,158 @@ def visible_sources():
     return out
 
 
+# ---------------------------------------------------------------- remote control over HDMI-CEC (experimental)
+
+# The TV remote's buttons, mapped per output. Read by the player (group pindi-media), which notices a change by
+# itself: saving the mappings restarts nothing. One line per mapping, tab separated (see cec_thread in the player).
+CEC_REMOTE_FILE = "/etc/pindi/cec-remote.v1"
+CEC_MAX_KEYS, CEC_MAX_CHANNELS = 128, 64
+CEC_ACTIONS = [("next", "Next source"), ("previous", "Previous source"), ("source", "Show a source&hellip;"),
+               ("home", "Saved source (home)"), ("blank", "Blank (black, sound off)"),
+               ("splash", "Splash screen (sound off)")]
+# HDMI-CEC "User Control" codes (CEC 1.4, table 27): what the TV sends for each button it passes on.
+CEC_KEY_NAMES = {
+    0x00: "Select / OK", 0x01: "Up", 0x02: "Down", 0x03: "Left", 0x04: "Right", 0x05: "Right-Up",
+    0x06: "Right-Down", 0x07: "Left-Up", 0x08: "Left-Down", 0x09: "Root menu", 0x0A: "Setup menu",
+    0x0B: "Contents menu", 0x0C: "Favorite menu", 0x0D: "Back / Exit", 0x10: "Media top menu",
+    0x11: "Media context menu", 0x1D: "Number entry mode", 0x1E: "11", 0x1F: "12",
+    **{0x20 + d: str(d) for d in range(10)},
+    0x2A: "Dot", 0x2B: "Enter", 0x2C: "Clear", 0x2F: "Next favorite", 0x30: "Channel up", 0x31: "Channel down",
+    0x32: "Previous channel", 0x33: "Sound select", 0x34: "Input select", 0x35: "Display information",
+    0x36: "Help", 0x37: "Page up", 0x38: "Page down", 0x40: "Power", 0x41: "Volume up", 0x42: "Volume down",
+    0x43: "Mute", 0x44: "Play", 0x45: "Stop", 0x46: "Pause", 0x47: "Record", 0x48: "Rewind",
+    0x49: "Fast forward", 0x4A: "Eject", 0x4B: "Skip forward", 0x4C: "Skip back", 0x4D: "Stop record",
+    0x4E: "Pause record", 0x50: "Angle", 0x51: "Subtitles", 0x52: "Video on demand", 0x53: "Guide (EPG)",
+    0x54: "Timer", 0x55: "Initial configuration", 0x56: "Broadcast type", 0x57: "Sound presentation",
+    0x60: "Play function", 0x61: "Pause-play function", 0x62: "Record function", 0x63: "Pause-record function",
+    0x64: "Stop function", 0x65: "Mute function", 0x66: "Restore volume", 0x67: "Tune function",
+    0x68: "Select media", 0x69: "Select A/V input", 0x6A: "Select audio input", 0x6B: "Power toggle",
+    0x6C: "Power off", 0x6D: "Power on", 0x71: "Blue (F1)", 0x72: "Red (F2)", 0x73: "Green (F3)",
+    0x74: "Yellow (F4)", 0x75: "F5", 0x76: "Data",
+}
+
+
+def cec_key_name(code):
+    """'Up (0x01)'."""
+    return "%s (0x%02x)" % (CEC_KEY_NAMES.get(code, "Button"), code)
+
+
+def read_cec_remote(text=None):
+    """{output: {"keys": [{"code", "action", "stream", "ip"}], "channels": [{"stream", "ip"}]}}"""
+    out = {}
+    for line in (read_text(CEC_REMOTE_FILE) if text is None else text).splitlines():
+        f = line.split("\t")
+        if line.startswith("#") or len(f) < 3 or not f[0].isdigit():
+            continue
+        o = out.setdefault(int(f[0]), {"keys": [], "channels": []})
+        if f[1] == "key" and len(f) >= 4 and re.match(r"^[0-9a-fA-F]{1,2}$", f[2]) and f[3] in dict(CEC_ACTIONS):
+            o["keys"].append({"code": int(f[2], 16), "action": f[3], "stream": f[4] if len(f) > 4 else "",
+                              "ip": f[5] if len(f) > 5 else ""})
+        elif f[1] == "channel" and f[2]:
+            o["channels"].append({"stream": f[2], "ip": f[3] if len(f) > 3 else ""})
+    return out
+
+
+def cec_remote_text(remote):
+    lines = ["# PiNDI remote control over HDMI-CEC: written by the web interface. Tab separated:",
+             "# <output> key <code> <action> [<stream> <source IP>]  /  <output> channel <stream> <source IP>"]
+    for n in sorted(remote):
+        for k in remote[n]["keys"]:
+            lines.append("\t".join([str(n), "key", "%02x" % k["code"], k["action"], k["stream"], k["ip"]]))
+        for c in remote[n]["channels"]:
+            lines.append("\t".join([str(n), "channel", c["stream"], c["ip"]]))
+    return "\n".join(lines) + "\n"
+
+
+def check_cec_remote(remote):
+    """An error message for mappings (from the form or a backup), or None."""
+    for n, o in remote.items():
+        if len(o["keys"]) > CEC_MAX_KEYS or len(o["channels"]) > CEC_MAX_CHANNELS:
+            return "Output %d: at most %d buttons and %d channels." % (n, CEC_MAX_KEYS, CEC_MAX_CHANNELS)
+        seen = set()
+        for k in o["keys"]:
+            if k["code"] in seen:
+                return "Output %d: %s is mapped twice." % (n, cec_key_name(k["code"]))
+            seen.add(k["code"])
+            if k["action"] == "source" and not k["stream"]:
+                return "Output %d: %s shows a source: which one?" % (n, cec_key_name(k["code"]))
+        for e in o["keys"] + o["channels"]:
+            if e["stream"] and check_stream(e["stream"]):
+                return "Output %d: %s: %s" % (n, e["stream"], check_stream(e["stream"]))
+            if e["ip"]:
+                try:
+                    ipaddress.IPv4Address(e["ip"])
+                except ValueError:
+                    return "Output %d: %s is not an IPv4 address." % (n, e["ip"])
+    return None
+
+
+def write_cec_remote(remote):
+    remote = {n: o for n, o in remote.items() if o["keys"] or o["channels"]}
+    if not remote:
+        try:
+            os.remove(CEC_REMOTE_FILE)
+        except OSError:
+            pass
+        return
+    os.makedirs(os.path.dirname(CEC_REMOTE_FILE), exist_ok=True)
+    write_atomic(CEC_REMOTE_FILE, cec_remote_text(remote), 0o640, MEDIA_GROUP)
+
+
+def cec_status(n):
+    """The player's remote-control state of output n: state, seq (buttons received), key (the last), hold."""
+    st = read_kv("%s/out%d.cec" % (RUN_DIR, n))
+    key = st.get("key", "")
+    code = int(key, 16) if re.match(r"^[0-9a-f]{2}$", key) else None
+    hold = {"blank": "blanked", "splash": "showing the splash screen"}.get(st.get("hold", ""), "")
+    text = st.get("state", "")
+    if text and code is not None:
+        text += " · last button: " + cec_key_name(code)
+    if text and hold:
+        text += " · " + hold
+    return {"state": st.get("state", ""), "seq": st.get("seq", ""), "key": key,
+            "name": cec_key_name(code) if code is not None else "", "text": text or "starting"}
+
+
+def act_cec_remote(form):
+    """The remote's button mappings and channel list of one output (no restart: the player rereads them)."""
+    try:
+        n = int(form.get("n", ""))
+    except ValueError:
+        return ("err", "Unknown output.")
+    if n not in [o["n"] for o in outputs()]:
+        return ("err", "Unknown output.")
+    keys = []
+    rows = sorted(int(m.group(1)) for m in (re.match(r"^key_(\d{1,4})$", k) for k in form) if m)
+    for i in rows:
+        code, action = form.get("key_%d" % i, "").strip().lower(), form.get("action_%d" % i, "")
+        if not code:
+            continue  # a row added but no button learned
+        if not re.match(r"^[0-9a-f]{2}$", code) or action not in dict(CEC_ACTIONS):
+            return ("err", "Invalid button mapping.")
+        keys.append({"code": int(code, 16), "action": action,
+                     "stream": form.get("stream_%d" % i, "").strip() if action == "source" else "",
+                     "ip": form.get("ip_%d" % i, "").strip() if action == "source" else ""})
+    channels = []
+    for line in form.get("channels", "").splitlines():
+        line = line.strip()
+        if not line:
+            continue
+        stream, sep, ip = line.rpartition(" @ ")
+        if not sep or not re.match(r"^\d+\.\d+\.\d+\.\d+$", ip.strip()):
+            stream, ip = line, ""
+        channels.append({"stream": stream.strip(), "ip": ip.strip()})
+    remote = read_cec_remote()
+    remote[n] = {"keys": keys, "channels": channels}
+    err = check_cec_remote({n: remote[n]})
+    if err:
+        return ("err", err)
+    write_cec_remote(remote)
+    log("output %d: remote control: %d button%s mapped, %d channel%s" % (
+        n, len(keys), "" if len(keys) == 1 else "s", len(channels), "" if len(channels) == 1 else "s"))
+    return ("ok", "Output %d: remote buttons saved (%d mapped)." % (n, len(keys)))
+
+
 # ---------------------------------------------------------------- recording to a USB drive
 
 REC_MOUNT = "/media/pindi"
@@ -2125,6 +2278,9 @@ html{scroll-behavior:smooth}section.card,details.card{scroll-margin-top:12px}
 background:#000;display:block;min-height:40px}.thumb.none{visibility:hidden}
 @media(max-width:600px){.preview{float:none;width:100%;margin:0 0 10px}}
 .card:after{content:"";display:table;clear:both}
+.cec-row{display:flex;flex-wrap:wrap;gap:6px 8px;align-items:center;padding:6px 0;border-top:1px solid var(--line)}
+.cec-key{flex:1 1 170px;font-weight:600}.cec-row select{flex:1 1 170px;width:auto}
+.cec-row input.cec-src{flex:1 1 130px;width:auto}.cec-btns{white-space:nowrap}
 .row>div,dd,dt{min-width:0}select,input{max-width:100%}table{table-layout:fixed}td{word-break:break-word}
 td:last-child{width:auto;white-space:nowrap}header{flex-wrap:wrap}
 @media(max-width:600px){.row{grid-template-columns:1fr}main{padding:12px}dl{grid-template-columns:1fr}
@@ -2168,6 +2324,28 @@ if(/(state|\\.rec)$/.test(k))el.className='state'+(/ON AIR/.test(v||'')?' onair'
 if(k==='power')el.className=v==='OK'?'':'warn';});
 var c=document.getElementById('countdown');if(c&&d.rollback!=null)c.textContent=d.rollback;}).catch(function(){});}
 sync();codecs();if(document.querySelector('[data-k]'))setInterval(poll,3000);
+/* Remote buttons (HDMI-CEC): Learn waits for the next button the player receives (out<n>.cec_seq). */
+function cecRows(f){var x=f.querySelector('.cec-none');if(x)x.hidden=!!f.querySelector('.cec-row');}
+function cecLearn(b){var row=b.closest('.cec-row'),f=b.closest('form'),n=f.dataset.cec,lab=row.querySelector('.cec-key'),
+key=row.querySelector('input[name^=key_]'),t0=Date.now(),seq=null,old=lab.textContent;
+function busy(on){f.querySelectorAll('[data-cec-learn]').forEach(function(x){x.disabled=on;});}
+function done(t){lab.textContent=t;busy(false);}
+busy(true);(function tick(){fetch('/api/status',{credentials:'same-origin'}).then(function(r){return r.ok?r.json():null})
+.then(function(d){var s=d?d['out'+n+'.cec_seq']:null,k=d?d['out'+n+'.cec_key']:'';
+if(seq!==null&&s!==seq&&k){var dup=false;f.querySelectorAll('input[name^=key_]').forEach(function(o){
+if(o!==key&&o.value===k)dup=true;});if(dup){done(old);alert(d['out'+n+'.cec_name']+' is already mapped.');return;}
+key.value=k;done(d['out'+n+'.cec_name']);return;}
+if(seq===null)seq=s==null?'':s;var left=20-Math.floor((Date.now()-t0)/1000);
+if(left<=0){done(key.value?old:'Nothing received (the TV may keep that button)');return;}
+lab.textContent='Press a button on the remote\u2026 '+left;setTimeout(tick,400);}).catch(function(){done(old);});})();}
+document.addEventListener('click',function(e){var b=e.target.closest('[data-cec-learn],[data-cec-remove],[data-cec-add]');
+if(!b)return;var f=b.closest('form');if(b.hasAttribute('data-cec-learn'))return cecLearn(b);
+if(b.hasAttribute('data-cec-remove')){b.closest('.cec-row').remove();return cecRows(f);}
+var i=f.querySelectorAll('.cec-row').length;while(f.querySelector('[name=key_'+i+']'))i++;
+var d=document.createElement('div');d.innerHTML=document.getElementById('cec-row-'+f.dataset.cec).innerHTML.replace(/__i__/g,i);
+var row=d.firstChild;f.querySelector('.cec-rows').appendChild(row);cecRows(f);cecLearn(row.querySelector('[data-cec-learn]'));});
+document.addEventListener('change',function(e){if(!e.target.matches('.cec-row select'))return;
+e.target.closest('.cec-row').querySelectorAll('.cec-src').forEach(function(i){i.hidden=e.target.value!=='source';});});
 /* Previews on view only (not on another tab, not an input's that is switched off). */
 function thumbs(){document.querySelectorAll('img[data-thumb]').forEach(function(i){
 if(document.hidden||!i.offsetParent)return;var n=new Image();n.onload=function(){i.src=n.src;i.classList.remove('none');};
@@ -2351,6 +2529,70 @@ def dashboard(session):
         parts.append('<section class="card" data-pane="overview"><h2>Outputs and inputs</h2><table>%s</table>'
                      '</section>' % "".join(glance))
 
+    def cec_row(i, k, list_id):
+        """One button mapping of the remote's editor (k None: the template for a new one)."""
+        action = k["action"] if k else "next"
+        hide = "" if action == "source" else " hidden"
+        return ('<div class="cec-row"><input type="hidden" name="key_%s" value="%s"><span class="cec-key">%s</span>'
+                '<select name="action_%s" aria-label="Action">%s</select>'
+                '<input type="text" class="cec-src" name="stream_%s" value="%s" list="%s" placeholder="Stream name" '
+                'maxlength="159" aria-label="Stream"%s>'
+                '<input type="text" class="cec-src" name="ip_%s" value="%s" placeholder="Any IP" maxlength="15" '
+                'aria-label="Source IP"%s><span class="cec-btns"><button type="button" class="small secondary" '
+                'data-cec-learn>Learn</button> <button type="button" class="small secondary" data-cec-remove>'
+                'Remove</button></span></div>' % (
+                    i, "%02x" % k["code"] if k else "", esc(cec_key_name(k["code"])) if k else "No button yet",
+                    i, options(CEC_ACTIONS, action), i, esc(k["stream"] if k else ""), list_id, hide,
+                    i, esc(k["ip"] if k else ""), hide))
+
+    def cec_editor(o):
+        """The remote's button mappings and channel list (only once the remote control is on)."""
+        n = o["n"]
+        if not (o["cec_remote"] and o["enabled"]):
+            return ""
+        cfg = cec_cfg.get(n, {"keys": [], "channels": []})
+        list_id = "cec-src-%d" % n
+        channels = "\n".join(c["stream"] + (" @ " + c["ip"] if c["ip"] else "") for c in cfg["channels"])
+        return (
+            '<details class="cfg" id="out%d-cec"><summary>Remote buttons (experimental)</summary>'
+            '<p class="status">Remote control: <span data-k="out%d.cec">%s</span></p>'
+            '<form method="post" action="/cec-remote" data-cec="%d">%s<input type="hidden" name="n" value="%d">'
+            '<div class="cec-rows">%s</div><p class="hint cec-none"%s>No buttons mapped yet.</p>'
+            '<button type="button" class="secondary" data-cec-add>Add mapping</button>'
+            '<label>Channel list for Next / Previous (optional)</label>'
+            '<textarea name="channels" rows="4" placeholder="Empty: the NDI sources on the network, A&ndash;Z">%s'
+            '</textarea><p class="hint">One source per line, in order: an NDI stream name, optionally followed by '
+            '<code> @ &lt;source IP&gt;</code>, or an <code>rtp://</code> or <code>srt://</code> address.</p>%s'
+            '<button>Save remote buttons</button></form><datalist id="%s">%s</datalist>'
+            '<template id="cec-row-%d">%s</template></details>' % (
+                n, n, esc(cec_status(n)["text"]), n, hidden, n,
+                "".join(cec_row(i, k, list_id) for i, k in enumerate(cfg["keys"])),
+                " hidden" if cfg["keys"] else "", esc(channels),
+                more('Add mapping waits 20 seconds for a button on the TV remote, then you choose what it does. '
+                     'A button that never shows up is one the TV keeps for itself (often channel and volume). '
+                     'Blank and Splash screen hold the picture back and silence the sound; press the button '
+                     'again, or any source button, to get the picture back. Saved source goes back to the '
+                     'stream in the settings above. Choices made with the remote last until the player '
+                     'restarts: then the saved source plays again. Saving here restarts nothing.'),
+                list_id, "".join('<option value="%s">%s</option>' % (esc(x["stream"]), esc(x["name"]))
+                                 for x in cec_srcs),
+                n, cec_row("__i__", None, list_id)))
+
+    def remote_box(o):
+        """Output settings: the remote control's opt-in (off by default; saving it restarts the player)."""
+        return ('<h3 class="group">Remote control</h3><label class="check"><input type="checkbox" name="cec_remote" '
+                'value="1"%s> Use the TV remote&#39;s buttons (HDMI-CEC) <span class="badge">experimental</span>'
+                '</label>%s' % (" checked" if o["cec_remote"] else "", more(
+                    'The TV passes some of its remote&#39;s buttons on, over HDMI-CEC, to the device on the input '
+                    'it shows (HDMI-CEC must be on in the TV&#39;s settings: Anynet+, SimpLink, Bravia Sync, ...). '
+                    'Which ones is up to the TV: usually the arrows, OK, the numbers, the colour and play buttons; '
+                    'rarely channel and volume. With this on, PiNDI tells the TV it is the source to show, so the '
+                    'TV may switch to its input. Map the buttons under Remote buttons once saved.')))
+
+    any_remote = any(o["cec_remote"] and o["enabled"] for o in outs)
+    cec_cfg = read_cec_remote() if any_remote else {}
+    cec_srcs = visible_sources() if any_remote else []
+
     # One card per display output
     if not outs:
         parts.append('<section class="card" data-pane="outputs"><h2>Outputs</h2><p class="hint">No display outputs '
@@ -2405,10 +2647,10 @@ def dashboard(session):
             '<h3 class="group">Sound</h3><div class="row">'
             '<div><label>Audio output</label><select name="audio">%s</select></div>'
             '<div><label>Audio delay (ms)</label><input type="number" name="audio_delay" min="20" max="1000" '
-            'step="10" value="%s"></div></div>%s'
+            'step="10" value="%s"></div></div>%s%s'
             '<button>Save output %d</button> '
             '<button class="secondary" formaction="/identify" name="identify" value="1">Identify</button> '
-            '<button class="secondary" name="reset" value="1">Reset to default</button></form></details></section>' %
+            '<button class="secondary" name="reset" value="1">Reset to default</button></form></details>%s</section>' %
             (n, n, esc(o["connector"]), badge, status_rows, n, hidden, n,
              " checked" if o["enabled"] else "",
              n, esc(o["stream"]), esc(default_out_stream(n)), n, esc(o["source_ip"]), esc(o["backup"]),
@@ -2433,7 +2675,7 @@ def dashboard(session):
                   'not judder (experimental: it can drop frames on a Pi 3).'),
              options(audio_choices(), o["audio_out"]), esc(o["audio_delay"]),
              more('The delay is the least used; it is raised automatically when a sender&#39;s audio arrives '
-                  'unevenly. The picture appears about 25 ms after it arrives.'), n))
+                  'unevenly. The picture appears about 25 ms after it arrives.'), remote_box(o), n, cec_editor(o)))
 
     # NDI sources on the network
     srcs = visible_sources()
@@ -2972,7 +3214,7 @@ def act_output(form):
     if n not in [o["n"] for o in outputs()]:
         return ("err", "Unknown output.")
     keys = ("ENABLED", "STREAM", "SOURCE_IP", "ROTATE", "MIRROR", "BANDWIDTH", "MODE", "AUDIO", "AUDIO_DELAY_MS",
-            "BACKUP_STREAM", "STANDBY_MIN", "CEC", "BRIGHTNESS", "PACING")
+            "BACKUP_STREAM", "STANDBY_MIN", "CEC", "CEC_REMOTE", "BRIGHTNESS", "PACING")
     updates = {"PINDI_OUT%d_%s" % (n, k): "" for k in keys}
     if n == 1:  # settings from before multi-output support
         updates.update({"PINDI_" + k: "" for k in LEGACY_OUT1})
@@ -3028,6 +3270,7 @@ def act_output(form):
             "PINDI_OUT%d_BACKUP_STREAM" % n: backup,
             "PINDI_OUT%d_STANDBY_MIN" % n: "" if standby == "0" else standby,
             "PINDI_OUT%d_CEC" % n: "1" if form.get("cec") == "1" else "",
+            "PINDI_OUT%d_CEC_REMOTE" % n: "1" if form.get("cec_remote") == "1" else "",
             "PINDI_OUT%d_AUDIO" % n: "" if audio == "hdmi" else audio,
             "PINDI_OUT%d_AUDIO_DELAY_MS" % n: "" if audio_delay == 80 else str(audio_delay),
         })
@@ -3608,6 +3851,7 @@ def backup_json():
                        "created": time.strftime("%Y-%m-%dT%H:%M:%S%z"), "device_name": device_name(),
                        "settings": {k: v for k, v in read_env().items() if k.startswith("PINDI_")},
                        "ndi": read_ndi_config(), "network": read_text(NETWORK_FILE),
+                       "cec_remote": read_text(CEC_REMOTE_FILE),
                        "timezone": current_timezone(), "reboot_at": reboot_time(),
                        "os_update_at": os_update_time()}, indent=2) + "\n"
 
@@ -3625,6 +3869,10 @@ def act_restore(form):
             return ("err", "The backup contains an invalid setting (%s)." % k)
     if network and not network.startswith("# Written by the PiNDI web interface."):
         return ("err", "The backup contains network settings that were not written by PiNDI.")
+    remote_text = data.get("cec_remote", "")  # older backups have none: the remote's buttons are cleared
+    remote = read_cec_remote(remote_text) if isinstance(remote_text, str) else None
+    if remote is None or check_cec_remote(remote):
+        return ("err", "The backup contains invalid remote-control buttons.")
     # A backup from another unit is a template: its name and network settings would clash with that
     # unit (same IP, same NDI names), so this device keeps its own.
     other = str(data.get("serial", "")) != SERIAL
@@ -3644,6 +3892,7 @@ def act_restore(form):
         current.update(settings)
         write_env(current)
     write_ndi_config(ndi)
+    write_cec_remote(remote)
     name = "" if other else str(data.get("device_name", "")).strip()
     if name and valid_name(name):
         try:
@@ -3682,10 +3931,11 @@ def act_reset():
             raise GuardError("The default settings were not stored correctly on the memory card (they did not read "
                              "back as written); nothing else was reset. Try again; if it keeps happening, replace "
                              "the card.")
-    try:
-        os.remove(NDI_CONFIG)
-    except OSError:
-        pass
+    for path in (NDI_CONFIG, CEC_REMOTE_FILE):
+        try:
+            os.remove(path)
+        except OSError:
+            pass
     log("settings reset to defaults")
     later(0.5, restart_media)
     return ("ok", "All PiNDI settings are back to the defaults (network settings and passwords kept).")
@@ -4691,6 +4941,7 @@ ACTIONS = {
     "/api-token": lambda s, f: act_api_token(), "/restart": lambda s, f: _restart(s),
     "/reboot": lambda s, f: _reboot(s), "/tls": lambda s, f: act_tls(f), "/tls/self": lambda s, f: act_tls_self(),
     "/recording": lambda s, f: act_recording(f), "/recording/eject": lambda s, f: act_eject(),
+    "/cec-remote": lambda s, f: act_cec_remote(f),
 }
 
 
@@ -4996,6 +5247,11 @@ class Handler(http.server.BaseHTTPRequestHandler):
             for o in outputs():
                 for k in ("state", "target", "source", "video", "shown", "format", "audio", "latency"):
                     st["out%d.%s" % (o["n"], k)] = o[k]
+                if o["cec_remote"] and o["enabled"]:  # the remote's state; seq, key and name for Learn
+                    c = cec_status(o["n"])
+                    st["out%d.cec" % o["n"]] = c["text"]
+                    for f in ("seq", "key", "name"):
+                        st["out%d.cec_%s" % (o["n"], f)] = c[f]
             # Status files only: cheap enough to poll (no device enumeration).
             for n, conf in configured_inputs(read_env()).items():
                 if conf.get("ENABLED") == "1":
