@@ -3830,7 +3830,8 @@ static void offer_open(struct input *in, NDIlib_send_instance_t send)
         return;
     }
     char url[48], md[160];
-    snprintf(url, sizeof url, "srt://:%d", OFFER_PORT_BASE + in->n);
+    /* 40 ms to resend a lost packet (the default is 120): plenty on a local network, and every ms shows. */
+    snprintf(url, sizeof url, "srt://:%d?latency=40", OFFER_PORT_BASE + in->n);
     if (!srt_open(&in->s, in->n, url, in->name, in->audio_on)) {
         LOG("input %d: not offering H.264 over SRT: %s", in->n, in->s.state);
         in->offer = false; /* srt_close is still due: srt_open may have set things up */

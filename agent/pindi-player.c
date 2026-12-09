@@ -561,6 +561,8 @@ struct output {
     const char *audio_s; /* PINDI_OUT<n>_AUDIO: hdmi, analog or off */
     int audio_delay_ms;  /* PINDI_OUT<n>_AUDIO_DELAY_MS: audio buffer = lip-sync delay */
     bool pacing;         /* PINDI_OUT<n>_PACING=smooth (experimental): frames on screen at an even cadence */
+    bool low_delay;      /* PINDI_OUT<n>_LOW_DELAY=1: in the room with the performers - Full NDI and fast pacing,
+                            whatever the other settings say */
     int standby_min;     /* PINDI_OUT<n>_STANDBY_MIN: display off after this long without video (0 = never) */
     bool cec;            /* PINDI_OUT<n>_CEC=1: also put the TV in standby / wake it over HDMI-CEC */
     int brightness;      /* PINDI_OUT<n>_BRIGHTNESS: -50..50, 0 = unchanged (the display's gamma table) */
@@ -5413,6 +5415,7 @@ static bool srt_probe(struct output *o)
  * never SRT. srt: only SRT (NDI just finds the sender: no picture from one that doesn't offer it). A stream
  * set as rtp:// or srt:// is received that way whatever this says. */
 enum { TR_AUTO, TR_NDI, TR_SRT };
+#define OFFER_LATENCY_MS 40 /* as pindi-sender's */
 
 /* "<pindi_offer ... srt_port="9101" codec="h264"/>" in a sender's connection metadata -> url: srt://<the NDI
  * stream's IP>:<port>. */
@@ -5435,7 +5438,9 @@ static bool offer_parse(const char *md, const char *ndi_url, char *url, size_t n
     host[hl] = 0;
     if (inet_pton(AF_INET, host, &a) != 1)
         return false;
-    snprintf(url, n, "srt://%s:%d", host, port);
+    /* A local network resends a lost packet within a few ms: 40 ms of SRT latency instead of the default 120
+     * (the larger of both ends' counts, and the sender's is 40 too). */
+    snprintf(url, n, "srt://%s:%d?latency=%d", host, port, OFFER_LATENCY_MS);
     return true;
 }
 
@@ -5518,7 +5523,8 @@ static void *receiver(void *arg)
     bool audio_on = strcasecmp(o->audio_s, "off") != 0;
     audio_info(o, audio_on ? "" : "off");
     const char *tr_s = ocfg(o->n, "VIA", cfg("PINDI_VIA", "auto"));
-    int transport = !strcasecmp(tr_s, "ndi") ? TR_NDI : !strcasecmp(tr_s, "srt") ? TR_SRT : TR_AUTO;
+    int transport = o->low_delay ? TR_NDI /* SRT's resend buffer and H.264 cost frames */
+                    : !strcasecmp(tr_s, "ndi") ? TR_NDI : !strcasecmp(tr_s, "srt") ? TR_SRT : TR_AUTO;
     /* SRT where the sender offers it: always when asked for, else with the hardware decoder (NDI's SpeedHQ is
      * the better picture where both are decoded in software). */
     bool offer_ok = transport == TR_SRT || (transport == TR_AUTO && *hw_dev && o->has_nv12);
@@ -5991,9 +5997,10 @@ static void *receiver(void *arg)
                 backup = pick != NULL;
             }
             if (pick) {
-                /* Another output already receives it: show its frames instead of decoding it again. */
+                /* Another output already receives it: show its frames instead of decoding it again (only one that
+                 * takes PiNDI offers the same way: else a low-delay output could be shown SRT through the other). */
                 struct output *L = share_claim(o, pick->p_ndi_name, pick->p_url_address ? pick->p_url_address : "",
-                                               "", (int)bandwidth);
+                                               "", (int)bandwidth + (offer_ok ? 100 + transport : 0));
                 if (L) {
                     LOG("ndi: output %d: %s is already received by output %d, showing it from there (decoded once)",
                         o->n, pick->p_ndi_name, L->n);
@@ -6623,7 +6630,8 @@ static void configure_output(struct output *o)
         o->audio_delay_ms = 20;
     if (o->audio_delay_ms > 1000)
         o->audio_delay_ms = 1000;
-    o->pacing = !strcmp(ocfg(o->n, "PACING", "fast"), "smooth"); /* experimental: off unless chosen */
+    o->low_delay = !strcmp(ocfg(o->n, "LOW_DELAY", "0"), "1");
+    o->pacing = !o->low_delay && !strcmp(ocfg(o->n, "PACING", "fast"), "smooth"); /* experimental: off unless chosen */
     o->disabled = !strcmp(ocfg(o->n, "ENABLED", "1"), "0");
     char shown[sizeof o->target];
     stream_shown(o->target, shown, sizeof shown);
