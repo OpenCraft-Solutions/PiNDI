@@ -1,0 +1,4 @@
+FROM debian:bookworm
+RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+    gcc libc6-dev pkg-config libdrm-dev libfreetype-dev libjpeg-dev libturbojpeg0-dev libasound2-dev python3 \
+    fonts-dejavu-core && rm -rf /var/lib/apt/lists/*

@@ -243,6 +243,44 @@ settings and save. The player restarts.
 - Senders of graphics often send a picture only when it changes. The last one
   stays up for as long as the sender is connected.
 
+### Mixer mode (a switcher)
+
+A PiNDI can switch between up to 8 NDI sources, like a small vision mixer
+with cuts only. Set it up on the dashboard's **Mixer** tab:
+
+- **Sources 1-8**: a stream name, optionally its sender's IP, and a short
+  label for the buttons and the multiview.
+- **Each output's role**: **program** (what goes on air), **preview** (what a
+  cut puts on air next) or **multiview** (all sources in a grid, the program
+  framed in red and the preview in green, with their labels). An output
+  without a role plays its own stream as usual. The first set-up suggests
+  program on output 1 and multiview on output 2.
+- **Graphics** (optional): a stream with an alpha channel, shown over the
+  program when switched on, like an output's overlay.
+
+Saving restarts the player. Then open **Open the mixer**, or go to
+`https://<device>/mixer`. Signing in there returns to the mixer. Click a
+source on the preview row, then **CUT**, or click the program row to put a
+source on air directly. The keys are 1-8 for preview, Shift+1-8 for program,
+Space or Enter for cut and G for graphics. Several browsers can control the
+mixer at once, and each follows what the others do.
+
+- **Cuts are instant.** The program and preview sources are both received in
+  full all the time, so a cut swaps them without connecting to anything (one
+  frame). Changing the preview connects to the new source, which takes a
+  moment.
+- **The multiview costs little.** It uses the low-bandwidth stream every NDI
+  sender offers (typically 640×360).
+- **Tally:** senders that show tally (cameras, NDI Tools, OBS) light red for
+  program and green for preview.
+- **Sound** follows the program.
+- Program and preview together cost about as much as two full streams, plus
+  the multiview's small ones. On a Pi 3 or 4, send the sources at 1080p30 or
+  less, or use a Pi 5.
+
+The mixer can also be driven by the HTTP API (`POST /api/v1/mixer`, below),
+for example from Bitfocus Companion and a Stream Deck.
+
 ### Outgoing streams
 
 Capture devices send nothing until you enable them. An enabled device uses no
@@ -629,6 +667,7 @@ they trust (upload it in Device settings), or a network you trust.
 | `POST /api/v1/outputs/<n>/source` | `{"stream": "CAM 2", "source_ip": "", "backup": ""}` (any subset) | Switches output *n* live and saves it |
 | `GET /api/v1/outputs/<n>/thumb.jpg` | | Output *n*'s current picture (404 for the first few seconds) |
 | `GET /api/v1/inputs/<n>/stream.sdp` | | Input *n*'s SDP file, when it is sent as H.264 RTP |
+| `POST /api/v1/mixer` | `{"preview": 3, "program": 1, "cut": true, "graphics": "toggle"}` (any subset) | Mixer mode: sets preview and program, cuts, switches the graphics |
 | `POST /api/v1/identify` | `{"output": 1}` (0 = all) | Shows the name on the screen for 15 s |
 | `POST /api/v1/restart` | | Restarts video and outgoing streams |
 | `POST /api/v1/reboot` | | Reboots the device |

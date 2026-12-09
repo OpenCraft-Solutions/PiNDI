@@ -1,0 +1,421 @@
+/* Mixer test without a Pi: pindi-player.c with a fake NDI library (sources sending solid-colour frames) and
+ * outputs backed by plain memory instead of DRM buffers. The main thread's display work does not run: frames
+ * collect as "ready" in each output's pool, and the test reads them there. */
+#define main player_main
+#include "../agent/pindi-player.c"
+#undef main
+
+#include <assert.h>
+
+/* ---- fake NDI */
+#define NSRC 4
+static NDIlib_source_t fsrc[NSRC] = {
+    { .p_ndi_name = "HOSTA (CAM 1)", .p_url_address = "10.0.0.1:5961" },
+    { .p_ndi_name = "HOSTB (CAM 2)", .p_url_address = "10.0.0.2:5961" },
+    { .p_ndi_name = "HOSTC (CAM 3)", .p_url_address = "10.0.0.3:5961" },
+    { .p_ndi_name = "PROPRES (Lower thirds)", .p_url_address = "10.0.0.9:5961" },
+};
+static int fsrc_count = NSRC;
+static const uint8_t src_y[NSRC] = { 81, 145, 41, 210 }; /* each source's luma: what a frame came from */
+
+struct frecv {
+    int src, bw;
+    int id;
+    uint64_t next;
+    NDIlib_tally_t tally;
+    bool alive;
+    uint8_t *buf;
+};
+static pthread_mutex_t flock = PTHREAD_MUTEX_INITIALIZER;
+static int n_created_full, n_created_low, n_destroyed;
+static struct frecv *frecvs[64];
+static int nfrecv;
+
+static NDIlib_find_instance_t f_find_create(const NDIlib_find_create_t *c) { (void)c; return (NDIlib_find_instance_t)1; }
+static void f_find_destroy(NDIlib_find_instance_t f) { (void)f; }
+static const NDIlib_source_t *f_find_sources(NDIlib_find_instance_t f, uint32_t *n) { (void)f; *n = (uint32_t)fsrc_count; return fsrc; }
+static bool f_find_wait(NDIlib_find_instance_t f, uint32_t ms) { (void)f; usleep(ms * 1000); return true; }
+
+static NDIlib_recv_instance_t f_recv_create(const NDIlib_recv_create_v3_t *c)
+{
+    struct frecv *r = calloc(1, sizeof *r);
+    for (int i = 0; i < NSRC; i++)
+        if (!strcmp(c->source_to_connect_to.p_ndi_name, fsrc[i].p_ndi_name))
+            r->src = i;
+    r->bw = c->bandwidth;
+    r->alive = true;
+    pthread_mutex_lock(&flock);
+    r->id = nfrecv;
+    frecvs[nfrecv++] = r;
+    if (r->bw == NDIlib_recv_bandwidth_lowest)
+        n_created_low++;
+    else
+        n_created_full++;
+    pthread_mutex_unlock(&flock);
+    return (NDIlib_recv_instance_t)r;
+}
+static void f_recv_destroy(NDIlib_recv_instance_t p)
+{
+    struct frecv *r = (struct frecv *)p;
+    pthread_mutex_lock(&flock);
+    n_destroyed++;
+    r->alive = false;
+    pthread_mutex_unlock(&flock);
+}
+
+/* A frame every 16 ms (full) or 33 ms (low bandwidth): solid luma src_y[src] at full quality; colour bars with the
+ * source's luma in the low-bandwidth one (BGRA for the graphics source, to test that path). */
+static NDIlib_frame_type_e f_capture(NDIlib_recv_instance_t p, NDIlib_video_frame_v2_t *v, NDIlib_audio_frame_v3_t *a,
+                                     NDIlib_metadata_frame_t *m, uint32_t timeout)
+{
+    (void)a; (void)m;
+    struct frecv *r = (struct frecv *)p;
+    uint64_t now = now_ms();
+    if (!v || now < r->next) {
+        if (timeout)
+            usleep(timeout < 2 ? timeout * 1000 : 2000);
+        return NDIlib_frame_type_none;
+    }
+    bool low = r->bw == NDIlib_recv_bandwidth_lowest;
+    r->next = now + (low ? 33 : 16);
+    memset(v, 0, sizeof *v);
+    v->xres = low ? 640 : 1920;
+    v->yres = low ? 360 : 1080;
+    v->frame_rate_N = 60000;
+    v->frame_rate_D = 1001;
+    v->picture_aspect_ratio = 16.0f / 9;
+    v->timestamp = INT64_MAX;
+    bool bgra = low && r->src == 3;
+    v->FourCC = bgra ? NDIlib_FourCC_video_type_BGRA : NDIlib_FourCC_video_type_UYVY;
+    v->line_stride_in_bytes = v->xres * (bgra ? 4 : 2);
+    uint8_t *b = malloc((size_t)v->line_stride_in_bytes * v->yres);
+    static const uint8_t bars[8][3] = { { 235, 128, 128 }, { 219, 16, 138 }, { 188, 154, 16 }, { 173, 42, 26 },
+                                        { 78, 214, 230 }, { 63, 102, 240 }, { 32, 240, 118 }, { 16, 128, 128 } };
+    for (int y = 0; y < v->yres; y++)
+        for (int x = 0; x < v->xres; x += 2) {
+            uint8_t *q = b + (size_t)y * v->line_stride_in_bytes + (size_t)x * (bgra ? 4 : 2);
+            if (bgra) { /* a translucent box in the middle third, else clear */
+                bool box = y > v->yres / 3 && y < 2 * v->yres / 3;
+                for (int i = 0; i < 2; i++) {
+                    q[i * 4] = box ? 200 : 0; q[i * 4 + 1] = box ? 60 : 0; q[i * 4 + 2] = box ? 30 : 0; q[i * 4 + 3] = box ? 200 : 0;
+                }
+                continue;
+            }
+            int bar = x * 8 / v->xres;
+            bool top = !low || y < v->yres * 2 / 3;
+            q[0] = top && low ? bars[bar][1] : 128;
+            q[1] = top && low ? bars[bar][0] : src_y[r->src];
+            q[2] = top && low ? bars[bar][2] : 128;
+            q[3] = q[1];
+        }
+    v->p_data = b;
+    return NDIlib_frame_type_video;
+}
+static void f_free_video(NDIlib_recv_instance_t p, const NDIlib_video_frame_v2_t *v) { (void)p; free(v->p_data); }
+static void f_free_audio(NDIlib_recv_instance_t p, const NDIlib_audio_frame_v3_t *a) { (void)p; (void)a; }
+static bool f_set_tally(NDIlib_recv_instance_t p, const NDIlib_tally_t *t)
+{
+    struct frecv *r = (struct frecv *)p;
+    pthread_mutex_lock(&flock);
+    r->tally = *t;
+    pthread_mutex_unlock(&flock);
+    return true;
+}
+static int f_conns(NDIlib_recv_instance_t p) { (void)p; return 1; }
+static void f_perf(NDIlib_recv_instance_t p, NDIlib_recv_performance_t *t, NDIlib_recv_performance_t *d)
+{
+    (void)p;
+    memset(t, 0, sizeof *t);
+    memset(d, 0, sizeof *d);
+}
+
+static NDIlib_v6 fake;
+
+/* ---- outputs in memory */
+static void mem_output(struct output *o, int n)
+{
+    memset(o, 0, sizeof *o);
+    o->n = n;
+    pthread_mutex_init(&o->lock, NULL);
+    o->has_uyvy = true;
+    o->usable = true;
+    o->active = true;
+    o->audio_s = "off";
+    o->rot_s = "0";
+    o->mirror_s = "none";
+    o->pw = 1920;
+    o->ph = 1080;
+    o->pfmt = DRM_FORMAT_UYVY;
+    o->ready = o->ready2 = o->queued = o->scanout = o->last_video = -1;
+    o->ov_ready = o->ov_queued = o->ov_scanout = o->ov_next = -1;
+    o->ext_ready = o->ext_ready2 = o->ext_queued = o->ext_scanout = -1;
+    for (int b = 0; b < NBUF; b++) {
+        o->vid[b].w = 1920;
+        o->vid[b].h = 1080;
+        o->vid[b].pitch = 3840;
+        o->vid[b].fmt = DRM_FORMAT_UYVY;
+        o->vid[b].size = 3840 * 1080;
+        o->vid[b].map = malloc(3840 * 1080);
+        o->vstate[b] = B_FREE;
+    }
+}
+
+/* The display "shows" the newest ready frame: it is taken off the queue, its buffer freed. Returns a copy of its
+ * first bytes' luma at (x, y), or -1 if none is ready. */
+static int take_frame(struct output *o, int x, int y, uint8_t *copy)
+{
+    pthread_mutex_lock(&o->lock);
+    int idx = o->ready2 >= 0 ? o->ready2 : o->ready;
+    int Y = -1;
+    if (idx >= 0) {
+        Y = o->vid[idx].map[(size_t)y * 3840 + (size_t)x * 2 + 1];
+        if (copy)
+            memcpy(copy, o->vid[idx].map, 3840 * 1080);
+        ready_clear(o);
+    }
+    pthread_mutex_unlock(&o->lock);
+    return Y;
+}
+
+static void ctl(const char *s)
+{
+    write_file_atomic(CTL_DIR "/mixer", s);
+}
+
+static int src_of(int Y)
+{
+    for (int i = 0; i < NSRC; i++)
+        if (Y == src_y[i])
+            return i + 1;
+    return Y < 0 ? -1 : 0;
+}
+
+/* Wait (up to ms) for output o to get a frame from source k: the time it took, or -1. */
+static int wait_for(struct output *o, int k, int ms)
+{
+    uint64_t t0 = now_ms();
+    while (now_ms() - t0 < (uint64_t)ms) {
+        int Y = take_frame(o, 100, 100, NULL);
+        if (Y >= 0 && src_of(Y) == k)
+            return (int)(now_ms() - t0);
+        usleep(2000);
+    }
+    return -1;
+}
+
+static int tally_of(int src, int bw, bool program)
+{
+    int n = 0;
+    pthread_mutex_lock(&flock);
+    for (int i = 0; i < nfrecv; i++)
+        if (frecvs[i]->alive && frecvs[i]->src == src && frecvs[i]->bw == bw &&
+            (program ? frecvs[i]->tally.on_program : frecvs[i]->tally.on_preview))
+            n++;
+    pthread_mutex_unlock(&flock);
+    return n;
+}
+
+static void dump_ppm(const uint8_t *uyvy, const char *path)
+{
+    FILE *f = fopen(path, "wb");
+    fprintf(f, "P6\n1920 1080\n255\n");
+    for (int i = 0; i < 1920 * 1080; i += 2) {
+        const uint8_t *p = uyvy + i * 2;
+        for (int j = 0; j < 2; j++) {
+            double Y = 1.164 * (p[1 + j * 2] - 16), U = p[0] - 128, V = p[2] - 128;
+            double rgb[3] = { Y + 1.793 * V, Y - 0.213 * U - 0.533 * V, Y + 2.112 * U };
+            for (int c = 0; c < 3; c++)
+                fputc(rgb[c] < 0 ? 0 : rgb[c] > 255 ? 255 : (int)rgb[c], f);
+        }
+    }
+    fclose(f);
+}
+
+#define CHECK(c, ...) do { if (c) printf("ok   " __VA_ARGS__); else { printf("FAIL " __VA_ARGS__); fails++; } putchar('\n'); } while (0)
+
+int main(void)
+{
+    setvbuf(stdout, NULL, _IOLBF, 0);
+    int fails = 0;
+    fake.find_create_v2 = f_find_create;
+    fake.find_destroy = f_find_destroy;
+    fake.find_get_current_sources = f_find_sources;
+    fake.find_wait_for_sources = f_find_wait;
+    fake.recv_create_v3 = f_recv_create;
+    fake.recv_destroy = f_recv_destroy;
+    fake.recv_capture_v3 = f_capture;
+    fake.recv_free_video_v2 = f_free_video;
+    fake.recv_free_audio_v3 = f_free_audio;
+    fake.recv_set_tally = f_set_tally;
+    fake.recv_get_no_connections = f_conns;
+    fake.recv_get_performance = f_perf;
+    ndi = &fake;
+    snprintf(serial, sizeof serial, "TEST");
+    mkdir(RUN_DIR, 0755);
+    mkdir(CTL_DIR, 0755);
+    unlink(CTL_DIR "/mixer");
+    mkdir("/run/avahi-daemon", 0755);
+    fclose(fopen("/run/avahi-daemon/socket", "w"));
+    start_ms = now_ms();
+    if (pipe2(wake_pipe, O_CLOEXEC | O_NONBLOCK))
+        return 1;
+
+    setenv("PINDI_MIXER", "1", 1);
+    setenv("PINDI_MIXER_SRC1", "CAM 1", 1);
+    setenv("PINDI_MIXER_SRC1_LABEL", "Pulpit", 1);
+    setenv("PINDI_MIXER_SRC2", "CAM 2", 1);
+    setenv("PINDI_MIXER_SRC3", "HOSTC (CAM 3)", 1); /* the whole NDI name works too */
+    setenv("PINDI_MIXER_SRC3_IP", "10.0.0.3", 1);
+    setenv("PINDI_MIXER_SRC5", "Lower thirds", 1);
+    setenv("PINDI_MIXER_SRC6", "Not on the network", 1);
+    setenv("PINDI_MIXER_GRAPHICS", "Lower thirds", 1);
+    setenv("PINDI_OUT1_MIXER", "program", 1);
+    setenv("PINDI_OUT2_MIXER", "preview", 1);
+    setenv("PINDI_OUT3_MIXER", "multiview", 1);
+    nout = 4;
+    for (int i = 0; i < nout; i++) {
+        mem_output(&outs[i], i + 1);
+        configure_output(&outs[i]);
+        outs[i].audio_s = "off";
+    }
+    fsrc[3].p_ndi_name = "PROPRES (Lower thirds)";
+    configure_mixer();
+    struct output *P = &outs[0], *V = &outs[1], *M = &outs[2];
+    CHECK(mix.on && P->mix_role == MIX_PROGRAM && V->mix_role == MIX_PREVIEW && M->mix_role == MIX_MULTIVIEW &&
+          outs[3].mix_role == MIX_NONE, "roles from PINDI_OUT<n>_MIXER (output 4 has none)");
+    CHECK(!strcmp(P->ov_target, "Lower thirds") && !*V->ov_target, "graphics on program only");
+    CHECK(__atomic_load_n(&P->ov_mute, __ATOMIC_RELAXED), "graphics start off");
+    CHECK(mix.program == 1 && mix.preview == 2, "start: program 1, preview 2");
+
+    mix_start();
+    CHECK(mix.av_started && mix.mv_started, "threads started");
+
+    int t = wait_for(P, 1, 3000);
+    CHECK(t >= 0, "program output shows source 1 (after %d ms)", t);
+    t = wait_for(V, 2, 3000);
+    CHECK(t >= 0, "preview output shows source 2 (after %d ms)", t);
+    usleep(300000);
+    int full = n_created_full;
+    CHECK(full == 2, "two full-quality receivers (%d)", full);
+    CHECK(tally_of(0, NDIlib_recv_bandwidth_highest, true) == 1 && tally_of(1, NDIlib_recv_bandwidth_highest, false) == 1,
+          "tally: source 1 program, source 2 preview");
+
+    /* Cut: program and preview swap, no new receiver; the first program frame after it is source 2's. */
+    take_frame(P, 0, 0, NULL);
+    uint64_t t0 = now_ms();
+    ctl("program=2\npreview=1\ngraphics=0\n");
+    t = wait_for(P, 2, 2000);
+    int first_other = 0;
+    CHECK(t >= 0 && t <= 60, "cut: program shows source 2 after %d ms (<= 60: one pass plus a frame)", t);
+    t = wait_for(V, 1, 2000);
+    CHECK(t >= 0, "cut: preview shows source 1");
+    CHECK(n_created_full == full, "cut: no new receiver (%d made in all)", n_created_full);
+    usleep(100000);
+    CHECK(tally_of(1, NDIlib_recv_bandwidth_highest, true) == 1 && tally_of(0, NDIlib_recv_bandwidth_highest, false) == 1,
+          "tally follows the cut");
+    for (int i = 0; i < 20; i++) { /* no frame of the old program afterwards */
+        int Y = take_frame(P, 100, 100, NULL);
+        if (Y >= 0 && src_of(Y) != 2)
+            first_other++;
+        usleep(10000);
+    }
+    CHECK(!first_other, "cut: no frame of the old program after the new one (%llu ms checked)",
+          (unsigned long long)(now_ms() - t0));
+
+    /* A source that was not on preview: a new receiver; the preview stays where it is. */
+    ctl("program=3\npreview=1\ngraphics=0\n");
+    t = wait_for(P, 3, 3000);
+    CHECK(t >= 0, "program 3 (not preloaded) after %d ms", t);
+    CHECK(n_created_full == full + 1, "one new receiver for it (%d)", n_created_full - full);
+    CHECK(wait_for(V, 1, 1000) >= 0, "preview still source 1");
+
+    /* Program = preview: one receiver, the preview output shows the program. */
+    ctl("program=3\npreview=3\ngraphics=0\n");
+    usleep(200000);
+    CHECK(wait_for(V, 3, 1000) >= 0, "program = preview: preview output shows source 3");
+    int live = 0;
+    pthread_mutex_lock(&flock);
+    for (int i = 0; i < nfrecv; i++)
+        live += frecvs[i]->alive && frecvs[i]->bw != NDIlib_recv_bandwidth_lowest;
+    pthread_mutex_unlock(&flock);
+    CHECK(live == 1, "program = preview: one full receiver (%d)", live);
+
+    /* Graphics. */
+    ctl("program=3\npreview=1\ngraphics=1\n");
+    usleep(100000);
+    CHECK(!__atomic_load_n(&P->ov_mute, __ATOMIC_RELAXED), "graphics on: program overlay shown");
+    ctl("program=7\npreview=99\ngraphics=1\n");
+    usleep(100000);
+    CHECK(mix.program == 3 && mix.preview == 1, "sources not set up are ignored");
+
+    /* State file. */
+    char st[1024] = "";
+    FILE *f = fopen(RUN_DIR "/mixer", "r");
+    if (f) {
+        st[fread(st, 1, sizeof st - 1, f)] = 0;
+        fclose(f);
+    }
+    printf("---- " RUN_DIR "/mixer:\n%s----\n", st);
+    CHECK(strstr(st, "program=3\npreview=1\ngraphics=1\n") && strstr(st, "src1=live") &&
+          strstr(st, "src6=not found"), "state file");
+    char ost[1024] = "";
+    f = fopen(RUN_DIR "/out1.status", "r");
+    if (f) {
+        ost[fread(ost, 1, sizeof ost - 1, f)] = 0;
+        fclose(f);
+    }
+    printf("---- out1.status:\n%s----\n", ost);
+
+    /* Program source lost: splash after 3 s. */
+    ctl("program=6\npreview=1\ngraphics=1\n");
+    usleep(3600000);
+    pthread_mutex_lock(&P->lock);
+    bool splash = P->want_splash;
+    pthread_mutex_unlock(&P->lock);
+    CHECK(splash, "program source missing: splash after 3 s");
+    f = fopen(RUN_DIR "/out1.status", "r");
+    if (f) {
+        ost[fread(ost, 1, sizeof ost - 1, f)] = 0;
+        fclose(f);
+    }
+    printf("---- out1.status:\n%s----\n", ost);
+    pthread_mutex_lock(&P->lock);
+    printf("splash text: %s\n", P->splash_msg);
+    pthread_mutex_unlock(&P->lock);
+
+    /* Multiview picture. */
+    ctl("program=2\npreview=1\ngraphics=1\n");
+    usleep(500000);
+    static uint8_t mv[3840 * 1080];
+    take_frame(M, 0, 0, NULL);
+    usleep(100000);
+    int Y = take_frame(M, 960 + 100, 100, mv);
+    CHECK(Y >= 0, "multiview frame");
+    dump_ppm(mv, getenv("OUT") ? getenv("OUT") : "multiview.ppm");
+    /* Program view (right, top) shows source 2's bars; its border is red. */
+    const uint8_t *p = mv + (size_t)2 * 3840 + (size_t)(962 & ~1) * 2;
+    CHECK(p[1] == 63 && p[2] == 240, "program view border red (Y %d V %d)", p[1], p[2]);
+    p = mv + (size_t)2 * 3840 + 4 * 2;
+    CHECK(p[1] == 173, "preview view border green (Y %d)", p[1]);
+
+    /* Timing of the multiview's drawing. */
+    uint64_t c0 = clock_us(CLOCK_MONOTONIC);
+    struct mv_view tv = { .w = 480, .h = 270 };
+    tv.px = malloc(480 * 270 * 2);
+    NDIlib_video_frame_v2_t fr;
+    struct frecv dummy = { .bw = NDIlib_recv_bandwidth_lowest };
+    for (int i = 0; i < 300; i++) {
+        dummy.next = 0;
+        f_capture((NDIlib_recv_instance_t)&dummy, &fr, NULL, NULL, 0);
+        mv_take(&tv, &fr);
+        free(fr.p_data);
+    }
+    printf("info scaling 640x360 -> 480x270 (with making the test frame): %.0f us each\n",
+           (double)(clock_us(CLOCK_MONOTONIC) - c0) / 300);
+
+    running = 0;
+    pthread_join(mix.av_thr, NULL);
+    pthread_join(mix.mv_thr, NULL);
+    printf("%s: %d failure%s\n", fails ? "FAILED" : "PASSED", fails, fails == 1 ? "" : "s");
+    return fails != 0;
+}
