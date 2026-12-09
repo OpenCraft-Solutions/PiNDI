@@ -1,6 +1,25 @@
 # PiNDI mixer mode: plan and handoff
 
-Status: **design only, no mixer code written yet.** Branch `feature/mixer`, based on `rc/1.10.0`.
+Status: **phase 1 (the switcher) written, not yet run on a Pi.** Branch `feature/mixer`, based on `rc/1.10.0`.
+
+### Phase 1: done, and what is untested
+
+- **Player** (`b916eda`): mixer mode settings; program and preview outputs with instant cuts (both received
+  in full, a cut swaps them); graphics over the program (the overlay plane, switched by `ov_mute`); the
+  multiview (1920x1080 UYVY, from the low-bandwidth streams, labels, red and green tally frames); tally to the
+  senders; `/run/pindi/mixer` for the web UI. Built for Bookworm amd64 and arm64 and Trixie arm64 (gcc 14)
+  with the NDI SDK 6 headers, and tested with a fake NDI library and in-memory outputs (`tests/`: 24 checks,
+  among them a cut in one frame without a reconnect, and the multiview rendered to a PNG). **Not run on a Pi:**
+  DRM output, real NDI receivers, tally on real senders, the CPU cost.
+- **Web UI** (`3f7d862`, `d351ebd`): the Mixer tab (sources, labels, graphics, each output's role), the control
+  page `/mixer` (buttons, CUT, graphics, keys, follows changes made elsewhere), `POST /api/v1/mixer` and
+  `mixer` in the status (API version 6), notes on the output cards. Rendered with stubbed settings and checked
+  in headless Edge; the scripts pass `node --check`. **Not run on a Pi:** sign-in and CSRF through the broker,
+  clicks and keys against a running player.
+- **Docs:** README section "Mixer mode", `docs/agent-api.md`, `agent/pindi.conf`.
+
+Next: install `feature/mixer` on the Pi 5 and a Pi 3 or 4 (see "Test devices" below) and go through the
+untested items above.
 
 ## Where things stand
 
@@ -194,16 +213,25 @@ when `mix.on`. The overlay thread `ov_thread` stays as it is: it already runs fo
   Version bumps go in `agent/VERSION`. Whichever feature merges second takes the next minor.
 - **Code style:** C comments describe behaviour in plain words. Settings get a line in `agent/pindi.conf`
   and a README section. Every web setting has validation and survives backup and restore.
-- **Test devices:** a Pi 4 at `pindi@192.168.42.146`. Deploy a branch with scp plus `install.sh`. The login is
-  `pindi`/`pindi`.
-- **Python helpers:** Python isn't installed on the Windows host. Run it through WSL
-  (`MSYS_NO_PATHCONV=1 wsl -e python3 ...`). The web UI can be rendered with stubbed `outputs()`/`inputs()`
-  for checks without a Pi.
+- **Test devices:** on 192.168.42.x: PiNDI-Kitchen (.140) and PiNDI-3B-2 (.141), both Pi 3B, and PiNDI-5-1 (.153),
+  a Pi 5. The Pi 4 at .146 was not on the network in December 2026. They answer HTTPS with a `Server: PiNDI`
+  header. Deploy a branch with scp plus `install.sh`. The login is `pindi`/`pindi`.
+- **Python helpers:** Python isn't installed on the Windows host, and WSL's only distro may be Docker Desktop's
+  (no Python). Use a container: `docker run --rm -v <repo>:/src:ro python:3.12-slim python -I ...`. The web UI
+  can be rendered with stubbed `read_env()`, `outputs()` and `inputs()` for checks without a Pi.
 - **Splitting large files:** `pindi-player.c` (about 7.5k lines) and `pindi-web.py` are due to be split, on
   their own refactor branch after these features merge. The mixer threads are a natural first file of their
   own (`mixer.c`), if the build in `install.sh` is extended to more than one translation unit.
 
-## Open questions for the user
+## Answers to the open questions (December 2026)
+
+- Control surface: a physical Stream Deck is wanted, but later. The web page and the API come first (Companion
+  can drive the API).
+- 8 sources is enough for now.
+- Each output's role is a setting: program, preview or multiview (more roles may come). Done that way.
+- Cuts only in phase 1.
+
+## Open questions for the user (as first asked)
 
 - Control surface: the web UI on a tablet plus HTTP API is the assumption. Is a physical Stream Deck wanted in
   phase 1?

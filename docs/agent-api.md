@@ -24,6 +24,7 @@ The API every PiNDI device serves, and that the endpoint manager is built agains
 | 3 | 1.4.0 | shutdown |
 | 4 | 1.7.0 | H.264 RTP and SRT: `rtp://` and `srt://` output streams, the inputs' `codec`, `rtp_dest` and `srt_url`, their SDP files |
 | 5 | 1.10.0 | each output's `overlay` |
+| 6 | 1.10.0 | the mixer: `mixer` in the status, `POST /api/v1/mixer` |
 
 ## Requests
 
@@ -41,7 +42,7 @@ in 10 minutes). The token is the device's single API token, the same one shown i
 
 ```jsonc
 {
- "api_version": 5,
+ "api_version": 6,
  "device": {
   "name": "Lobby left", "ndi_name": "LOBBY-LEFT", "serial": "10000000abcd1234", "model": "Raspberry Pi 4 Model B",
   "version": "1.3.0", "ip": "192.168.1.50",
@@ -100,6 +101,20 @@ in 10 minutes). The token is the device's single API token, the same one shown i
    "file": "2026-11-08_09-30-00_CAMERA_2.ts",  // the file being written ("" when not recording)
    "bytes": 912000000, "seconds": 751
   }]
+ },
+ "mixer": {                            // mixer mode (API version 6; absent before)
+  "on": true,                          // mixer mode on, with at least one source and one output role
+  "program": 2, "preview": 4,          // source numbers (1-8)
+  "graphics": false,                   // the graphics stream shown over the program
+  "graphics_stream": "GFX",            // the setting: "" = none
+  "sources": [{                        // the set-up sources only
+   "source": 2, "stream": "CAM 2", "source_ip": "", "label": "Pulpit",  // label: the stream name if none set
+   "state": "live",                    // "live", "no video", "connecting", "on the network", "not found",
+                                       // "starting" or "player not running"
+   "video": "1920x1080 59.94p"
+  }],
+  "outputs": {"1": "program", "2": "multiview"},  // the outputs with a role: program, preview or multiview
+  "player": true                       // false: the player isn't running (program and preview: as last asked)
  }
 }
 ```
@@ -138,6 +153,22 @@ written with the first keyframe, so `404` until the input is sending.
 
 Output *n*'s current picture as JPEG. Asking for it keeps the player rendering thumbnails for 15 s, so the first
 request after a while may get a `404`.
+
+### `POST /api/v1/mixer`
+
+Changes what the mixer shows (API version 6). Any of:
+
+```json
+{"preview": 3, "program": 1, "cut": true, "graphics": "toggle"}
+```
+
+They are applied in that order. `preview` and `program` are source numbers. `cut` swaps program and preview
+(instant: both are received in full all the time). `graphics` is `true`, `false` or `"toggle"`. So
+`{"preview": 3, "cut": true}` puts source 3 on air at once.
+→ `200 {"ok": true, "program": 3, "preview": 1, "graphics": false}`: what was asked for. The player applies it
+within a few milliseconds, and the status then shows it. `400` for a source that isn't set up, or a value that
+isn't true or false. `409` while mixer mode is off. The sources, labels and the outputs' roles are set up in the
+web interface only.
 
 ### `POST /api/v1/identify`
 
