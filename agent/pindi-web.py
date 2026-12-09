@@ -960,9 +960,9 @@ def out_setting(env, n, key, default=""):
     return v if v else default
 
 
-def transport_of(env, n):
-    """PINDI_OUT<n>_TRANSPORT (PINDI_TRANSPORT for all): auto, ndi or srt."""
-    t = out_setting(env, n, "TRANSPORT", env.get("PINDI_TRANSPORT") or "auto").lower()
+def via_of(env, n):
+    """PINDI_OUT<n>_VIA (PINDI_VIA for all), how streams from other PiNDIs come: auto, ndi or srt."""
+    t = out_setting(env, n, "VIA", env.get("PINDI_VIA") or "auto").lower()
     return t if t in ("auto", "ndi", "srt") else "auto"
 
 
@@ -1605,7 +1605,7 @@ def outputs():
             "rotate": out_setting(env, n, "ROTATE", "0"), "mirror": out_setting(env, n, "MIRROR", "none"),
             "brightness": out_setting(env, n, "BRIGHTNESS", "0"),
             "pacing": out_setting(env, n, "PACING", "fast"),
-            "transport": transport_of(env, n),
+            "via": via_of(env, n),
             "bandwidth": "lowest" if bandwidth == "lowest" else "highest", "format": fmt,
             "mode_setting": out_setting(env, n, "MODE"),
             "audio_out": out_setting(env, n, "AUDIO", "hdmi").lower(),
@@ -2406,7 +2406,7 @@ def dashboard(session):
             '</div><div><label>Backup stream (optional)</label><input type="text" name="backup" value="%s" '
             'placeholder="None" maxlength="200"></div>'
             '<div><label>Receive quality</label><select name="bandwidth">%s</select></div>'
-            '<div><label>From other PiNDIs</label><select name="transport">%s</select></div></div>'
+            '<div><label>From other PiNDIs</label><select name="via">%s</select></div></div>'
             '<p class="hint">Empty stream name = %s, empty IP = any host.</p>%s'
             '<h3 class="group">Picture</h3><div class="row">'
             '<div><label>Display mode</label><select name="display_mode">%s</select></div>'
@@ -2427,7 +2427,7 @@ def dashboard(session):
             (n, n, esc(o["connector"]), badge, status_rows, n, hidden, n,
              " checked" if o["enabled"] else "",
              n, esc(o["stream"]), esc(default_out_stream(n)), n, esc(o["source_ip"]), esc(o["backup"]),
-             options(BANDWIDTHS, o["bandwidth"]), options(TRANSPORTS, o["transport"]), esc(default_out_stream(n)),
+             options(BANDWIDTHS, o["bandwidth"]), options(VIAS, o["via"]), esc(default_out_stream(n)),
              more('A source IP is also searched directly, so senders on other subnets work. The backup plays '
                   'while the main stream is unavailable. The low-bandwidth preview is a small (typically '
                   '640&times;360) stream every sender provides, for slow networks. From other PiNDIs: '
@@ -2965,7 +2965,7 @@ ROTATIONS = [("0", "0&deg; (normal)"), ("180", "180&deg; (upside down)")]
 BRIGHTNESSES = [(str(v), "Normal" if v == 0 else "%+d" % v) for v in range(-50, 51, 10)]
 MIRRORS = [("none", "None"), ("horizontal", "Horizontal (left/right)"), ("vertical", "Vertical (top/bottom)")]
 BANDWIDTHS = [("highest", "Full quality"), ("lowest", "Low-bandwidth preview")]
-TRANSPORTS = [("auto", "Automatic"), ("ndi", "NDI only"), ("srt", "H.264 over SRT only")]
+VIAS = [("auto", "Automatic"), ("ndi", "NDI only"), ("srt", "H.264 over SRT only")]
 # A PiNDI input offers H.264 over SRT to PiNDI decoders on port 9100 + its slot (pindi-sender's offer_open).
 OFFER_PORTS = set(range(9101, 9109))
 PACINGS = [("fast", "Lowest delay"), ("smooth", "Smooth (experimental)")]
@@ -3007,7 +3007,7 @@ def act_output(form):
     if n not in [o["n"] for o in outputs()]:
         return ("err", "Unknown output.")
     keys = ("ENABLED", "STREAM", "SOURCE_IP", "ROTATE", "MIRROR", "BANDWIDTH", "MODE", "AUDIO", "AUDIO_DELAY_MS",
-            "BACKUP_STREAM", "STANDBY_MIN", "CEC", "BRIGHTNESS", "PACING", "TRANSPORT")
+            "BACKUP_STREAM", "STANDBY_MIN", "CEC", "BRIGHTNESS", "PACING", "VIA")
     updates = {"PINDI_OUT%d_%s" % (n, k): "" for k in keys}
     if n == 1:  # settings from before multi-output support
         updates.update({"PINDI_" + k: "" for k in LEGACY_OUT1})
@@ -3046,9 +3046,9 @@ def act_output(form):
             return ("err", err)
         brightness = form.get("brightness", "0")
         pacing = form.get("pacing", "fast")
-        transport = form.get("transport", "auto")
-        if transport not in dict(TRANSPORTS):
-            return ("err", "Invalid transport.")
+        via = form.get("via", "auto")
+        if via not in dict(VIAS):
+            return ("err", "Invalid choice for streams from other PiNDIs.")
         if (rotate not in dict(ROTATIONS) or mirror not in dict(MIRRORS) or bandwidth not in dict(BANDWIDTHS) or
                 brightness not in dict(BRIGHTNESSES) or pacing not in dict(PACINGS)):
             return ("err", "Invalid display setting.")
@@ -3060,7 +3060,7 @@ def act_output(form):
             "PINDI_OUT%d_MIRROR" % n: "" if mirror == "none" else mirror,
             "PINDI_OUT%d_BRIGHTNESS" % n: "" if brightness == "0" else brightness,
             "PINDI_OUT%d_PACING" % n: "" if pacing == "fast" else pacing,
-            "PINDI_OUT%d_TRANSPORT" % n: "" if transport == "auto" else transport,
+            "PINDI_OUT%d_VIA" % n: "" if via == "auto" else via,
             # Stored as chosen: not left to the shared PINDI_BANDWIDTH default (other outputs keep theirs).
             "PINDI_OUT%d_BANDWIDTH" % n: bandwidth,
             "PINDI_OUT%d_MODE" % n: mode,

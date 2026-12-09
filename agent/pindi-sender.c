@@ -3819,7 +3819,7 @@ static void *audio_thread(void *arg)
  * PiNDI decoders only. It is told to receivers in the NDI connection metadata as
  *     <pindi_offer version="1" srt_port="9101" codec="h264"/>
  * and a PiNDI decoder that reads it may call that port instead of receiving NDI (its
- * PINDI_OUT<n>_TRANSPORT). Nothing is encoded until one does: the hardware encoder is opened for the first
+ * PINDI_OUT<n>_VIA). Nothing is encoded until one does: the hardware encoder is opened for the first
  * and closed a while after the last. Other NDI receivers never see a difference. */
 #define OFFER_PORT_BASE 9100
 static void offer_open(struct input *in, NDIlib_send_instance_t send)

@@ -5038,7 +5038,7 @@ static bool srt_probe(struct output *o)
     return found;
 }
 
-/* PINDI_OUT<n>_TRANSPORT: how a stream from another PiNDI is received. auto: H.264 over SRT when its sender
+/* PINDI_OUT<n>_VIA: how a stream from another PiNDI is received. auto: H.264 over SRT when its sender
  * offers it (pindi-sender's offer_open) and this board decodes H.264 in hardware (Pi 3/4), else NDI. ndi:
  * never SRT. srt: only SRT (NDI just finds the sender: no picture from one that doesn't offer it). A stream
  * set as rtp:// or srt:// is received that way whatever this says. */
@@ -5147,7 +5147,7 @@ static void *receiver(void *arg)
                                                                       : NDIlib_recv_color_format_BGRX_BGRA;
     bool audio_on = strcasecmp(o->audio_s, "off") != 0;
     audio_info(o, audio_on ? "" : "off");
-    const char *tr_s = ocfg(o->n, "TRANSPORT", cfg("PINDI_TRANSPORT", "auto"));
+    const char *tr_s = ocfg(o->n, "VIA", cfg("PINDI_VIA", "auto"));
     int transport = !strcasecmp(tr_s, "ndi") ? TR_NDI : !strcasecmp(tr_s, "srt") ? TR_SRT : TR_AUTO;
     /* SRT where the sender offers it: always when asked for, else with the hardware decoder (NDI's SpeedHQ is
      * the better picture where both are decoded in software). */
