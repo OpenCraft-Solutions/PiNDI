@@ -2091,6 +2091,119 @@ def check_mixer_source(stream, ip, label, k):
     return None
 
 
+def mixer_settings_html(hidden, outs, srcs):
+    """The dashboard's Mixer tab: mixer mode on or off, the sources, the graphics and each output's role."""
+    cfg = mixer_config()
+    roles = dict(cfg["roles"])
+    if not any(roles.values()):  # a first set-up: program on the first output, multiview on the second
+        for o, role in zip(outs, ("program", "multiview")):
+            roles[o["n"]] = role
+    rows = "".join(
+        '<tr><td class="mix-k">%d</td><td><input type="text" name="src%d" value="%s" placeholder="Stream name" '
+        'maxlength="159" list="mix-src" aria-label="Source %d stream name"></td><td><input type="text" '
+        'name="src%d_ip" value="%s" placeholder="Any host" maxlength="15" aria-label="Source %d IP"></td><td>'
+        '<input type="text" name="src%d_label" value="%s" placeholder="Label" maxlength="40" '
+        'aria-label="Source %d label"></td></tr>' % (
+            s["k"], s["k"], esc(s["stream"]), s["k"], s["k"], esc(s["ip"]), s["k"], s["k"], esc(s["label"]),
+            s["k"]) for s in cfg["sources"])
+    role_fields = "".join(
+        '<div><label>Output %d &middot; %s</label><select name="role%d">%s</select></div>' % (
+            o["n"], esc(o["connector"]), o["n"], "".join(
+                '<option value="%s"%s>%s</option>' % (v, " selected" if roles.get(o["n"], "") == v else "", t)
+                for v, t in MIXER_ROLES)) for o in outs) or '<p class="hint">No display outputs reported.</p>'
+    st = mixer_state(cfg)
+    status = ('<p class="status">On: program <b>%s</b>, preview <b>%s</b>, graphics %s. '
+              '<a class="button" href="/mixer">Open the mixer</a></p>' % (
+                  esc(next((s["label"] for s in st["sources"] if s["source"] == st["program"]), "-")),
+                  esc(next((s["label"] for s in st["sources"] if s["source"] == st["preview"]), "-")),
+                  "on" if st["graphics"] else "off") if st["on"] else
+              '<p class="hint">Mixer mode is off: every output plays its own stream.</p>')
+    return (
+        '<section class="card" id="mixer" data-pane="mixer"><h2>Mixer <span class="badge%s">%s</span></h2>%s'
+        '<form method="post" action="/mixer">%s'
+        '<label class="check"><input type="checkbox" name="on" value="1"%s> Mixer mode '
+        '<span class="hint">(switch between the sources below; the outputs show the program, preview or '
+        'multiview)</span></label>'
+        '<h3 class="group">Sources</h3><table class="mix-srcs"><tbody>%s</tbody></table>'
+        '<datalist id="mix-src">%s</datalist>'
+        '<p class="hint">Empty IP = any host. The label is what the mixer and the multiview show (else the stream '
+        'name). NDI streams only.</p>'
+        '<h3 class="group">Graphics</h3><div class="row"><div><label>Graphics stream (optional)</label>'
+        '<input type="text" name="graphics" value="%s" placeholder="None" maxlength="159" list="mix-src"></div>'
+        '<div><label>Graphics source IP</label><input type="text" name="graphics_ip" value="%s" placeholder="Any" '
+        'maxlength="15"></div></div><p class="hint">Shown over the program when switched on in the mixer: a '
+        'stream with an alpha channel, like an output&#39;s overlay.</p>'
+        '<h3 class="group">Outputs</h3><div class="row">%s</div>'
+        '<details class="more"><summary>More info</summary><p class="hint">Program is what goes on air; preview '
+        'is the source a cut puts on air next; the multiview shows every source in a grid (from their '
+        'low-bandwidth streams), the program framed in red and the preview in green. An output with a mixer role '
+        'ignores its own stream settings; one without plays its own stream as usual. A cut is instant: program and '
+        'preview are both received in full all the time. Saving restarts the player.</p></details>'
+        '<button>Save mixer</button></form></section>' % (
+            " on" if st["on"] else "", "on" if st["on"] else "off", status, hidden, " checked" if cfg["on"] else "",
+            rows, "".join('<option value="%s">%s</option>' % (esc(x["stream"]), esc(x["name"])) for x in srcs),
+            esc(cfg["graphics"]), esc(cfg["graphics_ip"]), role_fields))
+
+
+def mixer_page(session):
+    """The control page: program and preview buses, cut, graphics. Its script (MIXER_JS) keeps it up to date."""
+    st = mixer_state()
+    if not st["on"]:
+        body = ('<section class="card"><h2>Mixer</h2><p>Mixer mode is off, or has no sources or outputs set up.</p>'
+                '<a class="button" href="/#mixer">Set up the mixer</a></section>')
+        return page("Mixer", body, session["user"], session["csrf"])
+
+    def bus(name):
+        return "".join(
+            '<button type="button" class="mix-src" data-bus="%s" data-src="%d" title="%s"><span class="mix-n">%d'
+            '</span><span class="mix-label">%s</span><span class="mix-state" data-state="%d">%s</span></button>' % (
+                name, s["source"], esc(s["stream"]), s["source"], esc(s["label"]), s["source"], esc(s["state"]))
+            for s in st["sources"])
+    body = (
+        '<div id="mixer" data-csrf="%s"><div class="mix-top"><h2>Mixer</h2><span class="mix-msg" id="mix-msg" '
+        'role="status"></span><a href="/#mixer" class="mix-setup">Set up</a></div>'
+        '<div class="mix-bus"><h3>Program</h3><div class="mix-row" data-row="program">%s</div></div>'
+        '<div class="mix-bus"><h3>Preview</h3><div class="mix-row" data-row="preview">%s</div></div>'
+        '<div class="mix-actions"><button type="button" class="mix-cut" id="mix-cut">CUT</button>'
+        '<button type="button" class="mix-gfx" id="mix-gfx"%s>Graphics</button></div>'
+        '<p class="hint">Keys: 1&ndash;8 preview, Shift+1&ndash;8 program, Space or Enter cut, G graphics.%s</p>'
+        '</div>' % (session["csrf"], bus("program"), bus("preview"),
+                    "" if st["graphics_stream"] else " disabled title=\"No graphics stream set up\"",
+                    "" if st["player"] else ' <span class="warn">The player is not running.</span>'))
+    return page("Mixer", body, session["user"], session["csrf"], script="/mixer.js", wide=True)
+
+
+# The control page's script. A click or key posts the change to /mixer/set and shows the state that comes back;
+# the state is also fetched every second, so the page follows changes made elsewhere (another browser, the API).
+MIXER_JS = """
+(function(){var root=document.getElementById('mixer');if(!root)return;var csrf=root.dataset.csrf,busy=false,
+msg=document.getElementById('mix-msg'),cut=document.getElementById('mix-cut'),gfx=document.getElementById('mix-gfx');
+function show(d){if(!d||d.program==null)return;root.querySelectorAll('.mix-src').forEach(function(b){var k=+b.dataset.src;
+b.classList.toggle('on',b.dataset.bus==='program'?k===d.program:k===d.preview);});
+gfx.classList.toggle('on',!!d.graphics);gfx.setAttribute('aria-pressed',d.graphics?'true':'false');
+(d.sources||[]).forEach(function(s){root.querySelectorAll('[data-state="'+s.source+'"]').forEach(function(el){
+el.textContent=s.state;el.className='mix-state'+(s.state==='live'?' live':'');});});}
+function say(t){msg.textContent=t||'';}
+function send(p){if(busy)return;busy=true;var f=new URLSearchParams(p);f.set('csrf',csrf);
+fetch('/mixer/set',{method:'POST',credentials:'same-origin',body:f}).then(function(r){
+if(r.redirected||r.status===401){location.href='/login?next=/mixer';return null;}
+return r.json().then(function(d){if(!r.ok){say(d.error||('Error '+r.status));return null;}say('');return d;});})
+.then(function(d){if(d)show(d);}).catch(function(){say('No answer from the device.');})
+.then(function(){busy=false;});}
+function poll(){if(document.hidden)return;fetch('/mixer/state',{credentials:'same-origin'}).then(function(r){
+if(r.status===401){location.href='/login?next=/mixer';return null;}return r.ok?r.json():null;})
+.then(function(d){if(d&&!busy)show(d);}).catch(function(){});}
+root.addEventListener('click',function(e){var b=e.target.closest('.mix-src');if(b){var p={};p[b.dataset.bus]=b.dataset.src;send(p);}});
+cut.addEventListener('click',function(){send({cut:'1'});});
+gfx.addEventListener('click',function(){send({graphics:'toggle'});});
+document.addEventListener('keydown',function(e){if(e.ctrlKey||e.altKey||e.metaKey||/^(INPUT|SELECT|TEXTAREA)$/.test(e.target.tagName))return;
+var m=/^Digit([1-8])$/.exec(e.code);if(m){e.preventDefault();var p={};p[e.shiftKey?'program':'preview']=m[1];send(p);return;}
+if(e.code==='Space'||e.code==='Enter'||e.code==='NumpadEnter'){e.preventDefault();send({cut:'1'});return;}
+if(e.code==='KeyG'&&!gfx.disabled){e.preventDefault();send({graphics:'toggle'});}});
+poll();setInterval(poll,1000);document.addEventListener('visibilitychange',poll);})();
+"""
+
+
 # ---------------------------------------------------------------- remote control over HDMI-CEC (experimental)
 
 # The TV remote's buttons, mapped per output. Read by the player (group pindi-media), which notices a change by
@@ -2473,6 +2586,23 @@ background:#000;display:block;min-height:40px}.thumb.none{visibility:hidden}
 td:last-child{width:auto;white-space:nowrap}header{flex-wrap:wrap}
 @media(max-width:600px){.row{grid-template-columns:1fr}main{padding:12px}dl{grid-template-columns:1fr}
 dt{margin-top:6px}dd{margin-bottom:2px}td:nth-child(2){display:none}}
+main.wide{max-width:1280px}
+table.mix-srcs td{padding:4px 4px;text-align:left;white-space:normal}table.mix-srcs td.mix-k{width:2em;color:var(--muted)}
+.mix-top{display:flex;align-items:baseline;gap:14px}.mix-top h2{margin:0 0 8px;font-size:18px}
+.mix-msg{flex:1;color:var(--bad);font-size:14px}.mix-setup{font-size:14px}
+.mix-bus h3{margin:14px 0 6px;font-size:13px;text-transform:uppercase;letter-spacing:.6px;color:var(--muted)}
+.mix-row{display:grid;grid-template-columns:repeat(auto-fill,minmax(130px,1fr));gap:8px}
+button.mix-src{margin:0;display:flex;flex-direction:column;align-items:flex-start;gap:2px;min-height:78px;
+padding:8px 10px;background:#1a232d;border:2px solid var(--line);text-align:left;overflow:hidden}
+.mix-n{font-size:12px;color:var(--muted)}.mix-label{font-size:16px;font-weight:600;word-break:break-word}
+.mix-state{font-size:12px;color:var(--warn)}.mix-state.live{color:var(--muted)}
+[data-row=program] button.mix-src.on{background:#5a1512;border-color:var(--bad)}
+[data-row=preview] button.mix-src.on{background:#123a1d;border-color:var(--ok)}
+button.mix-src.on .mix-n,button.mix-src.on .mix-state{color:#fff}
+.mix-actions{display:flex;gap:12px;margin:18px 0 6px}.mix-actions button{margin:0;min-height:64px;min-width:140px;
+font-size:20px;font-weight:700;letter-spacing:1px}button.mix-cut{background:#8e2c27}
+button.mix-gfx{background:#2a3644}button.mix-gfx.on{background:var(--warn);color:#000}
+@media(max-width:600px){table.mix-srcs td:nth-child(2){display:table-cell}.mix-actions button{flex:1}}
 """
 
 FAVICON = ('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32"><rect width="32" height="32" rx="7" '
@@ -2489,6 +2619,7 @@ if(!document.querySelector('nav.tabs a[data-tab="'+t+'"]'))t='overview';
 document.querySelectorAll('nav.tabs a').forEach(function(a){a.classList.toggle('on',a.dataset.tab===t);});
 document.querySelectorAll('[data-pane]').forEach(function(s){s.hidden=s.dataset.pane!==t;});store('tab',t);}
 if(document.querySelector('nav.tabs')){showTab(location.hash.slice(1)||stored('tab')||'overview');
+window.addEventListener('hashchange',function(){if(location.hash.length>1)showTab(location.hash.slice(1));});
 document.querySelector('nav.tabs').addEventListener('click',function(e){var a=e.target.closest('a[data-tab]');
 if(!a)return;e.preventDefault();showTab(a.dataset.tab);history.replaceState(null,'','#'+a.dataset.tab);});}
 /* Settings sections stay open across a save (the page comes back from the redirect). */
@@ -2662,8 +2793,8 @@ def dashboard(session):
         return '<details class="more"><summary>More info</summary><p class="hint">%s</p></details>' % text
 
     # Tabs: each card says which one it is on (data-pane); without JavaScript they are all shown.
-    tabs = [("overview", "Overview"), ("outputs", "Outputs"), ("inputs", "Inputs"), ("settings", "Settings"),
-            ("system", "System")]
+    tabs = [("overview", "Overview"), ("outputs", "Outputs"), ("inputs", "Inputs"), ("mixer", "Mixer"),
+            ("settings", "Settings"), ("system", "System")]
     parts.append('<nav class="tabs">%s</nav>' % "".join(
         '<a href="#%s" data-tab="%s">%s</a>' % (t, t, label) for t, label in tabs))
 
@@ -2806,6 +2937,17 @@ def dashboard(session):
                          'over the video only, not over the splash, and keeps its own aspect ratio, full screen. '
                          'The sound is the main stream&#39;s. NDI only.')))
     ov_srcs = visible_sources()
+    mix_cfg = mixer_config()
+    mix_roles = {n: r for n, r in mix_cfg["roles"].items() if r} if mix_cfg["on"] else {}
+    mix_names = dict(MIXER_ROLES)
+
+    def mix_note(n):
+        """An output with a mixer role: what it shows instead of its own stream."""
+        if n not in mix_roles:
+            return ""
+        return ('<p class="msg warn">Mixer mode: this output shows the %s (<a href="/mixer">open the mixer</a>, '
+                '<a href="#mixer">set up</a>). Its own stream settings below are not used.</p>' %
+                esc(mix_names[mix_roles[n]].split(": ")[1]))
 
     # One card per display output
     if not outs:
@@ -2870,7 +3012,7 @@ def dashboard(session):
             '<button>Save output %d</button> '
             '<button class="secondary" formaction="/identify" name="identify" value="1">Identify</button> '
             '<button class="secondary" name="reset" value="1">Reset to default</button></form></details>%s</section>' %
-            (n, n, esc(o["connector"]), badge, status_rows, n, hidden, n,
+            (n, n, esc(o["connector"]), badge, mix_note(n) + status_rows, n, hidden, n,
              " checked" if o["enabled"] else "",
              n, esc(o["stream"]), esc(default_out_stream(n)), n, esc(o["source_ip"]), esc(o["backup"]),
              options(BANDWIDTHS, o["bandwidth"]), options(VIAS, o["via"]), " checked" if o["low_delay"] else "",
@@ -2918,6 +3060,8 @@ def dashboard(session):
                      '<span class="badge">%d</span></h2></summary><table>%s</table></details>' %
                      (len(srcs), "".join('<tr><td>%s</td><td>%s</td><td>%s</td></tr>' %
                                          (esc(s["name"]), esc(s["ip"]), use_buttons(s)) for s in srcs)))
+
+    parts.append(mixer_settings_html(hidden, outs, srcs))
 
     # Outgoing streams (capture devices)
     used = {i["slot"] for i in ins if i["slot"]}
