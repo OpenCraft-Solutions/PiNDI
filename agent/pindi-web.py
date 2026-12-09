@@ -1606,6 +1606,7 @@ def outputs():
             "brightness": out_setting(env, n, "BRIGHTNESS", "0"),
             "pacing": out_setting(env, n, "PACING", "fast"),
             "via": via_of(env, n),
+            "low_delay": out_setting(env, n, "LOW_DELAY", "0") == "1",
             "bandwidth": "lowest" if bandwidth == "lowest" else "highest", "format": fmt,
             "mode_setting": out_setting(env, n, "MODE"),
             "audio_out": out_setting(env, n, "AUDIO", "hdmi").lower(),
@@ -2407,6 +2408,8 @@ def dashboard(session):
             'placeholder="None" maxlength="200"></div>'
             '<div><label>Receive quality</label><select name="bandwidth">%s</select></div>'
             '<div><label>From other PiNDIs</label><select name="via">%s</select></div></div>'
+            '<label class="check"><input type="checkbox" name="low_delay" value="1"%s> In the room with the '
+            'performers: lowest delay <span class="hint">(lip sync: always Full NDI, fast frame pacing)</span></label>'
             '<p class="hint">Empty stream name = %s, empty IP = any host.</p>%s'
             '<h3 class="group">Picture</h3><div class="row">'
             '<div><label>Display mode</label><select name="display_mode">%s</select></div>'
@@ -2427,14 +2430,19 @@ def dashboard(session):
             (n, n, esc(o["connector"]), badge, status_rows, n, hidden, n,
              " checked" if o["enabled"] else "",
              n, esc(o["stream"]), esc(default_out_stream(n)), n, esc(o["source_ip"]), esc(o["backup"]),
-             options(BANDWIDTHS, o["bandwidth"]), options(VIAS, o["via"]), esc(default_out_stream(n)),
+             options(BANDWIDTHS, o["bandwidth"]), options(VIAS, o["via"]), " checked" if o["low_delay"] else "",
+             esc(default_out_stream(n)),
              more('A source IP is also searched directly, so senders on other subnets work. The backup plays '
                   'while the main stream is unavailable. The low-bandwidth preview is a small (typically '
                   '640&times;360) stream every sender provides, for slow networks. From other PiNDIs: '
                   'Automatic takes the H.264 over SRT a PiNDI sender offers instead of its NDI (a few Mbit/s '
                   'instead of 100 or more, decoded in hardware) where this device has the hardware decoder '
                   '(Pi 3 or 4), and goes back to NDI by itself when that fails; NDI only never does; H.264 over '
-                  'SRT only shows nothing from a sender that doesn&#39;t offer it.An H.264 RTP stream instead of '
+                  'SRT only shows nothing from a sender that doesn&#39;t offer it. In the room with the performers: '
+                  'for screens and projectors where the picture must keep up with the live sound (lip sync), '
+                  'whatever is set for those two and for frame pacing. Also put the projector or TV in its game '
+                  'or low-latency mode, and send 60 fps from the camera. '
+                  'An H.264 RTP stream instead of '
                   'NDI: <code>rtp://&lt;multicast group&gt;:&lt;port&gt;</code>, or <code>rtp://:&lt;port&gt;</code> '
                   'for one sent to this device. An SRT stream: <code>srt://&lt;sender&gt;:&lt;port&gt;</code> calls '
                   'the sender (another PiNDI, OBS, ffmpeg, an encoder), <code>srt://:&lt;port&gt;</code> waits for '
@@ -3007,7 +3015,8 @@ def act_output(form):
     if n not in [o["n"] for o in outputs()]:
         return ("err", "Unknown output.")
     keys = ("ENABLED", "STREAM", "SOURCE_IP", "ROTATE", "MIRROR", "BANDWIDTH", "MODE", "AUDIO", "AUDIO_DELAY_MS",
-            "BACKUP_STREAM", "STANDBY_MIN", "CEC", "BRIGHTNESS", "PACING", "VIA")
+            "BACKUP_STREAM", "STANDBY_MIN", "CEC", "BRIGHTNESS", "PACING", "VIA",
+            "LOW_DELAY")
     updates = {"PINDI_OUT%d_%s" % (n, k): "" for k in keys}
     if n == 1:  # settings from before multi-output support
         updates.update({"PINDI_" + k: "" for k in LEGACY_OUT1})
@@ -3061,6 +3070,7 @@ def act_output(form):
             "PINDI_OUT%d_BRIGHTNESS" % n: "" if brightness == "0" else brightness,
             "PINDI_OUT%d_PACING" % n: "" if pacing == "fast" else pacing,
             "PINDI_OUT%d_VIA" % n: "" if via == "auto" else via,
+            "PINDI_OUT%d_LOW_DELAY" % n: "1" if form.get("low_delay") == "1" else "",
             # Stored as chosen: not left to the shared PINDI_BANDWIDTH default (other outputs keep theirs).
             "PINDI_OUT%d_BANDWIDTH" % n: bandwidth,
             "PINDI_OUT%d_MODE" % n: mode,

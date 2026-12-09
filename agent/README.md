@@ -420,9 +420,34 @@ On the sender, clear **Offer H.264 over SRT to PiNDI decoders** on the input
 card to send NDI only. A stream set as `rtp://` or `srt://` is always
 received that way, whatever these settings say.
 
-SRT carries more delay than NDI on a wired network (its 120 ms latency, to
-resend lost packets): choose **NDI only** for the screens where a few frames
-matter, such as a confidence monitor for someone on stage.
+SRT costs more delay than Full NDI: 40 ms to resend lost packets (the offer
+uses 40 instead of SRT's usual 120, which a local network doesn't need), plus
+the H.264 encoder and decoder. That's fine for lobby and hallway screens.
+
+### Lip sync: screens in the room with the performers
+
+Where the picture must keep up with the live sound, such as projectors
+behind the singers, tick **In the room with the performers: lowest delay** in
+the output's settings. That output then always receives Full NDI and shows
+each frame at the next refresh, whatever its other settings say.
+
+People notice a picture that trails the sound at about 45 ms, which is
+2-3 frames at 60 fps for the whole chain from camera to screen. The rest of
+the chain counts as much as PiNDI:
+
+- **The projector or TV** is often the largest delay (30-100 ms): use its
+  game or low-latency mode, turn off motion smoothing, keystone correction
+  and noise reduction, and feed it its native resolution.
+- **Send 60 fps:** every delay that is counted in frames halves.
+- **Capture:** an HDMI bridge on the camera connector or a USB 3 card sending
+  raw video (YUY2/UYVY) is quicker than a card sending MJPEG.
+- **The camera's** own processing: use its low-latency mode if it has one.
+
+Sound helps further back: it travels about 1 ft per ms, so 50 ft from the
+stage the voice arrives about 45 ms late and a picture that is 2-3 frames
+behind is in step there. The front rows and the performers are the ones who
+see the difference. To measure the whole chain, film a clap and the screen
+together in slow motion on a phone and count the frames between them.
 
 ## Recording to a USB drive
 
