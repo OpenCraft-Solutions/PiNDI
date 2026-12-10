@@ -1102,7 +1102,10 @@ static void discover_outputs(void)
             o->ovstate[b] = B_NONE;
         LOG("display: output %d = %s (video as %s)", o->n, o->conn_name,
             o->has_uyvy ? "UYVY" : o->has_nv16 ? "NV16" : "RGB");
-        if (*ocfg(o->n, "OVERLAY", "") && strcmp(ocfg(o->n, "ENABLED", "1"), "0"))
+        /* Its own overlay, or the mixer's graphics on a program output (configure_mixer sets that up later). */
+        bool mix_gfx = !strcmp(cfg("PINDI_MIXER", ""), "1") && *cfg("PINDI_MIXER_GRAPHICS", "") &&
+                       !strcmp(ocfg(o->n, "MIXER", ""), "program");
+        if ((*ocfg(o->n, "OVERLAY", "") || mix_gfx) && strcmp(ocfg(o->n, "ENABLED", "1"), "0"))
             ov_discover(o, pr, &used_ov);
     }
 out:
