@@ -303,7 +303,7 @@ Mirabox "StreamDock" (sold as Streonor, Ajazz AKP153E and others, USB ID
 | --- | --- | --- |
 | Top | Sources 1-5 | CPU |
 | Middle | Sources 6-10 | Temperature and memory in use |
-| Bottom | Overlay, CUT, AUTO, BLANK, FREEZE | Network received, receivers of the NDI outputs |
+| Bottom | Overlay, CUT, AUTO, BLANK, FREEZE | Network load: the busiest wired port, % of its link speed |
 
 A source key puts that source on preview. Each source key shows its label,
 framed red while on program and green while on preview, like the multiview;

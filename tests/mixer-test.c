@@ -706,9 +706,10 @@ int main(void)
     deck_side_stats(side, now_ms());
     usleep(300000);
     deck_side_stats(side, now_ms());
-    CHECK(!strcmp(side[0].title, "CPU") && side[0].value[0] && side[1].sub[0] == 'R' && side[2].value[0],
-          "deck: side screen stats (%s %s | %s %s %s | %s %s %s)", side[0].title, side[0].value, side[1].title,
-          side[1].value, side[1].sub, side[2].title, side[2].value, side[2].sub);
+    CHECK(!strcmp(side[0].title, "CPU") && side[0].value[0] && side[1].sub[0] == 'R' &&
+              !strcmp(side[2].title, "NET") && (!side[2].value[0] || strchr(side[2].value, '%')),
+          "deck: side screen stats (%s %s | %s %s %s | %s %s)", side[0].title, side[0].value, side[1].title,
+          side[1].value, side[1].sub, side[2].title, side[2].value[0] ? side[2].value : "-");
     if (getenv("DECK")) { /* the Mirabox as seen from the front */
         FT_Library dl;
         FT_Face df = NULL;
