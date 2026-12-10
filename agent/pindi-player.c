@@ -6687,6 +6687,7 @@ static void uyvy_fill(uint8_t *d, int stride, int x, int y, int w, int h, int Y,
 struct ndi_out {
     char name[16];
     bool on;                 /* set up (PINDI_MIXER_NDI_<NAME>) */
+    int max_fps;             /* at most this many pictures a second (0: as they come) */
     NDIlib_send_instance_t send;
     pthread_t thr;
     bool started;
@@ -6708,7 +6709,11 @@ static void mix_publish(void);
 /* The mixer thread: is a picture wanted now? */
 static bool ndi_out_wants(struct ndi_out *o, uint64_t now)
 {
-    return o->started && (__atomic_load_n(&o->conns, __ATOMIC_RELAXED) > 0 || now - o->last_put >= 200);
+    if (!o->started)
+        return false;
+    if (__atomic_load_n(&o->conns, __ATOMIC_RELAXED) <= 0)
+        return now - o->last_put >= 200;
+    return !o->max_fps || now - o->last_put >= (uint64_t)(1000 / o->max_fps - 3); /* 60p -> every other one */
 }
 
 /* The mixer thread: the buffer to draw the next picture in (1920x1080 UYVY, 3840 bytes a row). */
@@ -7238,6 +7243,7 @@ static void *mix_av_thread(void *arg)
     if (!oy || !oa)
         want_orx = false;
     bool ohas = false, o_noalpha_logged = false, ndi_ovl = false;
+    uint64_t np_seen = 0, o_conv = 0; /* PROGRAM last had a receiver; the overlay last converted */
 
     while (running) {
         uint64_t now = now_ms();
@@ -7249,6 +7255,12 @@ static void *mix_av_thread(void *arg)
         pthread_mutex_unlock(&mix.lock);
         if (want_v == want_p)
             want_v = 0;
+        /* The overlay is received for PROGRAM only while something receives PROGRAM (and 10 s after): it is a
+         * full stream to decode, and converting it costs as much again. */
+        bool np_live = NP->started && __atomic_load_n(&NP->conns, __ATOMIC_RELAXED) > 0;
+        if (np_live)
+            np_seen = now;
+        bool orx_need = want_orx && np_seen && now - np_seen < 10000;
         bool show_ovl = ovl_on && ohas; /* the overlay over PROGRAM's NDI pictures */
         const uint8_t *noy = show_ovl ? oy : NULL, *noa = show_ovl ? oa : NULL;
 
@@ -7445,7 +7457,7 @@ static void *mix_av_thread(void *arg)
                 r->tally = -1;
                 mix_source_state(true, r->k, MS_CONNECTING, NULL);
             }
-            const NDIlib_source_t *opick = want_orx && !orx.recv ? mix_find_stream(srcs, count, mix.ovl, mix.ovl_ip)
+            const NDIlib_source_t *opick = orx_need && !orx.recv ? mix_find_stream(srcs, count, mix.ovl, mix.ovl_ip)
                                                                  : NULL;
             if (opick) {
                 char name[128];
@@ -7566,6 +7578,12 @@ static void *mix_av_thread(void *arg)
 
         /* The overlay for PROGRAM's NDI output: its newest picture; PROGRAM again when it changes, or when the
          * overlay goes on or off. */
+        if (orx.recv && !orx_need) {
+            LOG("mixer: NDI output PROGRAM: no one receives it, disconnecting the overlay %s", orx.src);
+            ndi->recv_destroy(orx.recv);
+            orx.recv = NULL;
+            ohas = ndi_ovl = false;
+        }
         if (orx.recv) {
             bool fresh = false;
             for (int n = 0; n < 4; n++) {
@@ -7575,10 +7593,12 @@ static void *mix_av_thread(void *arg)
                         LOG("mixer: NDI output PROGRAM: overlay %s, first picture (%dx%d)", orx.src, v.xres, v.yres);
                     orx.got = true;
                     orx.frame = now;
-                    if (ovl_on) { /* converted only while it is shown */
-                        if (mv_ovl_take(&v, oy, oa, 1920, 1080))
+                    /* Converted only while shown and received, at most 30 times a second. */
+                    if (ovl_on && np_live && (!ohas || now - o_conv >= 33)) {
+                        if (mv_ovl_take(&v, oy, oa, 1920, 1080)) {
                             ohas = fresh = true;
-                        else if (!o_noalpha_logged) {
+                            o_conv = now;
+                        } else if (!o_noalpha_logged) {
                             LOG("mixer: NDI output PROGRAM: the overlay %s has no alpha channel: not shown", orx.src);
                             o_noalpha_logged = true;
                         }
@@ -8876,6 +8896,7 @@ static void configure_mixer(void)
         snprintf(key, sizeof key, "PINDI_MIXER_NDI_%s", ndi_names[i]);
         snprintf(mix.ndi[i].name, sizeof mix.ndi[i].name, "%s", ndi_names[i]);
         mix.ndi[i].on = mix.on && strcmp(cfg(key, "1"), "0");
+        mix.ndi[i].max_fps = i == 1 ? 30 : 0; /* PREVIEW: a confidence picture, half the compression */
         nndi += mix.ndi[i].on;
     }
     if (mix.on && (!nsrc || (!roles && !nndi))) {
