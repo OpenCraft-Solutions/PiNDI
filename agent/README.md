@@ -257,14 +257,17 @@ with cuts only. Set it up on the dashboard's **Mixer** tab:
   program on output 1 and multiview on output 2.
 - **Overlay** (optional): a stream with an alpha channel (lower thirds, a
   logo), shown over the program when switched on, like an output's own
-  overlay. The multiview shows it over its preview and program views too.
+  overlay. NDI PREVIEW and the multiview's program and preview views show it
+  too while it is on.
 - **Crossfade**: how long **AUTO** takes (0.5-3 s, 1 s by default).
 - **Frame rates**: the preview (its screens and NDI PREVIEW) at 30 pictures a
   second by default, 15, or as received; the multiview's small views at 15 by
   default (30, 10 or 5). They are for the operator, and fewer pictures take
-  less of the CPU. The program and the multiview's large views are unchanged.
+  less of the CPU. The program (its screens and NDI PROGRAM) as received by
+  default, or 30: a 1080p60 source then goes out as 1080p30, for half the
+  work. The sound is unchanged.
 - **NDI outputs** (all on by default): the mixer sends **PROGRAM** (with the
-  overlay and the sound), **PREVIEW** and **MULTIVIEW** on the network as NDI
+  overlay and the sound), **PREVIEW** (with the overlay too) and **MULTIVIEW** on the network as NDI
   sources named `<device> (PROGRAM)` and so on, for a recorder, a stream (OBS,
   vMix) or another PiNDI. Each is 1920×1080. It is compressed only while
   something receives it, which costs CPU: on a Pi 5, receive one or two of them
@@ -287,13 +290,22 @@ browsers can control the mixer at once, and each follows what the others do.
   full all the time, so a cut swaps them without connecting to anything (one
   frame). Changing the preview connects to the new source, which takes a
   moment.
-- **The multiview costs little.** It uses the low-bandwidth stream every NDI
-  sender offers (typically 640×360).
+- **The multiview's program and preview views are NDI PROGRAM and PREVIEW.**
+  They are the very pictures those outputs send (with the overlay, a fade,
+  FREEZE, BLANK), made smaller, so they can't differ from what goes out. With
+  no one receiving an NDI output, or with the NDI outputs off, the picture is
+  still made the same way, just not sent.
+- **The multiview's small views cost little.** They use the low-bandwidth
+  stream every NDI sender offers (typically 640×360).
 - **Tally:** senders that show tally (cameras, NDI Tools, OBS) light red for
   program and green for preview. The overlay's sender is on program while the
   overlay is on, and if it is also one of the sources, its multiview tile is
   framed red.
 - **Sound** follows the program.
+- **When the Pi can't keep up** (the program's receiver drops frames, or
+  memory runs short), the preview, the multiview's small views and the overlay
+  of NDI PROGRAM slow down until 30 s after it caught up; the program keeps
+  its full rate. The mixer page and the keypad's CPU screen say "behind".
 - **A program source that stops sending** stays on its last picture (no
   splash on air); its multiview tile says "no video". A cut to a source with
   no picture yet shows black until its first.

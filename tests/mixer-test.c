@@ -139,15 +139,18 @@ static bool f_set_tally(NDIlib_recv_instance_t p, const NDIlib_tally_t *t)
     return true;
 }
 static int f_conns(NDIlib_recv_instance_t p) { (void)p; return 1; }
+static long long fake_dropped; /* every receiver's dropped frames, of 60 a second received */
 static void f_perf(NDIlib_recv_instance_t p, NDIlib_recv_performance_t *t, NDIlib_recv_performance_t *d)
 {
     (void)p;
     memset(t, 0, sizeof *t);
     memset(d, 0, sizeof *d);
+    t->video_frames = (int64_t)(now_ms() * 60 / 1000);
+    d->video_frames = __atomic_load_n(&fake_dropped, __ATOMIC_RELAXED);
 }
 
 /* NDI outputs: what each sent last (luma at (100, 100) and (100, 540)), and how many. */
-struct fsend { char name[32]; int y_top, y_mid, frames, w, h, audio; };
+struct fsend { char name[32]; int y_top, y_mid, frames, w, h, audio; uint8_t *last; /* its last picture */ };
 static struct fsend fsends[4];
 static int nfsend;
 static NDIlib_send_instance_t f_send_create(const NDIlib_send_create_t *c)
@@ -180,6 +183,8 @@ static void f_send_video(NDIlib_send_instance_t p, const NDIlib_video_frame_v2_t
     f->y_top = v->p_data[(size_t)100 * v->line_stride_in_bytes + 100 * 2 + 1];
     f->y_mid = v->p_data[(size_t)540 * v->line_stride_in_bytes + 100 * 2 + 1];
     f->frames++;
+    if (v->xres == 1920 && v->yres == 1080 && v->line_stride_in_bytes == 3840 && (f->last || (f->last = malloc(NDI_OUT_SZ))))
+        memcpy(f->last, v->p_data, NDI_OUT_SZ);
     pthread_mutex_unlock(&flock);
 }
 static void f_send_audio(NDIlib_send_instance_t p, const NDIlib_audio_frame_v3_t *a)
@@ -381,8 +386,8 @@ int main(void)
     int t = wait_for(P, 1, 3000);
     CHECK(t >= 0, "program output shows source 1 (after %d ms)", t);
     usleep(2500000);
-    CHECK(ovl_receivers() == 0 && fsend_get("PROGRAM").frames == 0,
-          "no one receives NDI PROGRAM: the overlay not received for it, nothing sent");
+    CHECK(ovl_receivers() == 1 && fsend_get("PROGRAM").frames == 0, /* the multiview shows PROGRAM: its overlay */
+          "no one receives NDI PROGRAM: nothing sent (the overlay received for the multiview, %d)", ovl_receivers());
     fsend_conns = 1;
     uint64_t o0 = now_ms();
     while (!ovl_receivers() && now_ms() - o0 < 4000)
@@ -534,10 +539,47 @@ int main(void)
     bg = mv[(size_t)100 * 3840 + (size_t)bx * 2 + 1];
     want = (bg * 55 + gY * 200 + 127) / 255;
     got = mv[(size_t)270 * 3840 + (size_t)bx * 2 + 1];
-    CHECK(abs(got - want) <= 2, "overlay over the preview view (Y %d, %d expected)", got, want);
+    CHECK(abs(got - want) <= 2, "overlay over the preview view, as on NDI PREVIEW (Y %d, %d expected)", got, want);
+    /* The large views are NDI PROGRAM's and PREVIEW's very pictures, made smaller: pixel for pixel (inside the
+     * border and above the label bar). */
+    static uint8_t half[960 * 540 * 2];
+    for (int b = 0; b < 2; b++) {
+        const char *nm = b ? "PROGRAM" : "PREVIEW";
+        uint8_t *sent = malloc(NDI_OUT_SZ);
+        pthread_mutex_lock(&flock);
+        bool have = false;
+        for (int i = 0; i < nfsend; i++)
+            if (!strcmp(fsends[i].name, nm) && fsends[i].last) {
+                memcpy(sent, fsends[i].last, NDI_OUT_SZ);
+                have = true;
+            }
+        pthread_mutex_unlock(&flock);
+        int diff = -1;
+        if (have) {
+            uyvy_scale(sent, 1920, 1080, 3840, half, 960, 540, 1920);
+            diff = 0;
+            for (int y = 8; y < 540 - 46; y++)
+                diff += memcmp(mv + (size_t)y * 3840 + (size_t)(b * 960 + 8) * 2, half + (size_t)y * 1920 + 16,
+                               (960 - 16) * 2) != 0;
+        }
+        free(sent);
+        CHECK(diff == 0, "multiview %s view = NDI %s's picture (%d rows differ)", nm, nm, diff);
+    }
+    /* With no one receiving them (made for the multiview alone, only the rows it takes): the same views. */
+    static uint8_t mv2[3840 * 1080];
+    fsend_conns = 0;
+    usleep(300000);
+    take_frame(M, 0, 0, NULL);
+    usleep(100000);
+    take_frame(M, 0, 0, mv2);
+    fsend_conns = 1;
+    int vdiff = 0;
+    for (int y = 8; y < 540 - 46; y++)
+        vdiff += memcmp(mv + (size_t)y * 3840 + 16, mv2 + (size_t)y * 3840 + 16, (1920 - 32) * 2) != 0;
+    CHECK(vdiff == 0, "no one receiving NDI PROGRAM and PREVIEW: the same large views (%d rows differ)", vdiff);
     p = mv + (size_t)542 * 3840 + (size_t)(1536 + 100) * 2;
     CHECK(p[1] == 63 && p[2] == 240, "the overlay's own source (5) framed red (Y %d V %d)", p[1], p[2]);
-    CHECK(tally_of(3, NDIlib_recv_bandwidth_lowest, true) >= 1, "program tally to the overlay's sender");
+    CHECK(tally_of(3, NDIlib_recv_bandwidth_highest, true) >= 1, "program tally to the overlay's sender");
     ctl("program=2\npreview=1\noverlay=0\n");
     usleep(300000);
     take_frame(M, 0, 0, NULL);
@@ -548,7 +590,8 @@ int main(void)
     CHECK(got == bg, "overlay off: none over the program view (Y %d, %d above)", got, bg);
     p = mv + (size_t)542 * 3840 + (size_t)(1536 + 100) * 2;
     CHECK(p[1] == 60, "overlay off: source 5 framed grey again (Y %d)", p[1]);
-    CHECK(tally_of(3, NDIlib_recv_bandwidth_lowest, true) == 0, "overlay off: no program tally to its sender");
+    CHECK(tally_of(3, NDIlib_recv_bandwidth_lowest, true) == 0 && tally_of(3, NDIlib_recv_bandwidth_highest, true) == 0,
+          "overlay off: no program tally to its sender");
 
     /* BLANK: program black (and silent), no program tally; and back. */
     CHECK(wait_for(P, 2, 1000) >= 0, "program 2 before BLANK");
@@ -577,6 +620,8 @@ int main(void)
     ctl("program=2\npreview=1\noverlay=0\nblank=0\n");
     t = wait_for(P, 2, 500);
     CHECK(t >= 0 && t <= 60, "BLANK off: program 2 again after %d ms", t);
+    for (uint64_t q0 = now_ms(); tally_of(1, NDIlib_recv_bandwidth_highest, true) != 1 && now_ms() - q0 < 200;)
+        usleep(1000); /* told in the loop that posts the picture: just after it */
     CHECK(tally_of(1, NDIlib_recv_bandwidth_highest, true) == 1, "BLANK off: program tally again");
 
     /* The overlay over NDI PROGRAM (the displays have it on a plane of their own). */
@@ -586,11 +631,37 @@ int main(void)
     CHECK(src_of(fs.y_top) == 2 && fs.y_mid != fs.y_top && fs.y_mid > 0,
           "overlay on: over NDI PROGRAM's middle third (Y %d, %d above)", fs.y_mid, fs.y_top);
     fs = fsend_get("PREVIEW");
-    CHECK(fs.y_mid == fs.y_top, "overlay on: not over NDI PREVIEW (Y %d, %d)", fs.y_mid, fs.y_top);
+    CHECK(src_of(fs.y_top) == 1 && fs.y_mid != fs.y_top && fs.y_mid > 0,
+          "overlay on: over NDI PREVIEW's middle third too (Y %d, %d above)", fs.y_mid, fs.y_top);
     ctl("program=2\npreview=1\noverlay=0\nblank=0\n");
     usleep(300000);
     fs = fsend_get("PROGRAM");
     CHECK(fs.y_mid == fs.y_top, "overlay off: none over NDI PROGRAM (Y %d, %d)", fs.y_mid, fs.y_top);
+
+    /* With a program display that receives the overlay (its overlay thread, played here), NDI PROGRAM takes its
+     * pictures: no receiver of its own. */
+    CHECK(mix_ovl_out == P, "the program display's overlay receiver feeds NDI PROGRAM");
+    P->ov_thr_started = true;
+    ctl("program=2\npreview=1\noverlay=1\nblank=0\n");
+    int ovr = -1;
+    for (uint64_t t0 = now_ms(); now_ms() - t0 < 1000 && !__atomic_load_n(&mix.ovl_want, __ATOMIC_RELAXED);)
+        usleep(10000);
+    usleep(100000);
+    ovr = ovl_receivers();
+    struct frecv lt = { .src = 3, .bw = NDIlib_recv_bandwidth_highest };
+    NDIlib_video_frame_v2_t lv;
+    f_capture((NDIlib_recv_instance_t)&lt, &lv, NULL, NULL, 0); /* a lower third, 1920x1080 BGRA */
+    mix_ovl_put(&lv);
+    f_free_video(NULL, &lv);
+    usleep(300000);
+    fs = fsend_get("PROGRAM");
+    CHECK(__atomic_load_n(&mix.ovl_want, __ATOMIC_RELAXED) && ovr == 0 && src_of(fs.y_top) == 2 &&
+              fs.y_mid != fs.y_top,
+          "shared overlay: over NDI PROGRAM (Y %d, %d above), %d receivers of its own", fs.y_mid, fs.y_top, ovr);
+    ctl("program=2\npreview=1\noverlay=0\nblank=0\n");
+    usleep(200000);
+    CHECK(!__atomic_load_n(&mix.ovl_want, __ATOMIC_RELAXED), "shared overlay: not wanted while off");
+    P->ov_thr_started = false;
     fs = fsend_get("MULTIVIEW");
     CHECK(fs.frames > 10 && fs.w == 1920, "NDI MULTIVIEW sends (%d pictures)", fs.frames);
     int pv0 = fsend_get("PREVIEW").frames, pg0 = fsend_get("PROGRAM").frames;
@@ -606,6 +677,15 @@ int main(void)
     CHECK(vf >= 12 && vf <= 17 && pv >= 12 && pv <= 17, "preview at 15 fps: the preview output %d in 1 s, NDI PREVIEW %d",
           vf, pv);
     mix.preview_fps = mix.ndi[1].max_fps = 30;
+    mix.program_fps = mix.ndi[0].max_fps = 30; /* PINDI_MIXER_PROGRAM_FPS=30: 1080p30 of a 60p source */
+    pg0 = fsend_get("PROGRAM").frames;
+    int pf = 0;
+    for (uint64_t t0 = now_ms(); now_ms() - t0 < 1000; usleep(2000))
+        pf += take_frame(P, 10, 10, NULL) >= 0;
+    pg = fsend_get("PROGRAM").frames - pg0;
+    CHECK(pf >= 26 && pf <= 34 && pg >= 26 && pg <= 34, "program at 30 fps: the program output %d in 1 s, NDI PROGRAM %d",
+          pf, pg);
+    mix.program_fps = mix.ndi[0].max_fps = 0;
 
     /* FREEZE: the program outputs keep their picture while the source goes on (sound too); a cut ends it. */
     ctl("program=2\npreview=1\noverlay=0\nblank=0\nfreeze=0\n");
@@ -686,6 +766,25 @@ int main(void)
     CHECK(t >= 0, "interlaced source: still on program (after %d ms)", t);
     fields_src = -1;
 
+    /* Behind: the program's receiver drops frames. The preview and the multiview slow down, the program not. */
+    for (uint64_t t0 = now_ms(); now_ms() - t0 < 5000 && !mix_is_behind(); usleep(100000))
+        __atomic_add_fetch(&fake_dropped, 30, __ATOMIC_RELAXED); /* half of them */
+    pv0 = fsend_get("PREVIEW").frames;
+    pg0 = fsend_get("PROGRAM").frames;
+    usleep(1000000);
+    pv = fsend_get("PREVIEW").frames - pv0;
+    pg = fsend_get("PROGRAM").frames - pg0;
+    st[0] = 0;
+    f = fopen(RUN_DIR "/mixer", "r");
+    if (f) {
+        st[fread(st, 1, sizeof st - 1, f)] = 0;
+        fclose(f);
+    }
+    CHECK(mix_is_behind() && strstr(st, "behind=1\n") && mix_thumb_fps() == 5 && pv <= 17 && pg >= 50,
+          "behind: NDI PREVIEW %d a second, PROGRAM %d, tiles at %d, published", pv, pg, mix_thumb_fps());
+    __atomic_store_n(&mix.behind, false, __ATOMIC_RELAXED); /* (it would take 30 s without drops) */
+    mix.ndi[1].max_fps = mix_preview_fps();
+
     /* The program source stops sending: its last picture stays on air, no splash; then live again. */
     stall_src = 1;
     usleep(3600000);
@@ -697,6 +796,28 @@ int main(void)
     stall_src = -1;
     t = wait_for(P, 2, 500);
     CHECK(t >= 0, "program video again after %d ms", t);
+
+    /* The overlay's alpha: blended only between a row's first and last non-zero pixel. */
+    {
+        uint8_t row[40] = { 0 };
+        int x0, x1, ok = 0;
+        alpha_span(row, 40, &x0, &x1);
+        ok += x0 == 0 && x1 == 0;
+        row[0] = 1;
+        alpha_span(row, 40, &x0, &x1);
+        ok += x0 == 0 && x1 == 2;
+        row[0] = 0;
+        row[39] = 1;
+        alpha_span(row, 40, &x0, &x1);
+        ok += x0 == 38 && x1 == 40;
+        row[13] = 1;
+        alpha_span(row, 40, &x0, &x1);
+        ok += x0 == 12 && x1 == 40;
+        row[39] = 0;
+        alpha_span(row, 40, &x0, &x1);
+        ok += x0 == 12 && x1 == 14;
+        CHECK(ok == 5, "overlay alpha spans (%d of 5)", ok);
+    }
 
     /* Keypads. The Mirabox driver: its key numbers, its key reports, its HID interface. */
     CHECK(mb_key_id(0) == 13 && mb_key_id(4) == 1 && mb_key_id(10) == 15 && mb_key_id(14) == 3 &&

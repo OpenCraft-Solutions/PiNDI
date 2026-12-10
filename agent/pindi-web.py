@@ -1960,7 +1960,7 @@ MIXER_FADES = (500, 750, 1000, 1500, 2000, 3000)  # the AUTO crossfade lengths o
 # (PINDI_MIXER_THUMB_FPS): fewer, less work for the CPU.
 MIXER_PREVIEW_FPS = ((0, "As received"), (30, "30"), (15, "15"))
 MIXER_THUMB_FPS = ((30, "30"), (15, "15"), (10, "10"), (5, "5"))
-MIXER_PROGRAM_FPS = ((0, "As received"), (30, "30"))  # NDI PROGRAM (PINDI_MIXER_NDI_PROGRAM_FPS)
+MIXER_PROGRAM_FPS = ((0, "As received"), (30, "30"))  # the program: screens and NDI (PINDI_MIXER_PROGRAM_FPS)
 MIXER_ROLES = [("", "Its own stream (not part of the mixer)"), ("program", "Mixer: program"),
                ("preview", "Mixer: preview"), ("multiview", "Mixer: multiview")]
 MIXER_CTL = CTL_DIR + "/mixer"
@@ -1988,7 +1988,7 @@ def mixer_config(env=None):
     if preview_fps not in dict(MIXER_PREVIEW_FPS):
         preview_fps = 30
     thumb_fps = _mixer_num(env.get("PINDI_MIXER_THUMB_FPS") or "15")
-    program_fps = _mixer_num(env.get("PINDI_MIXER_NDI_PROGRAM_FPS") or "0")
+    program_fps = _mixer_num(env.get("PINDI_MIXER_PROGRAM_FPS") or env.get("PINDI_MIXER_NDI_PROGRAM_FPS") or "0")
     if program_fps not in dict(MIXER_PROGRAM_FPS):
         program_fps = 0
     if thumb_fps not in dict(MIXER_THUMB_FPS):
@@ -2038,6 +2038,7 @@ def mixer_state(cfg=None):
     overlay = (st.get("overlay") or ctl.get("overlay") or "0").strip() == "1"
     blank = (st.get("blank") or ctl.get("blank") or "0").strip() == "1"
     freeze = (st.get("freeze") or ctl.get("freeze") or "0").strip() == "1"
+    behind = st.get("behind", "0").strip() == "1"  # the Pi can't keep up: preview and multiview slowed down
     sources = []
     for s in used:
         state, _, video = st.get("src%d" % s["k"], "").partition("\t")
@@ -2046,7 +2047,7 @@ def mixer_state(cfg=None):
     roles = {n: r for n, r in cfg["roles"].items() if r}
     ndi = {k: _mixer_num(st["ndi_" + k]) if "ndi_" + k in st else None for k, _ in MIXER_NDI if cfg["ndi"][k]}
     return {"on": cfg["on"] and bool(used) and (bool(roles) or bool(ndi)), "program": program, "preview": preview,
-            "overlay": overlay, "overlay_stream": cfg["overlay"], "blank": blank, "freeze": freeze,
+            "overlay": overlay, "overlay_stream": cfg["overlay"], "blank": blank, "freeze": freeze, "behind": behind,
             "sources": sources,
             "outputs": {str(n): r for n, r in sorted(roles.items())}, "ndi": ndi, "player": running}
 
@@ -2195,10 +2196,9 @@ def mixer_settings_html(hidden, outs, srcs):
         '<select name="fade_ms">%s</select></div></div>'
         '<h3 class="group">Frame rates</h3><div class="row"><div><label>Preview (pictures a second)</label>'
         '<select name="preview_fps">%s</select></div><div><label>Multiview small views</label>'
-        '<select name="thumb_fps">%s</select></div><div><label>NDI PROGRAM</label>'
+        '<select name="thumb_fps">%s</select></div><div><label>Program (screens and NDI PROGRAM)</label>'
         '<select name="program_fps">%s</select></div></div><p class="hint">Fewer pictures a second take less of '
-        'the CPU. The program screens and the multiview&#39;s large views stay as they are; NDI PROGRAM at 30 '
-        'halves its cost with a 60p source.</p>'
+        'the CPU. Program at 30: a 60p source goes out as 1080p30 and costs half; the sound is unchanged.</p>'
         '<h3 class="group">Outputs</h3><div class="row">%s</div>'
         '<h3 class="group">NDI outputs</h3>%s'
         '<p class="hint">Sent on the network as &ldquo;%s (PROGRAM)&rdquo; and so on, for a recorder, a stream or '
@@ -2246,7 +2246,8 @@ def mixer_page(session):
             for s in st["sources"])
     body = (
         '<div id="mixer" data-csrf="%s"><div class="mix-top"><h2>Mixer</h2><span class="mix-msg" id="mix-msg" '
-        'role="status"></span><a href="/#mixer" class="mix-setup">Set up</a></div>'
+        'role="status"></span><span class="mix-behind" id="mix-behind" hidden>The Pi is behind: preview and '
+        'multiview slowed down</span><a href="/#mixer" class="mix-setup">Set up</a></div>'
         '<div class="mix-bus"><h3>Program</h3><div class="mix-row" data-row="program">%s</div></div>'
         '<div class="mix-bus"><h3>Preview</h3><div class="mix-row" data-row="preview">%s</div></div>'
         '<div class="mix-actions"><button type="button" class="mix-cut" id="mix-cut">CUT</button>'
@@ -2269,13 +2270,13 @@ MIXER_JS = """
 (function(){var root=document.getElementById('mixer');if(!root)return;var csrf=root.dataset.csrf,busy=false,
 msg=document.getElementById('mix-msg'),cut=document.getElementById('mix-cut'),ovl=document.getElementById('mix-ovl'),
 auto=document.getElementById('mix-auto'),blank=document.getElementById('mix-blank'),
-frz=document.getElementById('mix-freeze');
+frz=document.getElementById('mix-freeze'),behind=document.getElementById('mix-behind');
 function show(d){if(!d||d.program==null)return;root.querySelectorAll('.mix-src').forEach(function(b){var k=+b.dataset.src;
 b.classList.toggle('on',b.dataset.bus==='program'?k===d.program:k===d.preview);});
 ovl.classList.toggle('on',!!d.overlay);ovl.setAttribute('aria-pressed',d.overlay?'true':'false');
 blank.classList.toggle('on',!!d.blank);blank.setAttribute('aria-pressed',d.blank?'true':'false');
 frz.classList.toggle('on',!!d.freeze);frz.setAttribute('aria-pressed',d.freeze?'true':'false');
-frz.textContent=d.freeze?'FROZEN':'FREEZE';
+frz.textContent=d.freeze?'FROZEN':'FREEZE';behind.hidden=!d.behind;
 (d.sources||[]).forEach(function(s){root.querySelectorAll('[data-state="'+s.source+'"]').forEach(function(el){
 el.textContent=s.state;el.className='mix-state'+(s.state==='live'?' live':'');});});}
 function say(t){msg.textContent=t||'';}
@@ -2703,7 +2704,7 @@ button.mix-src.on .mix-n,button.mix-src.on .mix-state{color:#fff}
 .mix-actions{display:flex;gap:12px;margin:18px 0 6px}.mix-actions button{margin:0;min-height:64px;min-width:140px;
 font-size:20px;font-weight:700;letter-spacing:1px}button.mix-cut{background:#8e2c27}
 button.mix-ovl{background:#2a3644}button.mix-ovl.on{background:var(--warn);color:#000}
-button.mix-auto{background:#6b3a1e}button.mix-freeze{background:#2a3644}
+.mix-behind{color:#f0a020;font-weight:600}button.mix-auto{background:#6b3a1e}button.mix-freeze{background:#2a3644}
 button.mix-freeze.on{background:#e0c000;color:#000}button.mix-blank{background:#2a3644}button.mix-blank.on{background:#000;
 border:2px solid var(--bad);color:var(--bad)}.mix-actions{flex-wrap:wrap}
 @media(max-width:600px){table.mix-srcs td:nth-child(2){display:table-cell}.mix-actions button{flex:1}.mix-row{grid-template-columns:repeat(3,1fr)}}
@@ -3844,7 +3845,8 @@ def act_mixer(form):
     gfps = _mixer_num(form.get("program_fps", "0"))
     if gfps not in dict(MIXER_PROGRAM_FPS):
         return ("err", "Invalid frame rate.")
-    updates["PINDI_MIXER_NDI_PROGRAM_FPS"] = "" if gfps == 0 else str(gfps)
+    updates["PINDI_MIXER_PROGRAM_FPS"] = "" if gfps == 0 else str(gfps)
+    updates["PINDI_MIXER_NDI_PROGRAM_FPS"] = ""  # its first name
     ndi_on = []
     for k, name in MIXER_NDI:
         updates["PINDI_MIXER_NDI_" + name] = "" if form.get("ndi_" + k) == "1" else "0"

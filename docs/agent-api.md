@@ -109,6 +109,7 @@ in 10 minutes). The token is the device's single API token, the same one shown i
   "overlay_stream": "GFX",             // the setting: "" = none
   "blank": false,                      // BLANK: the program black and silent (the overlay off with it)
   "freeze": false,                     // FREEZE: the program picture held (the sound goes on)
+  "behind": false,                     // the Pi can't keep up: preview and multiview slowed down
   "ndi": {"program": 1, "multiview": 0},  // the NDI outputs switched on, with how many receive each
                                        // (null: not started yet)
   "sources": [{                        // the set-up sources only
