@@ -59,6 +59,29 @@ To remove PiNDI again, run `bash uninstall.sh`. It deletes PiNDI and its
 settings, and gives the system back its own boot settings, console, services
 and NetworkManager.
 
+### On an x86 PC (experimental)
+
+PiNDI also installs on a 64-bit x86 PC, such as a mini PC, running Debian 13
+without a desktop. Install it the same way as on a Pi: Debian's own boot
+loader is left as it is.
+
+- With screens connected, the PC works like a Pi: splash, outputs and mixer
+  roles on its screens. Without screens, it runs headless. After 10 s without
+  a display the mixer starts with NDI in and out only (PROGRAM, PREVIEW,
+  MULTIVIEW). The overlay needs a program screen.
+- A PC has no serial number like a Pi's. `install.sh` makes one from the
+  machine ID and keeps it in `/etc/pindi/serial`. It names the PC's streams
+  (`OUT_<serial>`).
+- H.264 streams are decoded in software (libavcodec), and NDI|HX by the NDI
+  SDK.
+- The wired network moves to systemd-networkd when Debian set it up with
+  DHCP in `/etc/network/interfaces`, so the web interface's network settings
+  apply. Any other setup (netplan, a static address, `interfaces.d`) is left
+  as it is, and the network settings in the web interface then don't apply.
+- Wi-Fi, Pi cameras and the headphone jack are Pi features. On a PC, set up
+  Wi-Fi in the operating system.
+- `uninstall.sh` gives back the original `/etc/network/interfaces`.
+
 ## Updating
 
 Run `bash make-update.sh` in this folder. It builds

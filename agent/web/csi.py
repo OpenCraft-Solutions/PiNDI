@@ -7,7 +7,7 @@ from .boot_config import boot_config_text, write_boot_config
 from .config import CONFIG_TXT
 from .env import read_env, write_env
 from .guard_store import guard_lock, read_card
-from .util import later, log, read_text, run
+from .util import IS_PI, later, log, MODEL, read_text, run
 
 
 CSI_RECEIVERS = ("rp1-cfe-csi2_ch0", "unicam-image")  # a camera connector's video node (Pi 5, Pi 3/4)
@@ -53,7 +53,9 @@ CSI_LANES = [("", "Nothing, or a camera"), ("2", "TC358743 HDMI bridge, 2 lanes 
 
 def camera_connectors():
     """[(key, label, lane choices)]: this model's camera connectors that can take an HDMI bridge."""
-    model = read_text("/proc/device-tree/model").strip("\x00\n ")
+    model = MODEL
+    if not IS_PI:  # a PC has no camera connectors
+        return []
     if re.match(r"Raspberry Pi (400|500)", model):
         return []
     if re.match(r"Raspberry Pi 5 ", model) or "Compute Module 5" in model:
@@ -98,10 +100,12 @@ def csi_audio_status(want):
 
 def set_csi_overlays(env):
     """Write them into PiNDI's block of config.txt (under [all]); True if that changed it. They take effect at the
-    next boot."""
+    next boot. (A PC has no camera connectors: nothing.)"""
+    if not IS_PI:
+        return False
     with guard_lock():
         text = boot_config_text()
-        block = "\n".join([CSI_BEGIN] + csi_overlays(env) + [CSI_END]) + "\n"
+        block ="\n".join([CSI_BEGIN] + csi_overlays(env) + [CSI_END]) + "\n"
         old = re.compile(r"^%s\n.*?^%s\n" % (re.escape(CSI_BEGIN), re.escape(CSI_END)), re.M | re.S)
         end = re.compile(r"^# --- PiNDI end ---$", re.M)
         if old.search(text):

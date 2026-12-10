@@ -3,7 +3,7 @@ import ipaddress
 
 from .config import ROLLBACK_SECONDS
 from .network import ether_interfaces, live_network, read_network_config
-from .util import esc
+from .util import esc, IS_PI
 from .widgets import more, options
 from .wifi import countries, timezone_country, wifi_enabled, wifi_needs_reboot, wifi_state_text
 
@@ -44,7 +44,11 @@ def network_card(hidden, net):
 
 
 def wifi_card(hidden, secrets):
-    """Wi-Fi on or off and the network it joins (the configuration, root's, comes from the broker)."""
+    """Wi-Fi on or off and the network it joins (the configuration, root's, comes from the broker). A PC: its
+    operating system's (its Wi-Fi isn't wlan0, nor switched off in config.txt)."""
+    if not IS_PI:
+        return ('<section class="card" id="wifi" data-pane="settings"><h2>Wi-Fi</h2><p class="hint">On a PC, Wi-Fi '
+                'is set up in the operating system. Use a wired network for NDI.</p></section>')
     wifi = secrets["wifi"]
     wifi_on = wifi_enabled()
     country = wifi["country"] or timezone_country()

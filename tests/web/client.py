@@ -3,6 +3,7 @@ on the dashboard as it is, use the API, back up and restore, sign out. Exits 1 o
 import html.parser
 import http.client
 import json
+import os
 import re
 import ssl
 import sys
@@ -155,7 +156,12 @@ for action, fields in forms(dash):
     kind, text = flash(page)
     expect("%s: %s %s" % (action, kind, text), st == 200 and kind != "err")
     time.sleep(0.2)
-expect("the dashboard's forms were found", {"/output", "/device", "/network", "/wifi", "/recording"} <= set(sent))
+forms = {"/output", "/device", "/network", "/recording"}
+if os.environ.get("PINDI_TEST_PC"):  # a PC's Wi-Fi is its operating system's: no form
+    expect("a PC: no Wi-Fi form", "/wifi" not in sent)
+else:
+    forms.add("/wifi")
+expect("the dashboard's forms were found", forms <= set(sent))
 
 if "New network settings are active" in req("GET", "/")[2]:  # the network form, sent above: keep it
     req("POST", "/network/confirm", {"csrf": csrf})

@@ -147,8 +147,10 @@ int main(void)
     if (!font_ok)
         LOG("text: font not available, splash will have no text");
 
-    while (running && drm_fd < 0 && now_ms() - start_ms < 30000) {
-        if (!display_open(now_ms() - start_ms > 10000))
+    /* A Pi: its own display driver (vc4) first, given 30 s to appear; a PC: any, 10 s (it may have none). */
+    bool pi = on_pi();
+    while (running && drm_fd < 0 && now_ms() - start_ms < (pi ? 30000 : 10000)) {
+        if (!display_open(!pi || now_ms() - start_ms > 10000))
             usleep(50000);
     }
     if (drm_fd >= 0) {
@@ -170,6 +172,10 @@ int main(void)
             nout == 1 ? "" : "s");
     } else {
         LOG("display: no KMS device found");
+        /* No screens (a PC without graphics, a virtual machine): the mixer still runs, NDI in and out. A display
+         * that turns up later is set up then (below), but shows the mixer only after a restart. */
+        configure_mixer();
+        outputs_publish();
     }
 
     pthread_t thumb_thr;

@@ -101,6 +101,11 @@ static void read_serial(void)
         if (isalnum((unsigned char)serial[i]))
             serial[j++] = serial[i];
     serial[j] = 0;
+    if (!serial[0] && (f = fopen("/etc/pindi/serial", "r"))) { /* a PC: made by install.sh */
+        if (fscanf(f, "%63s", serial) != 1)
+            serial[0] = 0;
+        fclose(f);
+    }
     if (!serial[0])
         snprintf(serial, sizeof serial, "unknown");
 }

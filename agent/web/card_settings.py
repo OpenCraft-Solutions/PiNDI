@@ -62,7 +62,7 @@ def device_settings_card(hidden):
          more('Off: the system&#39;s own 208 KB, which drops video and audio packets when sending 1080p to more '
               'than one receiver.'),
          esc(reboot_time()), more('A daily reboot clears any slow build-up on installations that run for months.'),
-         esc(os_update_time()), more('Security fixes for Raspberry Pi OS, from the internet; set it before the '
+         esc(os_update_time()), more('Security fixes for the operating system, from the internet; set it before the '
                                      'daily reboot, outside show times.'),
          "" if env.get("PINDI_SPLASH_INFO") == "0" else " checked",
          " checked" if (env.get("PINDI_FRAME_TIMEOUT_MS") or "0") not in ("", "0") else "",

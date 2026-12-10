@@ -66,15 +66,32 @@ def later(seconds, fn, *args):
     return t
 
 
+PC_SERIAL_FILE = "/etc/pindi/serial"
+# The Pi's model (a PC has none). tests/web names a file of its own, to stand in for a Pi or a PC.
+MODEL_FILE = os.environ.get("PINDI_MODEL_FILE", "/proc/device-tree/model")
+
+
 def serial_number():
+    """The Pi's serial number; on a PC the one install.sh made (PC_SERIAL_FILE)."""
     s = read_text("/sys/firmware/devicetree/base/serial-number").strip("\x00\r\n ")
-    return s or "unknown"
+    return s or read_text(PC_SERIAL_FILE).strip() or "unknown"
+
+
+def model_name():
+    """The Pi's model, or the PC's maker and product name (DMI)."""
+    model = read_text(MODEL_FILE).strip("\x00\r\n ")
+    if model:
+        return model
+    dmi = [read_text("/sys/class/dmi/id/%s" % k).strip() for k in ("sys_vendor", "product_name")]
+    junk = ("", "To be filled by O.E.M.", "Default string", "System manufacturer", "System Product Name")
+    return " ".join(d for d in dmi if d not in junk) or "unknown"
 
 
 SERIAL = serial_number()
-
-
-MODEL = read_text("/proc/device-tree/model").strip("\x00\r\n ") or "unknown"
+MODEL = model_name()
+# A Raspberry Pi, or a PC (x86 Linux): no boot partition with config.txt and cmdline.txt, no camera connectors, no
+# Wi-Fi switched in config.txt.
+IS_PI = MODEL.startswith("Raspberry Pi") or "Compute Module" in MODEL
 
 
 def read_kv(path):

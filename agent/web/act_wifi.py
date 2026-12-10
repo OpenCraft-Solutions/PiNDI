@@ -2,12 +2,14 @@
 import os
 import re
 
-from .util import later, log, write_atomic
+from .util import IS_PI, later, log, write_atomic
 from .wifi import (apply_wifi, countries, read_wifi_config, render_wifi_config, set_wifi_overlay, WIFI_CONF,
                    WIFI_DROPIN, wifi_enabled, WIFI_IFACE, WIFI_NETWORK_FILE, wifi_present, wifi_psk, WIFI_WANTS)
 
 
 def act_wifi(form):
+    if not IS_PI:  # a PC's Wi-Fi is its operating system's (see wifi_card)
+        return ("err", "On a PC, Wi-Fi is set up in the operating system.")
     on = form.get("enabled") == "1"
     if not on:
         if not wifi_enabled():

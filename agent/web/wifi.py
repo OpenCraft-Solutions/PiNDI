@@ -10,6 +10,7 @@ from .boot_config import boot_config_text, write_boot_config
 from .config import CONFIG_TXT
 from .guard_store import guard_lock, read_card
 from .timezone import current_timezone
+from .util import IS_PI
 from .util import esc, read_text, run
 
 
@@ -96,7 +97,10 @@ def render_wifi_config(ssid, psk, country):
 
 
 def set_wifi_overlay(on):
-    """Comment the disable-wifi overlays in config.txt in or out; takes effect at the next boot."""
+    """Comment the disable-wifi overlays in config.txt in or out; takes effect at the next boot. (A PC: nothing,
+    its Wi-Fi is not switched off there.)"""
+    if not IS_PI:
+        return False
     with guard_lock():
         text = boot_config_text()
         new = re.sub(r"^#?(dtoverlay=disable-wifi(-pi5)?)$", ("#" if on else "") + r"\1", text, flags=re.M)

@@ -5,6 +5,21 @@
 # traceback in their logs.
 set -e
 AGENT=${1:-/src/agent}
+# As a Pi 4 (the default) or as a PC (pc): which one the web interface takes this device for.
+AS=${2:-pi}
+if [ "$AS" = pc ]; then
+    export PINDI_MODEL_FILE=/nonexistent PINDI_TEST_PC=1
+else
+    printf 'Raspberry Pi 4 Model B Rev 1.5\000' > /tmp/model
+    export PINDI_MODEL_FILE=/tmp/model
+    # A Pi's boot files as install.sh leaves them (PiNDI's block in config.txt), which the camera and Wi-Fi
+    # forms edit.
+    mkdir -p /boot/firmware
+    printf 'dtparam=audio=on\n\n[all]\n# --- PiNDI begin ---\ndisable_splash=1\n# --- PiNDI end ---\n' \
+        > /boot/firmware/config.txt
+    printf 'console=tty1 root=PARTUUID=00000000-02 rootfstype=ext4 fsck.repair=yes rootwait\n' \
+        > /boot/firmware/cmdline.txt
+fi
 # An administrator to sign in as (PAM, the sudo group), the front end's user, the settings.
 getent group sudo >/dev/null || groupadd sudo
 id admin >/dev/null 2>&1 || useradd -m -G sudo admin
@@ -45,5 +60,5 @@ if grep -l Traceback /tmp/broker.log /tmp/front.log /tmp/guard.log; then
     cat /tmp/broker.log /tmp/front.log /tmp/guard.log
     RC=1
 fi
-[ "$RC" = 0 ] && echo "web: ok"
+[ "$RC" = 0 ] && echo "web ($AS): ok"
 exit $RC

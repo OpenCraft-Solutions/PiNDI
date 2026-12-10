@@ -1,7 +1,7 @@
 """The choices offered in the settings forms."""
 import re
 
-from .util import esc, MODEL
+from .util import esc, IS_PI, MODEL
 
 
 AUDIO_SYNCS = [("on", "In step with this Pi's clock (recommended)"), ("off", "As the device delivers it")]
@@ -60,7 +60,7 @@ LEGACY_OUT1 = ("STREAM", "SOURCE_IP", "ROTATE", "MIRROR", "MODE")
 
 def audio_choices():
     choices = [("hdmi", "HDMI (this output)")]
-    if "Raspberry Pi 5" not in MODEL and "Raspberry Pi 500" not in MODEL:
+    if IS_PI and "Raspberry Pi 5" not in MODEL and "Raspberry Pi 500" not in MODEL:
         choices.append(("analog", "Headphone jack"))
     return choices + [("off", "Off")]
 

@@ -7,7 +7,7 @@ import tempfile
 import threading
 
 from .config import CMDLINE_TXT, CONFIG_TXT, ENV_FILE, ENV_LINE
-from .util import log
+from .util import IS_PI, log
 
 
 # Verified copies of the configuration, on the root file system (ext4: another partition than the FAT boot
@@ -67,7 +67,10 @@ def guard_lock():
 
 
 def guard_files():
-    """(path, kind): "boot" files take effect at the next boot, "settings" when the player restarts."""
+    """(path, kind): "boot" files take effect at the next boot, "settings" when the player restarts. A PC has no
+    boot files of PiNDI's (its boot loader is its own)."""
+    if not IS_PI:
+        return [(ENV_FILE, "settings")]
     return [(CONFIG_TXT, "boot"), (CMDLINE_TXT, "boot"), (ENV_FILE, "settings")]
 
 

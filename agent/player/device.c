@@ -31,8 +31,25 @@ void read_serial(char *out, size_t n)
         if (f)
             fclose(f);
     }
+    if (!out[0] && (f = fopen(PC_SERIAL_FILE, "r"))) {
+        if (fscanf(f, "%63s", out) != 1)
+            out[0] = 0;
+        fclose(f);
+    }
     if (!out[0])
         snprintf(out, n, "unknown");
+}
+
+bool on_pi(void)
+{
+    char m[128] = "";
+    FILE *f = fopen("/proc/device-tree/model", "r");
+    if (f) {
+        if (!fgets(m, sizeof m, f))
+            m[0] = 0;
+        fclose(f);
+    }
+    return !strncmp(m, "Raspberry Pi", 12) || strstr(m, "Compute Module");
 }
 
 void read_ip(char *out, size_t n)
@@ -47,7 +64,8 @@ void read_ip(char *out, size_t n)
             continue;
         if ((p->ifa_flags & IFF_LOOPBACK) || !(p->ifa_flags & IFF_UP))
             continue;
-        int score = strcmp(p->ifa_name, "eth0") == 0 ? 2 : 1;
+        /* Wired first: eth0 on a Pi, enp1s0 and the like on a PC. */
+        int score = !strncmp(p->ifa_name, "eth", 3) || !strncmp(p->ifa_name, "en", 2) ? 2 : 1;
         if (score > best) {
             inet_ntop(AF_INET, &((struct sockaddr_in *)p->ifa_addr)->sin_addr, out, n);
             best = score;
