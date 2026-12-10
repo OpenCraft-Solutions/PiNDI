@@ -565,6 +565,18 @@ int main(void)
         free(sent);
         CHECK(diff == 0, "multiview %s view = NDI %s's picture (%d rows differ)", nm, nm, diff);
     }
+    /* With no one receiving them (made for the multiview alone, only the rows it takes): the same views. */
+    static uint8_t mv2[3840 * 1080];
+    fsend_conns = 0;
+    usleep(300000);
+    take_frame(M, 0, 0, NULL);
+    usleep(100000);
+    take_frame(M, 0, 0, mv2);
+    fsend_conns = 1;
+    int vdiff = 0;
+    for (int y = 8; y < 540 - 46; y++)
+        vdiff += memcmp(mv + (size_t)y * 3840 + 16, mv2 + (size_t)y * 3840 + 16, (1920 - 32) * 2) != 0;
+    CHECK(vdiff == 0, "no one receiving NDI PROGRAM and PREVIEW: the same large views (%d rows differ)", vdiff);
     p = mv + (size_t)542 * 3840 + (size_t)(1536 + 100) * 2;
     CHECK(p[1] == 63 && p[2] == 240, "the overlay's own source (5) framed red (Y %d V %d)", p[1], p[2]);
     CHECK(tally_of(3, NDIlib_recv_bandwidth_highest, true) >= 1, "program tally to the overlay's sender");

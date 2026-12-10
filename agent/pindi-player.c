@@ -8309,15 +8309,23 @@ static void mix_ndi_video(struct ndi_out *o, const NDIlib_video_frame_v2_t *v, c
     uint8_t *b = send ? ndi_out_buf(o) : o->mvb;
     const uint8_t *pic = b; /* the picture: in b, or (nothing over it, not sent) where it is */
     bool ovl = oy && oa;
+    /* Only for the multiview: only the rows its view takes (uyvy_scale's), each made as in full. */
+    bool rows = !send && ovl;
     int n = 30, d = 1;
     if (uyvy || v) {
         const uint8_t *u = uyvy ? uyvy : mix_uyvy(v, b);
         if (!u)
             return;
-        if (u != b && (send || ovl))
-            memcpy(b, u, NDI_OUT_SZ);
-        else
+        if (u == b || (!ovl && !send)) {
             pic = u;
+        } else if (!rows) {
+            memcpy(b, u, NDI_OUT_SZ);
+        } else {
+            for (int y = 0; y < MIX_BIG_H; y++) {
+                size_t r = (size_t)((int64_t)y * 1080 / MIX_BIG_H) * 3840;
+                memcpy(b + r, u + r, 3840);
+            }
+        }
         if (v) {
             n = v->frame_rate_N;
             d = v->frame_rate_D;
@@ -8325,9 +8333,15 @@ static void mix_ndi_video(struct ndi_out *o, const NDIlib_video_frame_v2_t *v, c
     } else {
         uyvy_fill(b, 3840, 0, 0, 1920, 1080, 16, 128, 128);
     }
-    if (ovl) {
+    if (ovl && !rows) {
         struct mv_view full = { .x = 0, .y = 0, .w = 1920, .h = 1080 };
         mv_ovl_blend(b, &full, oy, oa);
+    } else if (ovl) {
+        for (int y = 0; y < MIX_BIG_H; y++) {
+            int r = (int)((int64_t)y * 1080 / MIX_BIG_H);
+            struct mv_view row = { .x = 0, .y = r, .w = 1920, .h = 1 };
+            mv_ovl_blend(b, &row, oy + (size_t)r * 3840, oa + (size_t)r * 1920);
+        }
     }
     if (view) {
         int i = o == &mix.ndi[0] ? 1 : 0;
