@@ -77,15 +77,16 @@ static NDIlib_frame_type_e f_capture(NDIlib_recv_instance_t p, NDIlib_video_fram
         return NDIlib_frame_type_none;
     }
     bool low = r->bw == NDIlib_recv_bandwidth_lowest;
-    r->next = now + (low ? 33 : 16);
+    bool still = !low && r->src == 2; /* CAM 3 at full quality: a still picture, 1280x720 BGRA, once a second */
+    r->next = now + (low ? 33 : still ? 1000 : 16);
     memset(v, 0, sizeof *v);
-    v->xres = low ? 640 : 1920;
-    v->yres = low ? 360 : 1080;
+    v->xres = low ? 640 : still ? 1280 : 1920;
+    v->yres = low ? 360 : still ? 720 : 1080;
     v->frame_rate_N = 60000;
     v->frame_rate_D = 1001;
     v->picture_aspect_ratio = 16.0f / 9;
     v->timestamp = INT64_MAX;
-    bool bgra = low && r->src == 3;
+    bool bgra = (low && r->src == 3) || still;
     v->FourCC = bgra ? NDIlib_FourCC_video_type_BGRA : NDIlib_FourCC_video_type_UYVY;
     v->line_stride_in_bytes = v->xres * (bgra ? 4 : 2);
     uint8_t *b = malloc((size_t)v->line_stride_in_bytes * v->yres);
@@ -94,6 +95,10 @@ static NDIlib_frame_type_e f_capture(NDIlib_recv_instance_t p, NDIlib_video_fram
     for (int y = 0; y < v->yres; y++)
         for (int x = 0; x < v->xres; x += 2) {
             uint8_t *q = b + (size_t)y * v->line_stride_in_bytes + (size_t)x * (bgra ? 4 : 2);
+            if (still) { /* grey 29: luma 41 (src_y[2]) once made video range */
+                memset(q, 29, 8);
+                continue;
+            }
             if (bgra) { /* a translucent box in the middle third, else clear */
                 bool box = y > v->yres / 3 && y < 2 * v->yres / 3;
                 for (int i = 0; i < 2; i++) {
@@ -339,6 +344,26 @@ int main(void)
         live += frecvs[i]->alive && frecvs[i]->bw != NDIlib_recv_bandwidth_lowest;
     pthread_mutex_unlock(&flock);
     CHECK(live == 1, "program = preview: one full receiver (%d)", live);
+
+    /* A cut to a source of another size and pixel format that sends a still picture once a second (CAM 3 here:
+     * 1280x720 BGRA): on air at once from the frame the preview kept, with no change of the output's buffers
+     * (which puts the splash up). */
+    ctl("program=1\npreview=3\ngraphics=0\n");
+    CHECK(wait_for(P, 1, 3000) >= 0, "program 1, preview 3 (the still picture)");
+    usleep(1500000);
+    take_frame(P, 0, 0, NULL);
+    ctl("program=3\npreview=1\ngraphics=0\n");
+    t = wait_for(P, 3, 2000);
+    pthread_mutex_lock(&P->lock);
+    bool same_bufs = !P->want_realloc && P->pw == 1920 && P->ph == 1080 && P->pfmt == DRM_FORMAT_UYVY;
+    pthread_mutex_unlock(&P->lock);
+    CHECK(t >= 0 && t <= 60, "cut to a still picture: on air after %d ms (<= 60, not at its next frame)", t);
+    CHECK(same_bufs, "cut to 1280x720 BGRA: shown as 1920x1080 UYVY, the output's buffers unchanged");
+    ctl("program=1\npreview=3\ngraphics=0\n");
+    t = wait_for(P, 1, 2000);
+    CHECK(t >= 0 && t <= 60, "and back: program 1 after %d ms", t);
+    ctl("program=3\npreview=1\ngraphics=0\n");
+    CHECK(wait_for(P, 3, 2000) >= 0, "program 3 again");
 
     /* Graphics. */
     ctl("program=3\npreview=1\ngraphics=1\n");
