@@ -9358,6 +9358,10 @@ static void configure_mixer(void)
     if (mix.preview_fps < 0 || mix.preview_fps > 60)
         mix.preview_fps = 30;
     mix.ndi[1].max_fps = mix.preview_fps;
+    /* NDI PROGRAM: as received (0), or at most 30 a second: a 60p source then costs half to compress and blend. */
+    mix.ndi[0].max_fps = atoi(cfg("PINDI_MIXER_NDI_PROGRAM_FPS", "0"));
+    if (mix.ndi[0].max_fps < 0 || mix.ndi[0].max_fps > 60)
+        mix.ndi[0].max_fps = 0;
     mix.thumb_fps = atoi(cfg("PINDI_MIXER_THUMB_FPS", "15"));
     if (mix.thumb_fps < 1 || mix.thumb_fps > MV_FPS)
         mix.thumb_fps = 15;
