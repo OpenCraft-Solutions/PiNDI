@@ -422,6 +422,30 @@ int main(void)
     CHECK(p[1] == 63 && p[2] == 240, "program view border red (Y %d V %d)", p[1], p[2]);
     p = mv + (size_t)2 * 3840 + 4 * 2;
     CHECK(p[1] == 173, "preview view border green (Y %d)", p[1]);
+    /* Graphics on: the lower third's box (BGRA 200/60/30, alpha 200, in the middle third) over the large views; the
+     * source that is the graphics (5) framed red. */
+    int bx = 960 + 480, bg = mv[(size_t)100 * 3840 + (size_t)bx * 2 + 1], gY = ((47 * 30 + 157 * 60 + 16 * 200 + 128) >> 8) + 16;
+    int want = (bg * 55 + gY * 200 + 127) / 255, got = mv[(size_t)270 * 3840 + (size_t)bx * 2 + 1];
+    CHECK(abs(got - want) <= 2, "graphics over the program view (Y %d, %d expected; %d without)", got, want, bg);
+    bx = 480;
+    bg = mv[(size_t)100 * 3840 + (size_t)bx * 2 + 1];
+    want = (bg * 55 + gY * 200 + 127) / 255;
+    got = mv[(size_t)270 * 3840 + (size_t)bx * 2 + 1];
+    CHECK(abs(got - want) <= 2, "graphics over the preview view (Y %d, %d expected)", got, want);
+    p = mv + (size_t)812 * 3840 + 100 * 2;
+    CHECK(p[1] == 63 && p[2] == 240, "the graphics' own source (5) framed red (Y %d V %d)", p[1], p[2]);
+    CHECK(tally_of(3, NDIlib_recv_bandwidth_lowest, true) >= 1, "program tally to the graphics' sender");
+    ctl("program=2\npreview=1\ngraphics=0\n");
+    usleep(300000);
+    take_frame(M, 0, 0, NULL);
+    usleep(100000);
+    take_frame(M, 0, 0, mv);
+    got = mv[(size_t)270 * 3840 + (size_t)(960 + 480) * 2 + 1];
+    bg = mv[(size_t)100 * 3840 + (size_t)(960 + 480) * 2 + 1];
+    CHECK(got == bg, "graphics off: none over the program view (Y %d, %d above)", got, bg);
+    p = mv + (size_t)812 * 3840 + 100 * 2;
+    CHECK(p[1] == 60, "graphics off: source 5 framed grey again (Y %d)", p[1]);
+    CHECK(tally_of(3, NDIlib_recv_bandwidth_lowest, true) == 0, "graphics off: no program tally to its sender");
 
     /* Timing of the multiview's drawing. */
     uint64_t c0 = clock_us(CLOCK_MONOTONIC);
