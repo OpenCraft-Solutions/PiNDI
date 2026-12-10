@@ -6476,6 +6476,7 @@ static void ov_status(struct output *o, const char *state, const char *src, cons
 
 static struct output *mix_ovl_out; /* the program display whose overlay receiver feeds NDI PROGRAM, if any */
 static bool mix_ovl_wanted(const struct output *o);
+static int mix_ovl_ms(void);
 static void mix_ovl_put(const NDIlib_video_frame_v2_t *v);
 
 static void *ov_thread(void *arg)
@@ -6595,7 +6596,7 @@ static void *ov_thread(void *arg)
         }
         if (holding && !posted && !mute) /* again later if the plane wasn't ready */
             posted = ov_post(o, &held) != OVP_DROP;
-        if (holding && wanted && !shared && now - last_share >= 33) { /* NDI PROGRAM: at most 30 a second */
+        if (holding && wanted && !shared && now - last_share >= (uint64_t)mix_ovl_ms()) { /* NDI PROGRAM: 30 a second at most */
             mix_ovl_put(&held);
             shared = true;
             last_share = now;
@@ -6929,6 +6930,7 @@ static struct {
     bool ovl_has;           /* there is one (with alpha) */
     unsigned ovl_seq;       /* a new one in them (atomic) */
     bool ovl_want;          /* NDI PROGRAM wants it: received, the overlay on (atomic) */
+    bool behind;            /* the Pi can't keep up: the operator's pictures slowed down (atomic; mix_behind) */
 } mix = { .lock = PTHREAD_MUTEX_INITIALIZER, .ovl_lock = PTHREAD_MUTEX_INITIALIZER };
 
 static void mix_publish(void);
@@ -7046,9 +7048,9 @@ static void mix_publish(void)
 {
     char buf[sizeof mix.published];
     pthread_mutex_lock(&mix.lock);
-    size_t len = (size_t)snprintf(buf, sizeof buf, "program=%d\npreview=%d\noverlay=%d\nblank=%d\nfreeze=%d\n",
-                                  mix.program,
-                                  mix.preview, mix.overlay, mix.blank, mix.freeze);
+    size_t len = (size_t)snprintf(buf, sizeof buf, "program=%d\npreview=%d\noverlay=%d\nblank=%d\nfreeze=%d\n%s",
+                                  mix.program, mix.preview, mix.overlay, mix.blank, mix.freeze,
+                                  __atomic_load_n(&mix.behind, __ATOMIC_RELAXED) ? "behind=1\n" : "");
     static const char *const ndi_keys[3] = { "program", "preview", "multiview" };
     for (int i = 0; i < 3 && len < sizeof buf; i++)
         if (mix.ndi[i].started)
@@ -7188,6 +7190,43 @@ static bool mix_ovl_wanted(const struct output *o)
 }
 
 static bool mv_ovl_take(const NDIlib_video_frame_v2_t *v, uint8_t *gy, uint8_t *ga, int gw, int gh);
+
+/* While the Pi is behind (mix.behind), the operator's pictures come fewer a second; the program never does. */
+static bool mix_is_behind(void)
+{
+    return __atomic_load_n(&mix.behind, __ATOMIC_RELAXED);
+}
+
+static int mix_preview_fps(void)
+{
+    int f = mix.preview_fps;
+    return mix_is_behind() && (!f || f > 15) ? 15 : f;
+}
+
+static int mix_thumb_fps(void)
+{
+    return mix_is_behind() && mix.thumb_fps > 5 ? 5 : mix.thumb_fps;
+}
+
+/* The overlay for NDI PROGRAM: converted at most every this many ms. */
+static int mix_ovl_ms(void)
+{
+    return mix_is_behind() ? 66 : 33;
+}
+
+/* MemAvailable in MB, or -1. */
+static long mem_available_mb(void)
+{
+    long kb = -1;
+    char line[128];
+    FILE *f = fopen("/proc/meminfo", "r");
+    while (f && fgets(line, sizeof line, f))
+        if (sscanf(line, "MemAvailable: %ld", &kb) == 1)
+            break;
+    if (f)
+        fclose(f);
+    return kb < 0 ? -1 : kb / 1024;
+}
 
 /* Overlay thread: picture v (NULL: none) for NDI PROGRAM. */
 static void mix_ovl_put(const NDIlib_video_frame_v2_t *v)
@@ -7350,6 +7389,9 @@ static void *mix_av_thread(void *arg)
     bool ohas = false, o_noalpha_logged = false, ndi_ovl = false;
     uint64_t np_seen = 0, o_conv = 0; /* PROGRAM last had a receiver; the overlay last converted */
     unsigned o_seq = 0;               /* mix.ovl_seq as last taken */
+    uint64_t behind_check = 0, behind_at = 0; /* the Pi behind: last checked, last seen */
+    NDIlib_recv_instance_t behind_recv = NULL; /* whose counters behind_tot and behind_drop are */
+    long long behind_tot = 0, behind_drop = 0;
 
     while (running) {
         uint64_t now = now_ms();
@@ -7661,7 +7703,8 @@ static void *mix_av_thread(void *arg)
                         mix_post(P, np, &v, ubuf, uniform, recv_us);
                         mix_ndi_video(NP, &v, NULL, noy, noa, false, now);
                     }
-                    if (r == vr && (!mix.preview_fps || now - prev_post >= (uint64_t)(1000 / mix.preview_fps - 3))) {
+                    int pfps = mix_preview_fps();
+                    if (r == vr && (!pfps || now - prev_post >= (uint64_t)(1000 / pfps - 3))) {
                         mix_post(V, nv, &v, ubuf, uniform, recv_us); /* 30 a second of 60p: every other one */
                         mix_ndi_video(NV, &v, NULL, NULL, NULL, false, now);
                         prev_post = now;
@@ -7765,7 +7808,7 @@ static void *mix_av_thread(void *arg)
                     orx.got = true;
                     orx.frame = now;
                     /* Converted only while shown and received, at most 30 times a second. */
-                    if (ovl_on && np_live && (!ohas || now - o_conv >= 33)) {
+                    if (ovl_on && np_live && (!ohas || now - o_conv >= (uint64_t)mix_ovl_ms())) {
                         if (mv_ovl_take(&v, oy, oa, 1920, 1080)) {
                             ohas = fresh = true;
                             o_conv = now;
@@ -7836,6 +7879,40 @@ static void *mix_av_thread(void *arg)
         }
         if (nv)
             mix_status(V, nv, vr, now);
+
+        /* Behind: the program's receiver dropping frames (the CPU can't keep up), or memory short. The preview,
+         * the multiview's small views and the overlay for NDI PROGRAM then come fewer a second, until 30 s
+         * without either. */
+        if (now - behind_check >= 2000) {
+            behind_check = now;
+            long long tot = 0, drop = 0;
+            if (rx[ip].recv) {
+                NDIlib_recv_performance_t total, dropped;
+                ndi->recv_get_performance(rx[ip].recv, &total, &dropped);
+                tot = total.video_frames;
+                drop = dropped.video_frames;
+            }
+            bool same = rx[ip].recv && rx[ip].recv == behind_recv; /* its counters, since the last check */
+            long long dt = same ? tot - behind_tot : 0, dd = same ? drop - behind_drop : 0;
+            behind_recv = rx[ip].recv;
+            behind_tot = tot;
+            behind_drop = drop;
+            long avail = mem_available_mb();
+            bool now_behind = (dd > 2 && dd * 20 > dt) || (avail >= 0 && avail < 100);
+            if (now_behind)
+                behind_at = now;
+            bool behind = mix_is_behind() ? now - behind_at < 30000 : now_behind;
+            if (behind != mix_is_behind()) {
+                __atomic_store_n(&mix.behind, behind, __ATOMIC_RELAXED);
+                mix.ndi[1].max_fps = mix_preview_fps();
+                if (behind)
+                    LOG("mixer: the Pi is behind (%lld of %lld program frames dropped, %ld MB available): the "
+                        "preview and the multiview slowed down", dd, dt, avail);
+                else
+                    LOG("mixer: caught up: the preview and the multiview at full rate again");
+                mix_publish();
+            }
+        }
 
         if (stats_ms > 0 && now - last_stats >= (uint64_t)stats_ms) {
             for (int s = 0; s < 2; s++) {
@@ -8554,7 +8631,7 @@ static void *mix_mv_thread(void *arg)
          * tick early, so 15 is every other tick). */
         bool tiles_due = now >= next_tiles;
         if (tiles_due)
-            next_tiles = now + 1000 / mix.thumb_fps - 1000 / MV_FPS / 2;
+            next_tiles = now + 1000 / mix_thumb_fps() - 1000 / MV_FPS / 2;
         for (int k = 0; k < MIX_SRC; k++) {
             struct mv_rx *r = &rx[k];
             if (!r->held)
@@ -9185,6 +9262,10 @@ static void deck_side_stats(struct deck_side side[DECK_SIDE_STATS], uint64_t now
         snprintf(side[0].value, sizeof side[0].value, "%d%%", cpu);
     side[0].level = cpu >= 95 ? 2 : cpu >= 85 ? 1 : 0;
     side[0].bar = cpu;
+    if (mix_is_behind()) { /* the preview and the multiview slowed down */
+        snprintf(side[0].sub, sizeof side[0].sub, "BEHIND");
+        side[0].level = 2;
+    }
     snprintf(side[1].title, sizeof side[1].title, "TEMP");
     if (temp >= 0)
         snprintf(side[1].value, sizeof side[1].value, "%d°C", temp);

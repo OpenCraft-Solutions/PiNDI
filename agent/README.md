@@ -294,6 +294,10 @@ browsers can control the mixer at once, and each follows what the others do.
   overlay is on, and if it is also one of the sources, its multiview tile is
   framed red.
 - **Sound** follows the program.
+- **When the Pi can't keep up** (the program's receiver drops frames, or
+  memory runs short), the preview, the multiview's small views and the overlay
+  of NDI PROGRAM slow down until 30 s after it caught up; the program keeps
+  its full rate. The mixer page and the keypad's CPU screen say "behind".
 - **A program source that stops sending** stays on its last picture (no
   splash on air); its multiview tile says "no video". A cut to a source with
   no picture yet shows black until its first.

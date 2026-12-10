@@ -139,11 +139,14 @@ static bool f_set_tally(NDIlib_recv_instance_t p, const NDIlib_tally_t *t)
     return true;
 }
 static int f_conns(NDIlib_recv_instance_t p) { (void)p; return 1; }
+static long long fake_dropped; /* every receiver's dropped frames, of 60 a second received */
 static void f_perf(NDIlib_recv_instance_t p, NDIlib_recv_performance_t *t, NDIlib_recv_performance_t *d)
 {
     (void)p;
     memset(t, 0, sizeof *t);
     memset(d, 0, sizeof *d);
+    t->video_frames = (int64_t)(now_ms() * 60 / 1000);
+    d->video_frames = __atomic_load_n(&fake_dropped, __ATOMIC_RELAXED);
 }
 
 /* NDI outputs: what each sent last (luma at (100, 100) and (100, 540)), and how many. */
@@ -710,6 +713,25 @@ int main(void)
     t = wait_for(P, 2, 500);
     CHECK(t >= 0, "interlaced source: still on program (after %d ms)", t);
     fields_src = -1;
+
+    /* Behind: the program's receiver drops frames. The preview and the multiview slow down, the program not. */
+    for (uint64_t t0 = now_ms(); now_ms() - t0 < 5000 && !mix_is_behind(); usleep(100000))
+        __atomic_add_fetch(&fake_dropped, 30, __ATOMIC_RELAXED); /* half of them */
+    pv0 = fsend_get("PREVIEW").frames;
+    pg0 = fsend_get("PROGRAM").frames;
+    usleep(1000000);
+    pv = fsend_get("PREVIEW").frames - pv0;
+    pg = fsend_get("PROGRAM").frames - pg0;
+    st[0] = 0;
+    f = fopen(RUN_DIR "/mixer", "r");
+    if (f) {
+        st[fread(st, 1, sizeof st - 1, f)] = 0;
+        fclose(f);
+    }
+    CHECK(mix_is_behind() && strstr(st, "behind=1\n") && mix_thumb_fps() == 5 && pv <= 17 && pg >= 50,
+          "behind: NDI PREVIEW %d a second, PROGRAM %d, tiles at %d, published", pv, pg, mix_thumb_fps());
+    __atomic_store_n(&mix.behind, false, __ATOMIC_RELAXED); /* (it would take 30 s without drops) */
+    mix.ndi[1].max_fps = mix_preview_fps();
 
     /* The program source stops sending: its last picture stays on air, no splash; then live again. */
     stall_src = 1;
