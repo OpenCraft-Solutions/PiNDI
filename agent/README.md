@@ -756,6 +756,7 @@ always works.
 | `/etc/default/pindi` | Settings (`PINDI_*`), documented in `pindi.conf`. Normally edited through the web interface. |
 | `/etc/pindi/ndi-config.v1.json` | NDI Discovery Server, groups, machine name, receive transport, NDI licence (readable by root and `pindi-media` only) |
 | `/etc/pindi/tls/` | The web interface's certificate and key (root and `pindi-web` only). The device's own is made again when its name or addresses change; an uploaded one is kept |
+| `/usr/local/lib/pindi/pindi-web.py`, `/usr/local/lib/pindi/web-<hash>/` | The web interface (the package in `web/`, in a folder named after its contents; the previous version's is kept until the next installation) |
 | `/usr/share/pindi/update-key.pub` | Public key that software updates must be signed with |
 | `/var/lib/pindi/previous/` | Files the last installation replaced (for a manual rollback) |
 | `/var/log/pindi-os-update.log` | Last operating-system update |

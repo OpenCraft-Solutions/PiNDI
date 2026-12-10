@@ -224,7 +224,7 @@ function sources() {
 
 const isMulticast = dest => { const a = Number(/^(\d+)\./.exec(dest || '')?.[1]); return a >= 224 && a <= 239; };
 // The port of an input's SRT address if it listens unencrypted ("srt://:9000", "srt://0.0.0.0:9000?mode=listener"),
-// else null. As srt_url() in pindi-web.py.
+// else null. As srt_url() in agent/web/streams.py.
 const srtListenPort = url => {
   const m = /^srt:\/\/@?([^:?\s]*):(\d+)(\?\S*)?$/i.exec(url || '');
   if (!m || / \(encrypted\)$/.test(url)) return null;

@@ -34,9 +34,10 @@ FILES=(VERSION README.md install.sh uninstall.sh pindi.conf Splash.jpg update-ke
        pindi-netlog.service pindi-recorder.service pindi-usb@.service)
 # Folders of source files go in as one archive, sources.tar, which install.sh unpacks: devices take packages of
 # at most 200 files.
-SOURCE_DIRS=(player sender)
+SOURCE_DIRS=(player sender web)
 SOURCES=()
-for d in "${SOURCE_DIRS[@]}"; do SOURCES+=("$d"/*.[ch] "$d/Makefile"); done
+for d in player sender; do SOURCES+=("$d"/*.[ch] "$d/Makefile"); done
+SOURCES+=(web/*.py web/static/*)
 TMP=$(mktemp -d)
 trap 'rm -rf "$TMP"' EXIT
 PKG="$TMP/pindi-$VERSION"

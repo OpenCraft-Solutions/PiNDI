@@ -2,9 +2,10 @@
 # Build checks and tests without a Pi, in a Debian Bookworm container (Docker):
 #   tests/run.sh <NDI SDK archive> [arm64]
 # The archive is Install_NDI_SDK_v6_Linux.tar.gz or Install_NDI_Advanced_SDK_v6_Linux.tar.gz: only its headers are
-# used. Compiles the player (player/), the sender (sender/) and pindi-recorder.c with install.sh's flags and pindi-web.py, then
-# runs tests/mixer-test.c (the mixer with a fake NDI library and outputs in memory). Its multiview picture is
-# written to tests/out/multiview.png. arm64 (under emulation, slower) also compiles the NEON code paths.
+# used. Compiles the player (player/), the sender (sender/) and pindi-recorder.c with install.sh's flags and checks
+# the web interface (web/) with pyflakes. Then runs tests/mixer-test.c (the mixer with a fake NDI library and outputs
+# in memory; its multiview picture is written to tests/out/multiview.png) and tests/web (the web interface on a fake
+# device). arm64 (under emulation, slower) also compiles the NEON code paths.
 set -e
 cd "$(dirname "$0")/.."
 SDK=${1:?usage: tests/run.sh <NDI SDK archive> [arm64]}
@@ -26,11 +27,12 @@ gcc -O2 -Wall $H -pthread -o /tmp/pindi-player player/*.c -I/ndi $(pkg-config --
     -ljpeg -lasound -lm -ldl
 gcc -O2 -Wall $H -pthread -o /tmp/pindi-sender sender/*.c -I/ndi -lturbojpeg -lasound -lm -ldl
 gcc -O2 -Wall $H -pthread -o /tmp/pindi-recorder pindi-recorder.c
-PYTHONPYCACHEPREFIX=/tmp/pyc python3 -m py_compile pindi-web.py
+python3 -m pyflakes pindi-web.py web
 echo "build: ok"
 cd /src/tests
 gcc -O2 -g -Wall -Wno-unused-function -pthread -o /tmp/mixer-test mixer-test.c -I/ndi \
     $(pkg-config --cflags --libs libdrm freetype2) -ljpeg -lasound -lm -ldl
 OUT=/out/multiview.ppm /tmp/mixer-test | grep -v "^ndi:\|^audio:"
 python3 ppm2png.py /out/multiview.ppm /out/multiview.png && rm /out/multiview.ppm
+sh /src/tests/web/run.sh /src/agent
 '

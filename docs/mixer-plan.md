@@ -163,7 +163,7 @@ when `mix.on`. The overlay thread `ov_thread` stays as it is: it already runs fo
 - Cost estimate: 8 tiles plus 2 large views at 30 fps comes to about 60 Mpixel/s of scaling, plus the
   `post_frame` copy (about 120 MB/s). Measure on a Pi 4 and a Pi 5.
 
-### Web UI (`agent/pindi-web.py`)
+### Web UI (`agent/web/`)
 
 - **A Mixer card in settings:**
   - mixer mode on/off
@@ -225,7 +225,7 @@ when `mix.on`. The overlay thread `ov_thread` stays as it is: it already runs fo
   (no Python). Use a container: `docker run --rm -v <repo>:/src:ro python:3.12-slim python -I ...`. The web UI
   can be rendered with stubbed `read_env()`, `outputs()` and `inputs()` for checks without a Pi.
 - **Splitting large files:** the player is split into single-purpose files in `agent/player/` (see its
-  README), and so is the sender in `agent/sender/`. `pindi-web.py` is next.
+  README), the sender in `agent/sender/` and the web interface in `agent/web/` (`pindi-web.py` starts it).
 
 ## Answers to the open questions (December 2026)
 

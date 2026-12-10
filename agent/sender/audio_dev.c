@@ -25,7 +25,7 @@ int audio_card_for(const char *video_dev, bool *i2s)
         return -1;
     if (!strstr(usb, "/usb")) {
         /* A sound card next to it would be some other device. A receiver is <address>.csi; CAM0 is CSI-2 0 (Pi 5:
-         * 1f00110000, Pi 3/4: 3f800000 / fe800000), as csi_connector in pindi-web.py. */
+         * 1f00110000, Pi 3/4: 3f800000 / fe800000), as csi_connector in web/csi.py. */
         const char *base = strrchr(usb, '/') + 1, *want = getenv("PINDI_CSI_AUDIO");
         size_t n = strlen(base);
         if (!want || n < 4 || strcmp(base + n - 4, ".csi"))

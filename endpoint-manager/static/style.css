@@ -1,4 +1,4 @@
-/* The PiNDI agent web interface's colours (agent/pindi-web.py), dark only. */
+/* The PiNDI agent web interface's colours (agent/web/static/style.css), dark only. */
 :root {
   --bg: #0b0f14; --card: #141b23; --text: #e6edf3; --muted: #8b98a5; --line: #253140; --hover: #2a3644;
   --field: #0d1319; --accent: #2bb3a3; --button: #1d6f8f; --button-text: #fff; --danger: #8e2c27;

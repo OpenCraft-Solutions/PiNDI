@@ -647,16 +647,19 @@ AGENT_FILES = ["VERSION", "README.md", "install.sh", "uninstall.sh", "pindi.conf
                "90-pindi-deck.rules", "pindi.service", "pindi-sender.service", "pindi-web.service",
                "pindi-webd.service", "pindi-guard.service", "pindi-netlog.service", "pindi-recorder.service",
                "pindi-usb@.service"]
-AGENT_DIRS = ["player", "sender"]  # every file in them is uploaded too
+AGENT_DIRS = ["player", "sender", "web", "web/static"]  # their source files are uploaded too
+SOURCE_TYPES = (".c", ".h", ".py", ".css", ".js", ".svg")
 
 
 def agent_files(agent_dir):
-    """AGENT_FILES and the files in AGENT_DIRS, as paths relative to the agent folder."""
+    """AGENT_FILES and the source files in AGENT_DIRS, as paths relative to the agent folder."""
     files = list(AGENT_FILES)
     for d in AGENT_DIRS:
-        files += sorted(d + "/" + n for n in os.listdir(os.path.join(agent_dir, d))
-                        if n.endswith((".c", ".h")) or n == "Makefile")
+        files += sorted(d + "/" + n for n in os.listdir(os.path.join(agent_dir, *d.split("/")))
+                        if n.endswith(SOURCE_TYPES) or n == "Makefile")
     return files
+
+
 INSTALL_TIMEOUT = 3600  # install.sh with apt full-upgrade on a slow SD card
 BOOT_WAIT = 300
 
@@ -778,8 +781,12 @@ class Installer:
                 for d in AGENT_DIRS:
                     try:
                         sftp.mkdir("pindi/" + d)
-                    except OSError:
-                        pass
+                    except OSError:  # there from an earlier upload: emptied, as every file there is built
+                        for n in sftp.listdir("pindi/" + d):
+                            try:
+                                sftp.remove("pindi/%s/%s" % (d, n))
+                            except OSError:
+                                pass  # a folder (web/static, emptied in turn)
                 for name in agent_files(self.agent_dir) + [os.path.basename(sdk)]:
                     self._say(ip, "Uploading %s" % name)
                     sftp.put(os.path.join(self.agent_dir, *name.split("/")), "pindi/" + name)
