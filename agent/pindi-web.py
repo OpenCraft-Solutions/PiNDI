@@ -1076,7 +1076,7 @@ def srt_available():
 def srt_url(s, caller_needs_host=True):
     """The parts of "srt://[host]:port[?passphrase=..&latency=..&streamid=..&mode=..]" as a dict (listen: no host,
     "@" or 0.0.0.0, or mode=listener), None if s isn't srt://. ValueError for one the programs can't use. As
-    srt_parse() in player/srt_url.c and pindi-sender.c."""
+    srt_parse() in player/srt_url.c and sender/srt_url.c."""
     if not s.lower().startswith("srt://"):
         return None
     if any(c in s for c in "$\"\\`' ") or any(ord(c) < 32 for c in s):
@@ -4665,9 +4665,9 @@ UPDATE_DIR = "/var/lib/pindi/update"
 UPDATE_LOG = "/var/log/pindi-update.log"
 UPDATE_UNIT = "pindi-update"
 UPDATE_MAX = 32 * 1024 * 1024
-UPDATE_NEEDS = ("install.sh", "player/main.c", "pindi-sender.c", "pindi-web.py", "VERSION")
+UPDATE_NEEDS = ("install.sh", "sources.tar", "pindi-web.py", "VERSION")
 UPDATE_KEY = "/usr/share/pindi/update-key.pub"  # installed from update-key.pub; make-update.sh signs with its pair
-UPDATE_MEMBERS = 1000  # files and folders in a package (PiNDI 1.9 and earlier: 200)
+UPDATE_MEMBERS = 200
 UPDATE_UNPACKED_MAX = 96 * 1024 * 1024
 
 

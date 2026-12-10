@@ -225,7 +225,7 @@ when `mix.on`. The overlay thread `ov_thread` stays as it is: it already runs fo
   (no Python). Use a container: `docker run --rm -v <repo>:/src:ro python:3.12-slim python -I ...`. The web UI
   can be rendered with stubbed `read_env()`, `outputs()` and `inputs()` for checks without a Pi.
 - **Splitting large files:** the player is split into single-purpose files in `agent/player/` (see its
-  README). `pindi-web.py` and `pindi-sender.c` are next.
+  README), and so is the sender in `agent/sender/`. `pindi-web.py` is next.
 
 ## Answers to the open questions (December 2026)
 

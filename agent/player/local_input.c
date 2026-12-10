@@ -13,7 +13,7 @@
 
 /* pindi-sender publishes each input's pictures and audio in /run/pindi/in<n>.local. An output showing
  * one of them reads it from there: no NDI encoding and decoding on the same Pi (a Pi 3 can't do both
- * at 1080p60). Keep in sync with pindi-sender.c. */
+ * at 1080p60). Keep in sync with sender/local_feed.[ch]. */
 #define LOCAL_MAGIC 0x4c444e50 /* "PNDL" */
 #define LOCAL_SLOTS 4
 #define LOCAL_AUDIO 32768

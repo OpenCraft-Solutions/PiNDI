@@ -69,9 +69,14 @@ rollback() {
 }
 trap rollback ERR
 
+# An update package carries the folders of source files as one archive (make-update.sh).
+if [ -f "$SRC/sources.tar" ]; then
+    tar xf "$SRC/sources.tar" -C "$SRC" --no-same-owner
+fi
+
 # Files edited on Windows get CRLF line endings; normalise the ones we use.
 sed -i 's/\r$//' "$SRC"/player/*.[ch] "$SRC/pindi.service" "$SRC/pindi.conf" \
-    "$SRC/pindi-web.py" "$SRC/pindi-web.service" "$SRC/pindi-webd.service" "$SRC/pindi-sender.c" \
+    "$SRC/pindi-web.py" "$SRC/pindi-web.service" "$SRC/pindi-webd.service" "$SRC"/sender/*.[ch] \
     "$SRC/pindi-sender.service" "$SRC/pindi-guard.service" "$SRC/pindi-recorder.c" "$SRC/pindi-recorder.service" \
     "$SRC/pindi-netlog.service" "$SRC/pindi-usb@.service" "$SRC/pindi-usb.sh" "$SRC/90-pindi-usb.rules" \
     "$SRC/90-pindi-deck.rules"
@@ -232,7 +237,7 @@ HARDEN="-D_FORTIFY_SOURCE=2 -fstack-protector-strong -Wformat -Werror=format-sec
 gcc -O2 -Wall $HARDEN $CPU_FLAGS -pthread -o "$TMP/pindi-player" "$SRC"/player/*.c \
     -I/usr/local/include/ndi $(pkg-config --cflags libdrm freetype2) \
     $(pkg-config --libs libdrm freetype2) -ljpeg -lasound -lm -ldl
-gcc -O2 -Wall $HARDEN $CPU_FLAGS -pthread -o "$TMP/pindi-sender" "$SRC/pindi-sender.c" \
+gcc -O2 -Wall $HARDEN $CPU_FLAGS -pthread -o "$TMP/pindi-sender" "$SRC"/sender/*.c \
     -I/usr/local/include/ndi -lturbojpeg -lasound -lm -ldl
 # Recording to a USB drive: no NDI, only the sender's shared memory and the hardware H.264 encoder.
 gcc -O2 -Wall $HARDEN $CPU_FLAGS -pthread -o "$TMP/pindi-recorder" "$SRC/pindi-recorder.c"

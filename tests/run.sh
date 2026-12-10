@@ -2,7 +2,7 @@
 # Build checks and tests without a Pi, in a Debian Bookworm container (Docker):
 #   tests/run.sh <NDI SDK archive> [arm64]
 # The archive is Install_NDI_SDK_v6_Linux.tar.gz or Install_NDI_Advanced_SDK_v6_Linux.tar.gz: only its headers are
-# used. Compiles the player (player/), pindi-sender.c and pindi-recorder.c with install.sh's flags and pindi-web.py, then
+# used. Compiles the player (player/), the sender (sender/) and pindi-recorder.c with install.sh's flags and pindi-web.py, then
 # runs tests/mixer-test.c (the mixer with a fake NDI library and outputs in memory). Its multiview picture is
 # written to tests/out/multiview.png. arm64 (under emulation, slower) also compiles the NEON code paths.
 set -e
@@ -24,7 +24,7 @@ cd /src/agent
 H="-D_FORTIFY_SOURCE=2 -fstack-protector-strong -Wformat -Werror=format-security"
 gcc -O2 -Wall $H -pthread -o /tmp/pindi-player player/*.c -I/ndi $(pkg-config --cflags --libs libdrm freetype2) \
     -ljpeg -lasound -lm -ldl
-gcc -O2 -Wall $H -pthread -o /tmp/pindi-sender pindi-sender.c -I/ndi -lturbojpeg -lasound -lm -ldl
+gcc -O2 -Wall $H -pthread -o /tmp/pindi-sender sender/*.c -I/ndi -lturbojpeg -lasound -lm -ldl
 gcc -O2 -Wall $H -pthread -o /tmp/pindi-recorder pindi-recorder.c
 PYTHONPYCACHEPREFIX=/tmp/pyc python3 -m py_compile pindi-web.py
 echo "build: ok"

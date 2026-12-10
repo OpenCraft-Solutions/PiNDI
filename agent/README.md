@@ -62,7 +62,7 @@ and NetworkManager.
 ## Updating
 
 Run `bash make-update.sh` in this folder. It builds
-`pindi-update-<version>.tar.gz`, about 160 KB because the NDI SDK isn't
+`pindi-update-<version>.tar.gz`, about 400 KB because the NDI SDK isn't
 included; devices keep the SDK they have.
 
 The package is **signed**. Devices only install packages signed with the

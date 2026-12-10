@@ -643,11 +643,11 @@ class Scanner:
 
 # What install.sh needs (the same files make-update.sh packages), plus the NDI SDK the user downloaded.
 AGENT_FILES = ["VERSION", "README.md", "install.sh", "uninstall.sh", "pindi.conf", "Splash.jpg", "update-key.pub",
-               "pindi-sender.c", "pindi-recorder.c", "pindi-web.py", "pindi-usb.sh", "90-pindi-usb.rules",
+               "pindi-recorder.c", "pindi-web.py", "pindi-usb.sh", "90-pindi-usb.rules",
                "90-pindi-deck.rules", "pindi.service", "pindi-sender.service", "pindi-web.service",
                "pindi-webd.service", "pindi-guard.service", "pindi-netlog.service", "pindi-recorder.service",
                "pindi-usb@.service"]
-AGENT_DIRS = ["player"]  # every file in them is uploaded too
+AGENT_DIRS = ["player", "sender"]  # every file in them is uploaded too
 
 
 def agent_files(agent_dir):
