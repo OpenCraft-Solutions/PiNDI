@@ -262,7 +262,9 @@ with cuts only. Set it up on the dashboard's **Mixer** tab:
 - **Frame rates**: the preview (its screens and NDI PREVIEW) at 30 pictures a
   second by default, 15, or as received; the multiview's small views at 15 by
   default (30, 10 or 5). They are for the operator, and fewer pictures take
-  less of the CPU. The program and the multiview's large views are unchanged.
+  less of the CPU. The program (its screens and NDI PROGRAM) as received by
+  default, or 30: a 1080p60 source then goes out as 1080p30, for half the
+  work. The sound is unchanged.
 - **NDI outputs** (all on by default): the mixer sends **PROGRAM** (with the
   overlay and the sound), **PREVIEW** and **MULTIVIEW** on the network as NDI
   sources named `<device> (PROGRAM)` and so on, for a recorder, a stream (OBS,

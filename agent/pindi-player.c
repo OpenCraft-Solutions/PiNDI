@@ -6925,6 +6925,7 @@ static struct {
     int fade_ms;          /* the crossfade's length (PINDI_MIXER_FADE_MS) */
     int preview_fps;      /* the preview outputs and NDI PREVIEW: at most this many pictures a second (0: all) */
     int thumb_fps;        /* the multiview's small views: pictures a second (its large ones: MV_FPS) */
+    int program_fps;      /* the program outputs and NDI PROGRAM: at most this many pictures a second (0: all) */
     uint64_t ctl_mtime, ctl_ino; /* CTL_DIR/mixer as last read (written by rename: a new inode each time) */
     int lvl_av[MIX_SRC], lvl_mv[MIX_SRC]; /* MS_*: what each thread sees of each source */
     bool visible[MIX_SRC];
@@ -7351,7 +7352,7 @@ static void *mix_av_thread(void *arg)
     bool can_fade = fa && fb && fo;
     bool fading = false;
     int fade_from = -1, fade_k = 0;   /* the old program's receiver and source while fading */
-    uint64_t fade_t0 = 0, fade_post = 0, prev_post = 0;
+    uint64_t fade_t0 = 0, fade_post = 0, prev_post = 0, prog_post = 0;
     /* Blank: a black frame on the program outputs, in their format (UYVY, else 32-bit). */
     NDIlib_video_frame_v2_t black = { .xres = 1920, .yres = 1080, .frame_rate_N = 30, .frame_rate_D = 1,
                                       .picture_aspect_ratio = 16.0f / 9.0f, .timestamp = INT64_MAX,
@@ -7707,9 +7708,11 @@ static void *mix_av_thread(void *arg)
                             (unsigned long long)(now - r->start), v.xres, v.yres);
                     snprintf(r->vid, sizeof r->vid, "%dx%d %.2f fps", v.xres, v.yres,
                              v.frame_rate_D ? (double)v.frame_rate_N / v.frame_rate_D : 0.0);
-                    if (prog && !blank && !fading && !frozen) {
-                        mix_post(P, np, &v, ubuf, uniform, recv_us);
+                    if (prog && !blank && !fading && !frozen &&
+                        (!mix.program_fps || now - prog_post >= (uint64_t)(1000 / mix.program_fps - 3))) {
+                        mix_post(P, np, &v, ubuf, uniform, recv_us); /* 30 a second of 60p: every other one */
                         mix_ndi_video(NP, &v, NULL, noy, noa, false, now);
+                        prog_post = now;
                     }
                     int pfps = mix_preview_fps();
                     if (r == vr && (!pfps || now - prev_post >= (uint64_t)(1000 / pfps - 3))) {
@@ -7760,7 +7763,7 @@ static void *mix_av_thread(void *arg)
                     mix_post(P, np, &rx[ip].last, ubuf, uniform, clock_us(CLOCK_MONOTONIC));
                     mix_ndi_video(NP, &rx[ip].last, NULL, noy, noa, true, now);
                 }
-            } else if (now - fade_post >= 16) {
+            } else if (now - fade_post >= (uint64_t)(mix.program_fps ? 1000 / mix.program_fps - 3 : 16)) {
                 const uint8_t *a = mix_uyvy(&rx[fade_from].last, fa), *b = mix_uyvy(&rx[ip].last, fb);
                 if (a && b) {
                     mix_blend(a, b, fo, FSZ, (int)(el * 256 / (uint64_t)mix.fade_ms));
@@ -9549,10 +9552,12 @@ static void configure_mixer(void)
     if (mix.preview_fps < 0 || mix.preview_fps > 60)
         mix.preview_fps = 30;
     mix.ndi[1].max_fps = mix.preview_fps;
-    /* NDI PROGRAM: as received (0), or at most 30 a second: a 60p source then costs half to compress and blend. */
-    mix.ndi[0].max_fps = atoi(cfg("PINDI_MIXER_NDI_PROGRAM_FPS", "0"));
-    if (mix.ndi[0].max_fps < 0 || mix.ndi[0].max_fps > 60)
-        mix.ndi[0].max_fps = 0;
+    /* The program (its screens and NDI PROGRAM): as received (0), or at most 30 a second: a 60p source then
+     * costs half to show, blend and compress. (PINDI_MIXER_NDI_PROGRAM_FPS: its first name, NDI PROGRAM only.) */
+    mix.program_fps = atoi(cfg("PINDI_MIXER_PROGRAM_FPS", cfg("PINDI_MIXER_NDI_PROGRAM_FPS", "0")));
+    if (mix.program_fps < 0 || mix.program_fps > 60)
+        mix.program_fps = 0;
+    mix.ndi[0].max_fps = mix.program_fps;
     mix.thumb_fps = atoi(cfg("PINDI_MIXER_THUMB_FPS", "15"));
     if (mix.thumb_fps < 1 || mix.thumb_fps > MV_FPS)
         mix.thumb_fps = 15;

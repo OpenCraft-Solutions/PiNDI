@@ -634,6 +634,15 @@ int main(void)
     CHECK(vf >= 12 && vf <= 17 && pv >= 12 && pv <= 17, "preview at 15 fps: the preview output %d in 1 s, NDI PREVIEW %d",
           vf, pv);
     mix.preview_fps = mix.ndi[1].max_fps = 30;
+    mix.program_fps = mix.ndi[0].max_fps = 30; /* PINDI_MIXER_PROGRAM_FPS=30: 1080p30 of a 60p source */
+    pg0 = fsend_get("PROGRAM").frames;
+    int pf = 0;
+    for (uint64_t t0 = now_ms(); now_ms() - t0 < 1000; usleep(2000))
+        pf += take_frame(P, 10, 10, NULL) >= 0;
+    pg = fsend_get("PROGRAM").frames - pg0;
+    CHECK(pf >= 26 && pf <= 34 && pg >= 26 && pg <= 34, "program at 30 fps: the program output %d in 1 s, NDI PROGRAM %d",
+          pf, pg);
+    mix.program_fps = mix.ndi[0].max_fps = 0;
 
     /* FREEZE: the program outputs keep their picture while the source goes on (sound too); a cut ends it. */
     ctl("program=2\npreview=1\noverlay=0\nblank=0\nfreeze=0\n");
