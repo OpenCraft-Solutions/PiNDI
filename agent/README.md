@@ -259,6 +259,10 @@ with cuts only. Set it up on the dashboard's **Mixer** tab:
   logo), shown over the program when switched on, like an output's own
   overlay. The multiview shows it over its preview and program views too.
 - **Crossfade**: how long **AUTO** takes (0.5-3 s, 1 s by default).
+- **Frame rates**: the preview (its screens and NDI PREVIEW) at 30 pictures a
+  second by default, 15, or as received; the multiview's small views at 15 by
+  default (30, 10 or 5). They are for the operator, and fewer pictures take
+  less of the CPU. The program and the multiview's large views are unchanged.
 - **NDI outputs** (all on by default): the mixer sends **PROGRAM** (with the
   overlay and the sound), **PREVIEW** and **MULTIVIEW** on the network as NDI
   sources named `<device> (PROGRAM)` and so on, for a recorder, a stream (OBS,
@@ -290,9 +294,14 @@ browsers can control the mixer at once, and each follows what the others do.
   overlay is on, and if it is also one of the sources, its multiview tile is
   framed red.
 - **Sound** follows the program.
+- **A program source that stops sending** stays on its last picture (no
+  splash on air); its multiview tile says "no video". A cut to a source with
+  no picture yet shows black until its first.
 - Program and preview together cost about as much as two full streams, plus
   the multiview's small ones, plus the NDI outputs that are received. On a Pi 3 or 4, send the sources at 1080p30 or
-  less, or use a Pi 5.
+  less, or use a Pi 5. Sources are taken as their sender's codec gives them
+  (no conversion, even with an alpha channel); an interlaced source is noted
+  in the log and received as whole frames, which costs more.
 
 **A Stream Deck-style keypad.** A keypad with screens in its keys, plugged
 into the PiNDI, runs the mixer, no computer needed. Supported: the 15-key

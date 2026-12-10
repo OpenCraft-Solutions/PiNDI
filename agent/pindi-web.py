@@ -1960,6 +1960,7 @@ MIXER_FADES = (500, 750, 1000, 1500, 2000, 3000)  # the AUTO crossfade lengths o
 # (PINDI_MIXER_THUMB_FPS): fewer, less work for the CPU.
 MIXER_PREVIEW_FPS = ((0, "As received"), (30, "30"), (15, "15"))
 MIXER_THUMB_FPS = ((30, "30"), (15, "15"), (10, "10"), (5, "5"))
+MIXER_PROGRAM_FPS = ((0, "As received"), (30, "30"))  # NDI PROGRAM (PINDI_MIXER_NDI_PROGRAM_FPS)
 MIXER_ROLES = [("", "Its own stream (not part of the mixer)"), ("program", "Mixer: program"),
                ("preview", "Mixer: preview"), ("multiview", "Mixer: multiview")]
 MIXER_CTL = CTL_DIR + "/mixer"
@@ -1987,11 +1988,15 @@ def mixer_config(env=None):
     if preview_fps not in dict(MIXER_PREVIEW_FPS):
         preview_fps = 30
     thumb_fps = _mixer_num(env.get("PINDI_MIXER_THUMB_FPS") or "15")
+    program_fps = _mixer_num(env.get("PINDI_MIXER_NDI_PROGRAM_FPS") or "0")
+    if program_fps not in dict(MIXER_PROGRAM_FPS):
+        program_fps = 0
     if thumb_fps not in dict(MIXER_THUMB_FPS):
         thumb_fps = 15
     return {"on": env.get("PINDI_MIXER") == "1", "sources": srcs, "overlay": env.get("PINDI_MIXER_OVERLAY", ""),
             "overlay_ip": env.get("PINDI_MIXER_OVERLAY_IP", "") if env.get("PINDI_MIXER_OVERLAY") else "",
-            "fade_ms": fade_ms, "preview_fps": preview_fps, "thumb_fps": thumb_fps, "roles": roles,
+            "fade_ms": fade_ms, "preview_fps": preview_fps, "thumb_fps": thumb_fps, "program_fps": program_fps,
+            "roles": roles,
             "ndi": {k: env.get("PINDI_MIXER_NDI_" + name, "") != "0" for k, name in MIXER_NDI}}
 
 
@@ -2190,9 +2195,10 @@ def mixer_settings_html(hidden, outs, srcs):
         '<select name="fade_ms">%s</select></div></div>'
         '<h3 class="group">Frame rates</h3><div class="row"><div><label>Preview (pictures a second)</label>'
         '<select name="preview_fps">%s</select></div><div><label>Multiview small views</label>'
-        '<select name="thumb_fps">%s</select></div></div><p class="hint">For the operator&#39;s screens and '
-        'NDI PREVIEW: fewer pictures a second take less of the CPU. The program and the multiview&#39;s large '
-        'views stay as they are.</p>'
+        '<select name="thumb_fps">%s</select></div><div><label>NDI PROGRAM</label>'
+        '<select name="program_fps">%s</select></div></div><p class="hint">Fewer pictures a second take less of '
+        'the CPU. The program screens and the multiview&#39;s large views stay as they are; NDI PROGRAM at 30 '
+        'halves its cost with a 60p source.</p>'
         '<h3 class="group">Outputs</h3><div class="row">%s</div>'
         '<h3 class="group">NDI outputs</h3>%s'
         '<p class="hint">Sent on the network as &ldquo;%s (PROGRAM)&rdquo; and so on, for a recorder, a stream or '
@@ -2214,7 +2220,9 @@ def mixer_settings_html(hidden, outs, srcs):
                 '<option value="%d"%s>%s</option>' % (v, " selected" if v == cfg["preview_fps"] else "", t)
                 for v, t in MIXER_PREVIEW_FPS), "".join(
                 '<option value="%d"%s>%s</option>' % (v, " selected" if v == cfg["thumb_fps"] else "", t)
-                for v, t in MIXER_THUMB_FPS), role_fields, "".join(
+                for v, t in MIXER_THUMB_FPS), "".join(
+                '<option value="%d"%s>%s</option>' % (v, " selected" if v == cfg["program_fps"] else "", t)
+                for v, t in MIXER_PROGRAM_FPS), role_fields, "".join(
                 '<label class="check"><input type="checkbox" name="ndi_%s" value="1"%s> %s%s</label>' % (
                     k, " checked" if cfg["ndi"][k] else "", name,
                     "" if not st["on"] or st["ndi"].get(k) is None else
@@ -3833,6 +3841,10 @@ def act_mixer(form):
         return ("err", "Invalid frame rate.")
     updates["PINDI_MIXER_PREVIEW_FPS"] = "" if pfps == 30 else str(pfps)
     updates["PINDI_MIXER_THUMB_FPS"] = "" if tfps == 15 else str(tfps)
+    gfps = _mixer_num(form.get("program_fps", "0"))
+    if gfps not in dict(MIXER_PROGRAM_FPS):
+        return ("err", "Invalid frame rate.")
+    updates["PINDI_MIXER_NDI_PROGRAM_FPS"] = "" if gfps == 0 else str(gfps)
     ndi_on = []
     for k, name in MIXER_NDI:
         updates["PINDI_MIXER_NDI_" + name] = "" if form.get("ndi_" + k) == "1" else "0"

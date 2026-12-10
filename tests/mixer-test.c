@@ -17,6 +17,8 @@ static NDIlib_source_t fsrc[NSRC] = {
     { .p_ndi_name = "PROPRES (Lower thirds)", .p_url_address = "10.0.0.9:5961" },
 };
 static int fsrc_count = NSRC;
+static int fields_src = -1; /* this source is interlaced: in the "fastest" colour format, its fields come apart */
+static int stall_src = -1;  /* this source sends no video (connected) */
 static const uint8_t src_y[NSRC] = { 81, 145, 41, 210 }; /* each source's luma: what a frame came from */
 
 struct frecv {
@@ -26,6 +28,7 @@ struct frecv {
     NDIlib_tally_t tally;
     bool alive;
     bool ovl; /* the overlay's receiver for NDI PROGRAM (not counted with the sources') */
+    int color; /* the colour format asked for */
     uint8_t *buf;
 };
 static pthread_mutex_t flock = PTHREAD_MUTEX_INITIALIZER;
@@ -45,6 +48,7 @@ static NDIlib_recv_instance_t f_recv_create(const NDIlib_recv_create_v3_t *c)
         if (!strcmp(c->source_to_connect_to.p_ndi_name, fsrc[i].p_ndi_name))
             r->src = i;
     r->bw = c->bandwidth;
+    r->color = c->color_format;
     r->alive = true;
     r->ovl = c->p_ndi_recv_name && strstr(c->p_ndi_recv_name, "overlay");
     pthread_mutex_lock(&flock);
@@ -74,7 +78,7 @@ static NDIlib_frame_type_e f_capture(NDIlib_recv_instance_t p, NDIlib_video_fram
     (void)a; (void)m;
     struct frecv *r = (struct frecv *)p;
     uint64_t now = now_ms();
-    if (!v || now < r->next) {
+    if (!v || now < r->next || r->src == stall_src) {
         if (timeout)
             usleep(timeout < 2 ? timeout * 1000 : 2000);
         return NDIlib_frame_type_none;
@@ -89,6 +93,11 @@ static NDIlib_frame_type_e f_capture(NDIlib_recv_instance_t p, NDIlib_video_fram
     v->frame_rate_D = 1001;
     v->picture_aspect_ratio = 16.0f / 9;
     v->timestamp = INT64_MAX;
+    v->frame_format_type = NDIlib_frame_format_type_progressive;
+    if (r->src == fields_src && r->color == NDIlib_recv_color_format_fastest) {
+        v->frame_format_type = NDIlib_frame_format_type_field_0;
+        v->yres /= 2;
+    }
     bool bgra = r->src == 3 || still; /* the lower thirds: BGRA with alpha, at any quality */
     v->FourCC = bgra ? NDIlib_FourCC_video_type_BGRA : NDIlib_FourCC_video_type_UYVY;
     v->line_stride_in_bytes = v->xres * (bgra ? 4 : 2);
@@ -483,13 +492,15 @@ int main(void)
     }
     printf("---- out1.status:\n%s----\n", ost);
 
-    /* Program source lost: splash after 3 s. */
+    /* A cut to a source with no picture (not on the network): black at once, never the splash. */
     ctl("program=6\npreview=1\noverlay=1\n");
-    usleep(3600000);
+    usleep(100000);
+    int by = take_frame(P, 960, 540, NULL);
+    usleep(3500000);
     pthread_mutex_lock(&P->lock);
     bool splash = P->want_splash;
     pthread_mutex_unlock(&P->lock);
-    CHECK(splash, "program source missing: splash after 3 s");
+    CHECK(by == 16 && !splash, "program source missing: black at once (Y %d), no splash after 3 s", by);
     f = fopen(RUN_DIR "/out1.status", "r");
     if (f) {
         ost[fread(ost, 1, sizeof ost - 1, f)] = 0;
@@ -654,6 +665,38 @@ int main(void)
     t = wait_for(P, 2, 500);
     CHECK(t >= 0 && t <= 60, "the same transition number: a cut (%d ms)", t);
     (void)olds;
+
+    /* An interlaced source: its fields come apart in the "fastest" colour format, so it is received again as whole
+     * frames, by program and multiview alike. */
+    fields_src = 1; /* CAM 2: on program, and the multiview's tiles 2 and 10 (the same stream) */
+    int fast = 0, frames = 0;
+    for (uint64_t t0 = now_ms(); now_ms() - t0 < 3000 && (fast || frames < 3); usleep(20000)) {
+        fast = frames = 0;
+        pthread_mutex_lock(&flock);
+        for (int i = 0; i < nfrecv; i++)
+            if (frecvs[i]->alive && frecvs[i]->src == 1 && !frecvs[i]->ovl) {
+                fast += frecvs[i]->color == NDIlib_recv_color_format_fastest;
+                frames += frecvs[i]->color == NDIlib_recv_color_format_UYVY_BGRA;
+            }
+        pthread_mutex_unlock(&flock);
+    }
+    CHECK(__atomic_load_n(&mix.fields[1], __ATOMIC_RELAXED) && !fast && frames == 3,
+          "interlaced source: received again as whole frames (%d receivers, %d as fields)", frames, fast);
+    t = wait_for(P, 2, 500);
+    CHECK(t >= 0, "interlaced source: still on program (after %d ms)", t);
+    fields_src = -1;
+
+    /* The program source stops sending: its last picture stays on air, no splash; then live again. */
+    stall_src = 1;
+    usleep(3600000);
+    pthread_mutex_lock(&P->lock);
+    splash = P->want_splash;
+    pthread_mutex_unlock(&P->lock);
+    int stale = take_frame(P, 960, 540, NULL);
+    CHECK(!splash && (stale < 0 || src_of(stale) == 2), "program video stops: its last picture held, no splash (%d)", stale);
+    stall_src = -1;
+    t = wait_for(P, 2, 500);
+    CHECK(t >= 0, "program video again after %d ms", t);
 
     /* Keypads. The Mirabox driver: its key numbers, its key reports, its HID interface. */
     CHECK(mb_key_id(0) == 13 && mb_key_id(4) == 1 && mb_key_id(10) == 15 && mb_key_id(14) == 3 &&

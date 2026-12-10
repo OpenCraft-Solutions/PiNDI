@@ -7299,6 +7299,9 @@ static void *mix_av_thread(void *arg)
     int shown_slot = -1, shown_k = 0; /* the receiver and source on the program outputs */
     int shown_vk = 0;                  /* the source on the preview outputs */
     bool prog_splash = false, prev_splash = false; /* those outputs show their splash (source lost) */
+    /* Once something was on air, the program outputs never show their splash: a source that stops sending stays
+     * on its last picture (prog_hold), a cut to one with none yet is black until its first. */
+    bool prog_shown = false, prog_hold = false;
     /* The overlay for PROGRAM's NDI output, in full (on the program displays it has a plane of its own): its newest
      * picture as UYVY and alpha, laid over each program picture while the overlay is on. */
     bool want_orx = NP->started && *mix.ovl;
@@ -7424,10 +7427,17 @@ static void *mix_av_thread(void *arg)
             shown_slot = ip;
             shown_k = want_p;
             prog_since = now;
-            if (!fading && !blank && rx[ip].held && now - rx[ip].frame <= 3000) { /* a cut: on air at once */
+            prog_hold = false;
+            if (!fading && !blank && rx[ip].held) { /* a cut: on air at once (its last picture, if it stopped) */
                 mix_post(P, np, &rx[ip].last, ubuf, uniform, clock_us(CLOCK_MONOTONIC));
                 mix_ndi_video(NP, &rx[ip].last, NULL, noy, noa, true, now);
                 prog_splash = false;
+                prog_shown = true;
+            } else if (!fading && !blank && prog_shown) { /* to a source with no picture yet: black until one */
+                if (black.p_data)
+                    for (int i = 0; i < np; i++)
+                        post_frame(P[i], &black, clock_us(CLOCK_MONOTONIC));
+                mix_ndi_video(NP, NULL, NULL, NULL, NULL, true, now);
             }
         }
         /* Blank: black once, the sound off; back: the program's newest picture at once. */
@@ -7439,12 +7449,13 @@ static void *mix_av_thread(void *arg)
             if (blank && black.p_data)
                 for (int i = 0; i < np; i++)
                     post_frame(P[i], &black, clock_us(CLOCK_MONOTONIC));
-            else if (!blank && rx[ip].held && now - rx[ip].frame <= 3000)
+            else if (!blank && rx[ip].held)
                 mix_post(P, np, &rx[ip].last, ubuf, uniform, clock_us(CLOCK_MONOTONIC));
             if (blank)
                 mix_ndi_video(NP, NULL, NULL, NULL, NULL, true, now); /* black */
-            else if (rx[ip].held && now - rx[ip].frame <= 3000)
+            else if (rx[ip].held)
                 mix_ndi_video(NP, &rx[ip].last, NULL, noy, noa, true, now);
+            prog_shown = true;
             prog_since = now;
             prog_splash = false;
         }
@@ -7461,16 +7472,25 @@ static void *mix_av_thread(void *arg)
             }
             if (frozen && fz_ok)
                 mix_ndi_video(NP, NULL, fz, noy, noa, true, now);
-            else if (!blank && rx[ip].held && now - rx[ip].frame <= 3000) {
+            else if (!blank && rx[ip].held) {
                 mix_post(P, np, &rx[ip].last, ubuf, uniform, clock_us(CLOCK_MONOTONIC));
                 mix_ndi_video(NP, &rx[ip].last, NULL, noy, noa, true, now);
             }
             prog_since = now;
         }
-        if (!blank && !frozen && !prog_splash && (!rx[ip].got || now - rx[ip].frame > 3000) && now - prog_since > 3000) {
+        bool prog_stale = (!rx[ip].got || now - rx[ip].frame > 3000) && now - prog_since > 3000;
+        if (!blank && !frozen && !prog_splash && !prog_shown && prog_stale) { /* nothing on air yet: the splash */
             for (int i = 0; i < np; i++)
                 request_splash(P[i]);
             prog_splash = true;
+        }
+        if (prog_shown && !blank && !frozen && prog_stale != prog_hold) {
+            prog_hold = prog_stale;
+            if (prog_hold)
+                LOG("mixer: program %d (%s): no video%s", shown_k, mix_label(shown_k),
+                    rx[ip].got ? ", its last picture held" : "");
+            else
+                LOG("mixer: program %d (%s): video again", shown_k, mix_label(shown_k));
         }
         /* The preview outputs: the preview's receiver, or the program's when both are the same source. */
         struct mix_rx *vr = iv >= 0 ? &rx[iv] : &rx[ip];
@@ -7611,6 +7631,8 @@ static void *mix_av_thread(void *arg)
                         mix_source_state(true, r->k, MS_LIVE, r->vid);
                     r->got = true;
                     r->frame = r->alive = now;
+                    if (prog && !blank && !frozen && !fading)
+                        prog_shown = true;
                     if (prog)
                         prog_splash = false;
                     if (r == vr)
@@ -9336,6 +9358,10 @@ static void configure_mixer(void)
     if (mix.preview_fps < 0 || mix.preview_fps > 60)
         mix.preview_fps = 30;
     mix.ndi[1].max_fps = mix.preview_fps;
+    /* NDI PROGRAM: as received (0), or at most 30 a second: a 60p source then costs half to compress and blend. */
+    mix.ndi[0].max_fps = atoi(cfg("PINDI_MIXER_NDI_PROGRAM_FPS", "0"));
+    if (mix.ndi[0].max_fps < 0 || mix.ndi[0].max_fps > 60)
+        mix.ndi[0].max_fps = 0;
     mix.thumb_fps = atoi(cfg("PINDI_MIXER_THUMB_FPS", "15"));
     if (mix.thumb_fps < 1 || mix.thumb_fps > MV_FPS)
         mix.thumb_fps = 15;
