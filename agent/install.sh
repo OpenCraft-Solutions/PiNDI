@@ -73,7 +73,8 @@ trap rollback ERR
 sed -i 's/\r$//' "$SRC/pindi-player.c" "$SRC/pindi.service" "$SRC/pindi.conf" \
     "$SRC/pindi-web.py" "$SRC/pindi-web.service" "$SRC/pindi-webd.service" "$SRC/pindi-sender.c" \
     "$SRC/pindi-sender.service" "$SRC/pindi-guard.service" "$SRC/pindi-recorder.c" "$SRC/pindi-recorder.service" \
-    "$SRC/pindi-netlog.service" "$SRC/pindi-usb@.service" "$SRC/pindi-usb.sh" "$SRC/90-pindi-usb.rules" \n    "$SRC/90-pindi-deck.rules"
+    "$SRC/pindi-netlog.service" "$SRC/pindi-usb@.service" "$SRC/pindi-usb.sh" "$SRC/90-pindi-usb.rules" \
+    "$SRC/90-pindi-deck.rules"
 
 MODEL=$(tr -d '\0' < /proc/device-tree/model 2>/dev/null || true)
 echo "Model: $MODEL"
