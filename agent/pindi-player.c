@@ -6578,10 +6578,18 @@ static void *ov_thread(void *arg)
             char vid[64];
             snprintf(vid, sizeof vid, "%dx%d %.2f fps", v.xres, v.yres,
                      v.frame_rate_D ? (double)v.frame_rate_N / v.frame_rate_D : 0.0);
-            if (holding)
+            /* The same picture again (graphics senders send a still one 30 or 60 times a second): nothing to do. */
+            bool same = holding && v.FourCC == held.FourCC && v.xres == held.xres && v.yres == held.yres &&
+                        v.line_stride_in_bytes == held.line_stride_in_bytes &&
+                        !memcmp(v.p_data, held.p_data, (size_t)v.line_stride_in_bytes * (size_t)v.yres);
+            if (!same && holding) {
                 ndi->recv_free_video_v2(recv, &held);
-            holding = false;
-            if (v.FourCC != NDIlib_FourCC_video_type_BGRA) { /* UYVY / BGRX: the sender sends no transparency */
+                holding = false;
+            }
+            if (same) {
+                ndi->recv_free_video_v2(recv, &v);
+                ov_status(o, "receiving", cur_src, vid);
+            } else if (v.FourCC != NDIlib_FourCC_video_type_BGRA) { /* UYVY / BGRX: the sender sends no transparency */
                 ndi->recv_free_video_v2(recv, &v);
                 ov_lost(o);
                 if (o == mix_ovl_out)
@@ -8382,8 +8390,7 @@ static void *mix_mv_thread(void *arg)
                     mix_source_state(false, k + 1, MS_NOTFOUND, NULL);
                 }
             if (grx.recv) {
-                ndi->recv_destroy(grx.recv);
-                grx.recv = NULL;
+                mv_rx_close(&grx);
                 ghas = false;
             }
             if (publish_sources && !find && !access("/run/avahi-daemon/socket", F_OK)) {
@@ -8593,16 +8600,26 @@ static void *mix_mv_thread(void *arg)
                 if (!grx.got)
                     LOG("mixer: multiview: overlay: first picture after %llu ms (%dx%d)",
                         (unsigned long long)(now - grx.start), v.xres, v.yres);
+                grx.got = true;
+                grx.frame = grx.alive = now;
+                /* The same picture again (a still one, sent over and over): kept, nothing redrawn. */
+                if (grx.held && v.FourCC == grx.last.FourCC && v.xres == grx.last.xres && v.yres == grx.last.yres &&
+                    v.line_stride_in_bytes == grx.last.line_stride_in_bytes &&
+                    !memcmp(v.p_data, grx.last.p_data, (size_t)v.line_stride_in_bytes * (size_t)v.yres)) {
+                    ndi->recv_free_video_v2(grx.recv, &v);
+                    continue;
+                }
                 bool alpha = mv_ovl_take(&v, gy, ga, gw, gh);
                 if (!alpha && !g_noalpha_logged) {
                     LOG("mixer: multiview: overlay: no transparency (alpha) in %s's low-bandwidth stream: not "
                         "shown on the multiview", grx.src);
                     g_noalpha_logged = true;
                 }
-                ndi->recv_free_video_v2(grx.recv, &v);
+                if (grx.held)
+                    ndi->recv_free_video_v2(grx.recv, &grx.last);
+                grx.last = v;
+                grx.held = true;
                 ghas = alpha;
-                grx.got = true;
-                grx.frame = grx.alive = now;
                 if (ovl)
                     vw[0].dirty = vw[1].dirty = true;
             }
@@ -8610,8 +8627,7 @@ static void *mix_mv_thread(void *arg)
                 grx.alive = now;
             if (now > grx.alive && now - grx.alive > 3000) {
                 LOG("mixer: multiview: overlay: lost %s", grx.src);
-                ndi->recv_destroy(grx.recv);
-                grx.recv = NULL;
+                mv_rx_close(&grx);
                 ghas = false;
             }
         }
@@ -8713,7 +8729,7 @@ static void *mix_mv_thread(void *arg)
         if (rx[k].recv)
             mv_rx_close(&rx[k]);
     if (grx.recv)
-        ndi->recv_destroy(grx.recv);
+        mv_rx_close(&grx);
     free(gy);
     free(ga);
     if (find)
