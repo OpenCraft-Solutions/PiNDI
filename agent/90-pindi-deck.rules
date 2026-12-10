@@ -1,0 +1,3 @@
+# PiNDI: a Mirabox "StreamDock" 15-key keypad (Streonor, Ajazz, ...) runs the mixer: its HID interfaces are open to
+# the player (pindi-media). See the mixer in README.md.
+KERNEL=="hidraw*", SUBSYSTEM=="hidraw", ATTRS{idVendor}=="1500", ATTRS{idProduct}=="3005", GROUP="pindi-media", MODE="0660"

@@ -35,7 +35,7 @@ for u in pindi-webd.service pindi-guard.service pindi.service pindi-sender.servi
     systemctl disable --now "$u" >/dev/null 2>&1 || true
 done
 # A recordings drive: closed and unmounted (it can be unplugged afterwards).
-rm -f /etc/udev/rules.d/90-pindi-usb.rules
+rm -f /etc/udev/rules.d/90-pindi-usb.rules /etc/udev/rules.d/90-pindi-deck.rules
 udevadm control --reload >/dev/null 2>&1 || true
 systemctl stop 'pindi-usb@*.service' >/dev/null 2>&1 || true
 if mountpoint -q /media/pindi; then umount /media/pindi || umount -l /media/pindi; fi

@@ -73,7 +73,7 @@ trap rollback ERR
 sed -i 's/\r$//' "$SRC/pindi-player.c" "$SRC/pindi.service" "$SRC/pindi.conf" \
     "$SRC/pindi-web.py" "$SRC/pindi-web.service" "$SRC/pindi-webd.service" "$SRC/pindi-sender.c" \
     "$SRC/pindi-sender.service" "$SRC/pindi-guard.service" "$SRC/pindi-recorder.c" "$SRC/pindi-recorder.service" \
-    "$SRC/pindi-netlog.service" "$SRC/pindi-usb@.service" "$SRC/pindi-usb.sh" "$SRC/90-pindi-usb.rules"
+    "$SRC/pindi-netlog.service" "$SRC/pindi-usb@.service" "$SRC/pindi-usb.sh" "$SRC/90-pindi-usb.rules" \n    "$SRC/90-pindi-deck.rules"
 
 MODEL=$(tr -d '\0' < /proc/device-tree/model 2>/dev/null || true)
 echo "Model: $MODEL"
@@ -365,7 +365,10 @@ put "$SRC/pindi-usb@.service" /etc/systemd/system/pindi-usb@.service 644
 put "$SRC/pindi-usb.sh" /usr/local/lib/pindi/pindi-usb 755
 put "$SRC/90-pindi-usb.rules" /etc/udev/rules.d/90-pindi-usb.rules 644
 install -d -m 755 /media/pindi
+# A Stream Deck-style keypad for the mixer: open to the player (pindi-media), also one plugged in already.
+put "$SRC/90-pindi-deck.rules" /etc/udev/rules.d/90-pindi-deck.rules 644
 udevadm control --reload >/dev/null 2>&1 || true
+udevadm trigger --subsystem-match=hidraw >/dev/null 2>&1 || true
 
 # The network as the device saw it (links, addresses, other devices and address conflicts, NDI sources), in the
 # journal: why a device could not be reached, found out afterwards.
