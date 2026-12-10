@@ -7417,10 +7417,10 @@ static void *mix_av_thread(void *arg)
     /* Once something was on air, the program outputs never show their splash: a source that stops sending stays
      * on its last picture (prog_hold), a cut to one with none yet is black until its first. */
     bool prog_shown = false, prog_hold = false;
-    /* The overlay for PROGRAM's NDI output (and the multiview's view of it), in full (on the program displays it
+    /* The overlay for the NDI outputs PROGRAM and PREVIEW (and the multiview's views of them), in full (on the program displays it
      * has a plane of its own): its newest picture as UYVY and alpha, laid over each program picture while the
      * overlay is on. */
-    bool want_orx = (NP->started || mv_on) && *mix.ovl;
+    bool want_orx = (nout_on || mv_on) && *mix.ovl;
     struct mix_rx orx = { .tally = -1 };
     uint8_t *oy = want_orx ? malloc(NDI_OUT_SZ) : NULL, *oa = want_orx ? malloc((size_t)1920 * 1080) : NULL;
     if (!oy || !oa)
@@ -7442,9 +7442,10 @@ static void *mix_av_thread(void *arg)
         pthread_mutex_unlock(&mix.lock);
         if (want_v == want_p)
             want_v = 0;
-        /* The overlay is received for PROGRAM only while something receives PROGRAM (and 10 s after), or a
-         * multiview shows it: it is a full stream to decode, and converting it costs as much again. */
-        bool np_live = NP->started && __atomic_load_n(&NP->conns, __ATOMIC_RELAXED) > 0;
+        /* The overlay is received for PROGRAM and PREVIEW only while something receives one of them (and 10 s
+         * after), or a multiview shows them: it is a full stream to decode, and converting it costs as much again. */
+        bool np_live = (NP->started && __atomic_load_n(&NP->conns, __ATOMIC_RELAXED) > 0) ||
+                       (NV->started && __atomic_load_n(&NV->conns, __ATOMIC_RELAXED) > 0);
         if (np_live)
             np_seen = now;
         bool orx_need = want_orx && (mv_on || (np_seen && now - np_seen < 10000));
@@ -7623,7 +7624,7 @@ static void *mix_av_thread(void *arg)
             prev_since = now;
             if (vr->held && now - vr->frame <= 3000) { /* after a cut: the old program, at once */
                 mix_post(V, nv, &vr->last, ubuf, uniform, clock_us(CLOCK_MONOTONIC));
-                mix_ndi_video(NV, &vr->last, NULL, NULL, NULL, true, now);
+                mix_ndi_video(NV, &vr->last, NULL, noy, noa, true, now);
                 prev_splash = false;
             }
         }
@@ -7747,7 +7748,7 @@ static void *mix_av_thread(void *arg)
                     int pfps = mix_preview_fps();
                     if (r == vr && (!pfps || now - prev_post >= (uint64_t)(1000 / pfps - 3))) {
                         mix_post(V, nv, &v, ubuf, uniform, recv_us); /* 30 a second of 60p: every other one */
-                        mix_ndi_video(NV, &v, NULL, NULL, NULL, false, now);
+                        mix_ndi_video(NV, &v, NULL, noy, noa, false, now);
                         prev_post = now;
                     }
                     if (r->held) /* kept: the newest only */
@@ -7890,6 +7891,8 @@ static void *mix_av_thread(void *arg)
             else if ((fresh || shown != ndi_ovl) && !blank && !fading && !frozen && rx[ip].held &&
                      now - rx[ip].frame <= 3000)
                 mix_ndi_video(NP, &rx[ip].last, NULL, shown ? oy : NULL, shown ? oa : NULL, shown != ndi_ovl, now);
+            if ((fresh || shown != ndi_ovl) && vr->held && now - vr->frame <= 3000) /* PREVIEW has it too */
+                mix_ndi_video(NV, &vr->last, NULL, shown ? oy : NULL, shown ? oa : NULL, shown != ndi_ovl, now);
             ndi_ovl = shown;
         }
 

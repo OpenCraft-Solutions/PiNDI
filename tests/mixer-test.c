@@ -537,8 +537,9 @@ int main(void)
     CHECK(abs(got - want) <= 2, "overlay over the program view (Y %d, %d expected; %d without)", got, want, bg);
     bx = 480;
     bg = mv[(size_t)100 * 3840 + (size_t)bx * 2 + 1];
+    want = (bg * 55 + gY * 200 + 127) / 255;
     got = mv[(size_t)270 * 3840 + (size_t)bx * 2 + 1];
-    CHECK(got == bg, "no overlay over the preview view, as on NDI PREVIEW (Y %d, %d above)", got, bg);
+    CHECK(abs(got - want) <= 2, "overlay over the preview view, as on NDI PREVIEW (Y %d, %d expected)", got, want);
     /* The large views are NDI PROGRAM's and PREVIEW's very pictures, made smaller: pixel for pixel (inside the
      * border and above the label bar). */
     static uint8_t half[960 * 540 * 2];
@@ -607,6 +608,8 @@ int main(void)
     ctl("program=2\npreview=1\noverlay=0\nblank=0\n");
     t = wait_for(P, 2, 500);
     CHECK(t >= 0 && t <= 60, "BLANK off: program 2 again after %d ms", t);
+    for (uint64_t q0 = now_ms(); tally_of(1, NDIlib_recv_bandwidth_highest, true) != 1 && now_ms() - q0 < 200;)
+        usleep(1000); /* told in the loop that posts the picture: just after it */
     CHECK(tally_of(1, NDIlib_recv_bandwidth_highest, true) == 1, "BLANK off: program tally again");
 
     /* The overlay over NDI PROGRAM (the displays have it on a plane of their own). */
@@ -616,7 +619,8 @@ int main(void)
     CHECK(src_of(fs.y_top) == 2 && fs.y_mid != fs.y_top && fs.y_mid > 0,
           "overlay on: over NDI PROGRAM's middle third (Y %d, %d above)", fs.y_mid, fs.y_top);
     fs = fsend_get("PREVIEW");
-    CHECK(fs.y_mid == fs.y_top, "overlay on: not over NDI PREVIEW (Y %d, %d)", fs.y_mid, fs.y_top);
+    CHECK(src_of(fs.y_top) == 1 && fs.y_mid != fs.y_top && fs.y_mid > 0,
+          "overlay on: over NDI PREVIEW's middle third too (Y %d, %d above)", fs.y_mid, fs.y_top);
     ctl("program=2\npreview=1\noverlay=0\nblank=0\n");
     usleep(300000);
     fs = fsend_get("PROGRAM");
