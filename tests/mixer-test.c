@@ -18,6 +18,7 @@ static NDIlib_source_t fsrc[NSRC] = {
 };
 static int fsrc_count = NSRC;
 static int fields_src = -1; /* this source is interlaced: in the "fastest" colour format, its fields come apart */
+static int stall_src = -1;  /* this source sends no video (connected) */
 static const uint8_t src_y[NSRC] = { 81, 145, 41, 210 }; /* each source's luma: what a frame came from */
 
 struct frecv {
@@ -77,7 +78,7 @@ static NDIlib_frame_type_e f_capture(NDIlib_recv_instance_t p, NDIlib_video_fram
     (void)a; (void)m;
     struct frecv *r = (struct frecv *)p;
     uint64_t now = now_ms();
-    if (!v || now < r->next) {
+    if (!v || now < r->next || r->src == stall_src) {
         if (timeout)
             usleep(timeout < 2 ? timeout * 1000 : 2000);
         return NDIlib_frame_type_none;
@@ -491,13 +492,15 @@ int main(void)
     }
     printf("---- out1.status:\n%s----\n", ost);
 
-    /* Program source lost: splash after 3 s. */
+    /* A cut to a source with no picture (not on the network): black at once, never the splash. */
     ctl("program=6\npreview=1\noverlay=1\n");
-    usleep(3600000);
+    usleep(100000);
+    int by = take_frame(P, 960, 540, NULL);
+    usleep(3500000);
     pthread_mutex_lock(&P->lock);
     bool splash = P->want_splash;
     pthread_mutex_unlock(&P->lock);
-    CHECK(splash, "program source missing: splash after 3 s");
+    CHECK(by == 16 && !splash, "program source missing: black at once (Y %d), no splash after 3 s", by);
     f = fopen(RUN_DIR "/out1.status", "r");
     if (f) {
         ost[fread(ost, 1, sizeof ost - 1, f)] = 0;
@@ -682,6 +685,18 @@ int main(void)
     t = wait_for(P, 2, 500);
     CHECK(t >= 0, "interlaced source: still on program (after %d ms)", t);
     fields_src = -1;
+
+    /* The program source stops sending: its last picture stays on air, no splash; then live again. */
+    stall_src = 1;
+    usleep(3600000);
+    pthread_mutex_lock(&P->lock);
+    splash = P->want_splash;
+    pthread_mutex_unlock(&P->lock);
+    int stale = take_frame(P, 960, 540, NULL);
+    CHECK(!splash && (stale < 0 || src_of(stale) == 2), "program video stops: its last picture held, no splash (%d)", stale);
+    stall_src = -1;
+    t = wait_for(P, 2, 500);
+    CHECK(t >= 0, "program video again after %d ms", t);
 
     /* Keypads. The Mirabox driver: its key numbers, its key reports, its HID interface. */
     CHECK(mb_key_id(0) == 13 && mb_key_id(4) == 1 && mb_key_id(10) == 15 && mb_key_id(14) == 3 &&

@@ -294,6 +294,9 @@ browsers can control the mixer at once, and each follows what the others do.
   overlay is on, and if it is also one of the sources, its multiview tile is
   framed red.
 - **Sound** follows the program.
+- **A program source that stops sending** stays on its last picture (no
+  splash on air); its multiview tile says "no video". A cut to a source with
+  no picture yet shows black until its first.
 - Program and preview together cost about as much as two full streams, plus
   the multiview's small ones, plus the NDI outputs that are received. On a Pi 3 or 4, send the sources at 1080p30 or
   less, or use a Pi 5. Sources are taken as their sender's codec gives them
