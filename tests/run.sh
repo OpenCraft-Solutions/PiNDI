@@ -4,8 +4,8 @@
 # The archive is Install_NDI_SDK_v6_Linux.tar.gz or Install_NDI_Advanced_SDK_v6_Linux.tar.gz: only its headers are
 # used. Compiles the player (player/), the sender (sender/) and pindi-recorder.c with install.sh's flags and checks
 # the web interface (web/) with pyflakes. Then runs tests/mixer-test.c (the mixer with a fake NDI library and outputs
-# in memory; its multiview picture is written to tests/out/multiview.png) and tests/web (the web interface on a fake
-# device). On amd64 the receiver also plays H.264 over SRT and RTP from ffmpeg; arm64 (under emulation, slower)
+# in memory; its multiview picture is written to tests/out/multiview.png), tests/sender-test.c (the sender's decode
+# workers on raw and MJPEG frames, without a capture device) and tests/web (the web interface on a fake device). On amd64 the receiver also plays H.264 over SRT and RTP from ffmpeg; arm64 (under emulation, slower)
 # compiles the NEON code paths instead, and leaves out the streams and the mixer's timing checks.
 set -e
 cd "$(dirname "$0")/.."
@@ -39,6 +39,10 @@ rc=0
 OUT=/out/multiview.ppm /tmp/mixer-test >/tmp/mixer-test.log 2>&1 || rc=$?
 grep -v "^ndi:\|^audio:" /tmp/mixer-test.log
 python3 ppm2png.py /out/multiview.ppm /out/multiview.png && rm /out/multiview.ppm
+src=0
+gcc -O2 -g -Wall -Wno-unused-function -pthread -o /tmp/sender-test sender-test.c -I/ndi \
+    -lturbojpeg -lasound -lm -ldl && /tmp/sender-test || src=1
 sh /src/tests/web/run.sh /src/agent
 [ "$rc" = 0 ] || { echo "mixer test: FAILED"; exit 1; }
+[ "$src" = 0 ] || { echo "sender test: FAILED"; exit 1; }
 '

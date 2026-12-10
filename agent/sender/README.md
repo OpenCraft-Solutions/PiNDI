@@ -15,12 +15,12 @@ library. `main.c` describes the settings.
 | Area | Files |
 | --- | --- |
 | Start and state | `main`, `common`, `device`, `input` (an input's state), `input_thread`, `status`, `eval_watch` |
-| Capture | `capture` (the capture loop), `capture_mode`, `camera_ctrl`, `csi`, `csi_graph`, `black` |
-| Pictures | `pipeline`, `ndi_frames`, `worker` (decoding), `pixel`, `deflicker`, `df_turn`, `thumb`, `local_feed` |
+| Capture | `capture` (the capture loop; its steps `cap_open`, `cap_start`, `cap_frame`, `cap_report`, state in `cap.h`), `capture_mode`, `camera_ctrl`, `csi`, `csi_graph`, `black` |
+| Pictures | `pipeline`, `ndi_frames`, `worker` (the decode threads), `worker_job` (one frame's work), `worker_mjpeg`, `worker_raw`, `worker_publish` (to the local feed and NDI, in order), `pixel`, `deflicker`, `df_turn`, `thumb`, `local_feed` |
 | NDI and NDI\|HX | `ndi_send`, `hx_step`, `hwenc`, `hwenc_send` |
 | RTP | `rtp_out`, `rtp_packet`, `rtp_send`, `alt_send` |
 | SRT | `srt`, `srt_url`, `srt_lib`, `srt_peer`, `srt_send`, `ts_mux` |
-| Sound | `audio` (an input's audio thread), `audio_dev` |
+| Sound | `audio` (an input's audio thread; a card's capture in `audio_card`, `audio_clock`, `audio_report`, state in `audio_cap.h`), `audio_dev` |
 
 `local_feed` is the shared memory that `pindi-player` (`../player/local_input.c`)
 and `pindi-recorder` read: keep them in step when it changes.
