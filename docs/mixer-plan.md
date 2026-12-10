@@ -5,18 +5,23 @@ Status: **phase 1 (the switcher) written, not yet run on a Pi.** Branch `feature
 ### Phase 1: done, and what is untested
 
 - **Player** (`b916eda`): mixer mode settings; program and preview outputs with instant cuts (both received
-  in full, a cut swaps them); graphics over the program (the overlay plane, switched by `ov_mute`); the
+  in full, a cut swaps them); the overlay over the program (the overlay plane, switched by `ov_mute`); the
   multiview (1920x1080 UYVY, from the low-bandwidth streams, labels, red and green tally frames); tally to the
   senders; `/run/pindi/mixer` for the web UI. Built for Bookworm amd64 and arm64 and Trixie arm64 (gcc 14)
   with the NDI SDK 6 headers, and tested with a fake NDI library and in-memory outputs (`tests/`: 24 checks,
   among them a cut in one frame without a reconnect, and the multiview rendered to a PNG). **Not run on a Pi:**
   DRM output, real NDI receivers, tally on real senders, the CPU cost.
-- **Web UI** (`3f7d862`, `d351ebd`): the Mixer tab (sources, labels, graphics, each output's role), the control
-  page `/mixer` (buttons, CUT, graphics, keys, follows changes made elsewhere), `POST /api/v1/mixer` and
+- **Web UI** (`3f7d862`, `d351ebd`): the Mixer tab (sources, labels, overlay, each output's role), the control
+  page `/mixer` (buttons, CUT, overlay, keys, follows changes made elsewhere), `POST /api/v1/mixer` and
   `mixer` in the status (API version 6), notes on the output cards. Rendered with stubbed settings and checked
   in headless Edge; the scripts pass `node --check`. **Not run on a Pi:** sign-in and CSRF through the broker,
   clicks and keys against a running player.
 - **Docs:** README section "Mixer mode", `docs/agent-api.md`, `agent/pindi.conf`.
+- **Since then, tested on the Pi 5:** outputs given a mixer role are switched on; cuts without the splash
+  (frames made 1920x1080 UYVY, each receiver's newest frame kept); a display plane for the program's overlay;
+  the overlay over the multiview's large views, with program tally for its sender. What the design below
+  calls "graphics" is called "overlay" everywhere (settings `PINDI_MIXER_OVERLAY`, `_IP`; API `overlay`;
+  key O).
 
 Next: install `feature/mixer` on the Pi 5 and a Pi 3 or 4 (see "Test devices" below) and go through the
 untested items above.

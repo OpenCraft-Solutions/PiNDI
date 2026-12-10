@@ -1919,7 +1919,7 @@ def overlay_text(n):
 
 def check_overlay(stream, ip, what="overlay"):
     """An error message for an output's overlay (an NDI stream with alpha) and its source IP, or None. what: what
-    the messages call it (the mixer's graphics are one too)."""
+    the messages call it (the mixer's overlay is one too)."""
     if not stream:
         return "A source IP for the %s needs its stream name too." % what if ip else None
     if not valid_name(stream) or len(stream) > 159:
@@ -1951,7 +1951,7 @@ def visible_sources():
 
 # PINDI_MIXER=1: the device switches between up to MIX_SRC NDI sources; each output's role (PINDI_OUT<n>_MIXER) says
 # whether it shows the program, the preview or the multiview. The broker writes the wanted state to CTL_DIR/mixer
-# ("program=", "preview=", "graphics="), the player applies it and writes what it reached to RUN_DIR/mixer. A cut is
+# ("program=", "preview=", "overlay="), the player applies it and writes what it reached to RUN_DIR/mixer. A cut is
 # a swap of program and preview, done here: the player only applies states.
 MIX_SRC = 8
 MIXER_ROLES = [("", "Its own stream (not part of the mixer)"), ("program", "Mixer: program"),
@@ -1962,7 +1962,7 @@ _mixer_lock = threading.Lock()  # the broker's read, change, write of MIXER_CTL 
 
 
 def mixer_config(env=None):
-    """Mixer mode's settings: on, sources (k, stream, ip, label), graphics stream and IP, each output's role."""
+    """Mixer mode's settings: on, sources (k, stream, ip, label), overlay stream and IP, each output's role."""
     env = read_env() if env is None else env
     srcs = []
     for k in range(1, MIX_SRC + 1):
@@ -1974,8 +1974,8 @@ def mixer_config(env=None):
         m = re.match(r"^PINDI_OUT(\d+)_MIXER$", key)
         if m and val in dict(MIXER_ROLES):
             roles[int(m.group(1))] = val
-    return {"on": env.get("PINDI_MIXER") == "1", "sources": srcs, "graphics": env.get("PINDI_MIXER_GRAPHICS", ""),
-            "graphics_ip": env.get("PINDI_MIXER_GRAPHICS_IP", "") if env.get("PINDI_MIXER_GRAPHICS") else "",
+    return {"on": env.get("PINDI_MIXER") == "1", "sources": srcs, "overlay": env.get("PINDI_MIXER_OVERLAY", ""),
+            "overlay_ip": env.get("PINDI_MIXER_OVERLAY_IP", "") if env.get("PINDI_MIXER_OVERLAY") else "",
             "roles": roles}
 
 
@@ -2014,7 +2014,7 @@ def mixer_state(cfg=None):
         program = ks[0] if ks else 0
     if preview not in ks:
         preview = ks[1] if len(ks) > 1 else program
-    graphics = (st.get("graphics") or ctl.get("graphics") or "0").strip() == "1"
+    overlay = (st.get("overlay") or ctl.get("overlay") or "0").strip() == "1"
     sources = []
     for s in used:
         state, _, video = st.get("src%d" % s["k"], "").partition("\t")
@@ -2022,7 +2022,7 @@ def mixer_state(cfg=None):
                         "state": state or ("player not running" if not running else "starting"), "video": video})
     roles = {n: r for n, r in cfg["roles"].items() if r}
     return {"on": cfg["on"] and bool(used) and bool(roles), "program": program, "preview": preview,
-            "graphics": graphics, "graphics_stream": cfg["graphics"], "sources": sources,
+            "overlay": overlay, "overlay_stream": cfg["overlay"], "sources": sources,
             "outputs": {str(n): r for n, r in sorted(roles.items())}, "player": running}
 
 
@@ -2039,7 +2039,7 @@ def _mixer_bool(v):
 
 def mixer_apply(data):
     """Broker: a change to what the mixer shows. data: preview, program (source numbers), cut (swap the two),
-    graphics (true, false or "toggle"), applied in that order. Returns (code, result)."""
+    overlay (true, false or "toggle"), applied in that order. Returns (code, result)."""
     cfg = mixer_config()
     ks = [s["k"] for s in cfg["sources"] if s["stream"]]
     if not (cfg["on"] and ks and any(cfg["roles"].values())):
@@ -2049,7 +2049,7 @@ def mixer_apply(data):
         ctl = _mixer_kv(read_text(MIXER_CTL))  # the last wish counts: the player may not have taken it yet
         program = _mixer_num(ctl.get("program")) if _mixer_num(ctl.get("program")) in ks else cur["program"]
         preview = _mixer_num(ctl.get("preview")) if _mixer_num(ctl.get("preview")) in ks else cur["preview"]
-        graphics = ctl["graphics"].strip() == "1" if "graphics" in ctl else cur["graphics"]
+        overlay = ctl["overlay"].strip() == "1" if "overlay" in ctl else cur["overlay"]
         for key in ("preview", "program"):
             if key in data and data[key] not in (None, ""):
                 k = _mixer_num(data[key])
@@ -2062,15 +2062,15 @@ def mixer_apply(data):
                     program = k
         try:
             cut = _mixer_bool(data.get("cut", False))
-            g = data.get("graphics")
+            g = data.get("overlay")
             if g is not None and g != "":
-                graphics = not graphics if str(g).lower() == "toggle" else _mixer_bool(g)
+                overlay = not overlay if str(g).lower() == "toggle" else _mixer_bool(g)
         except ValueError:
-            return 400, {"error": "cut and graphics must be true or false (graphics may also be \"toggle\")."}
+            return 400, {"error": "cut and overlay must be true or false (overlay may also be \"toggle\")."}
         if cut:
             program, preview = preview, program
-        write_atomic(MIXER_CTL, "program=%d\npreview=%d\ngraphics=%d\n" % (program, preview, 1 if graphics else 0))
-    return 200, {"ok": True, "program": program, "preview": preview, "graphics": graphics}
+        write_atomic(MIXER_CTL, "program=%d\npreview=%d\noverlay=%d\n" % (program, preview, 1 if overlay else 0))
+    return 200, {"ok": True, "program": program, "preview": preview, "overlay": overlay}
 
 
 def check_mixer_source(stream, ip, label, k):
@@ -2092,7 +2092,7 @@ def check_mixer_source(stream, ip, label, k):
 
 
 def mixer_settings_html(hidden, outs, srcs):
-    """The dashboard's Mixer tab: mixer mode on or off, the sources, the graphics and each output's role."""
+    """The dashboard's Mixer tab: mixer mode on or off, the sources, the overlay and each output's role."""
     cfg = mixer_config()
     roles = dict(cfg["roles"])
     if not any(roles.values()):  # a first set-up: program on the first output, multiview on the second
@@ -2112,11 +2112,11 @@ def mixer_settings_html(hidden, outs, srcs):
                 '<option value="%s"%s>%s</option>' % (v, " selected" if roles.get(o["n"], "") == v else "", t)
                 for v, t in MIXER_ROLES)) for o in outs) or '<p class="hint">No display outputs reported.</p>'
     st = mixer_state(cfg)
-    status = ('<p class="status">On: program <b>%s</b>, preview <b>%s</b>, graphics %s. '
+    status = ('<p class="status">On: program <b>%s</b>, preview <b>%s</b>, overlay %s. '
               '<a class="button" href="/mixer">Open the mixer</a></p>' % (
                   esc(next((s["label"] for s in st["sources"] if s["source"] == st["program"]), "-")),
                   esc(next((s["label"] for s in st["sources"] if s["source"] == st["preview"]), "-")),
-                  "on" if st["graphics"] else "off") if st["on"] else
+                  "on" if st["overlay"] else "off") if st["on"] else
               '<p class="hint">Mixer mode is off: every output plays its own stream.</p>')
     return (
         '<section class="card" id="mixer" data-pane="mixer"><h2>Mixer <span class="badge%s">%s</span></h2>%s'
@@ -2128,11 +2128,11 @@ def mixer_settings_html(hidden, outs, srcs):
         '<datalist id="mix-src">%s</datalist>'
         '<p class="hint">Empty IP = any host. The label is what the mixer and the multiview show (else the stream '
         'name). NDI streams only.</p>'
-        '<h3 class="group">Graphics</h3><div class="row"><div><label>Graphics stream (optional)</label>'
-        '<input type="text" name="graphics" value="%s" placeholder="None" maxlength="159" list="mix-src"></div>'
-        '<div><label>Graphics source IP</label><input type="text" name="graphics_ip" value="%s" placeholder="Any" '
+        '<h3 class="group">Overlay</h3><div class="row"><div><label>Overlay stream (optional)</label>'
+        '<input type="text" name="overlay" value="%s" placeholder="None" maxlength="159" list="mix-src"></div>'
+        '<div><label>Overlay source IP</label><input type="text" name="overlay_ip" value="%s" placeholder="Any" '
         'maxlength="15"></div></div><p class="hint">Shown over the program when switched on in the mixer: a '
-        'stream with an alpha channel, like an output&#39;s overlay.</p>'
+        'stream with an alpha channel, like an output&#39;s own overlay.</p>'
         '<h3 class="group">Outputs</h3><div class="row">%s</div>'
         '<details class="more"><summary>More info</summary><p class="hint">Program is what goes on air; preview '
         'is the source a cut puts on air next; the multiview shows every source in a grid (from their '
@@ -2143,11 +2143,11 @@ def mixer_settings_html(hidden, outs, srcs):
         '<button>Save mixer</button></form></section>' % (
             " on" if st["on"] else "", "on" if st["on"] else "off", status, hidden, " checked" if cfg["on"] else "",
             rows, "".join('<option value="%s">%s</option>' % (esc(x["stream"]), esc(x["name"])) for x in srcs),
-            esc(cfg["graphics"]), esc(cfg["graphics_ip"]), role_fields))
+            esc(cfg["overlay"]), esc(cfg["overlay_ip"]), role_fields))
 
 
 def mixer_page(session):
-    """The control page: program and preview buses, cut, graphics. Its script (MIXER_JS) keeps it up to date."""
+    """The control page: program and preview buses, cut, overlay. Its script (MIXER_JS) keeps it up to date."""
     st = mixer_state()
     if not st["on"]:
         body = ('<section class="card"><h2>Mixer</h2><p>Mixer mode is off, or has no sources or outputs set up.</p>'
@@ -2166,10 +2166,10 @@ def mixer_page(session):
         '<div class="mix-bus"><h3>Program</h3><div class="mix-row" data-row="program">%s</div></div>'
         '<div class="mix-bus"><h3>Preview</h3><div class="mix-row" data-row="preview">%s</div></div>'
         '<div class="mix-actions"><button type="button" class="mix-cut" id="mix-cut">CUT</button>'
-        '<button type="button" class="mix-gfx" id="mix-gfx"%s>Graphics</button></div>'
-        '<p class="hint">Keys: 1&ndash;8 preview, Shift+1&ndash;8 program, Space or Enter cut, G graphics.%s</p>'
+        '<button type="button" class="mix-ovl" id="mix-ovl"%s>Overlay</button></div>'
+        '<p class="hint">Keys: 1&ndash;8 preview, Shift+1&ndash;8 program, Space or Enter cut, O overlay.%s</p>'
         '</div>' % (session["csrf"], bus("program"), bus("preview"),
-                    "" if st["graphics_stream"] else " disabled title=\"No graphics stream set up\"",
+                    "" if st["overlay_stream"] else " disabled title=\"No overlay stream set up\"",
                     "" if st["player"] else ' <span class="warn">The player is not running.</span>'))
     return page("Mixer", body, session["user"], session["csrf"], script="/mixer.js", wide=True)
 
@@ -2178,10 +2178,10 @@ def mixer_page(session):
 # the state is also fetched every second, so the page follows changes made elsewhere (another browser, the API).
 MIXER_JS = """
 (function(){var root=document.getElementById('mixer');if(!root)return;var csrf=root.dataset.csrf,busy=false,
-msg=document.getElementById('mix-msg'),cut=document.getElementById('mix-cut'),gfx=document.getElementById('mix-gfx');
+msg=document.getElementById('mix-msg'),cut=document.getElementById('mix-cut'),ovl=document.getElementById('mix-ovl');
 function show(d){if(!d||d.program==null)return;root.querySelectorAll('.mix-src').forEach(function(b){var k=+b.dataset.src;
 b.classList.toggle('on',b.dataset.bus==='program'?k===d.program:k===d.preview);});
-gfx.classList.toggle('on',!!d.graphics);gfx.setAttribute('aria-pressed',d.graphics?'true':'false');
+ovl.classList.toggle('on',!!d.overlay);ovl.setAttribute('aria-pressed',d.overlay?'true':'false');
 (d.sources||[]).forEach(function(s){root.querySelectorAll('[data-state="'+s.source+'"]').forEach(function(el){
 el.textContent=s.state;el.className='mix-state'+(s.state==='live'?' live':'');});});}
 function say(t){msg.textContent=t||'';}
@@ -2196,11 +2196,11 @@ if(r.status===401){location.href='/login?next=/mixer';return null;}return r.ok?r
 .then(function(d){if(d&&!busy)show(d);}).catch(function(){});}
 root.addEventListener('click',function(e){var b=e.target.closest('.mix-src');if(b){var p={};p[b.dataset.bus]=b.dataset.src;send(p);}});
 cut.addEventListener('click',function(){send({cut:'1'});});
-gfx.addEventListener('click',function(){send({graphics:'toggle'});});
+ovl.addEventListener('click',function(){send({overlay:'toggle'});});
 document.addEventListener('keydown',function(e){if(e.ctrlKey||e.altKey||e.metaKey||/^(INPUT|SELECT|TEXTAREA)$/.test(e.target.tagName))return;
 var m=/^Digit([1-8])$/.exec(e.code);if(m){e.preventDefault();var p={};p[e.shiftKey?'program':'preview']=m[1];send(p);return;}
 if(e.code==='Space'||e.code==='Enter'||e.code==='NumpadEnter'){e.preventDefault();send({cut:'1'});return;}
-if(e.code==='KeyG'&&!gfx.disabled){e.preventDefault();send({graphics:'toggle'});}});
+if(e.code==='KeyO'&&!ovl.disabled){e.preventDefault();send({overlay:'toggle'});}});
 poll();setInterval(poll,1000);document.addEventListener('visibilitychange',poll);})();
 """
 
@@ -2602,7 +2602,7 @@ padding:8px 10px;background:#1a232d;border:2px solid var(--line);text-align:left
 button.mix-src.on .mix-n,button.mix-src.on .mix-state{color:#fff}
 .mix-actions{display:flex;gap:12px;margin:18px 0 6px}.mix-actions button{margin:0;min-height:64px;min-width:140px;
 font-size:20px;font-weight:700;letter-spacing:1px}button.mix-cut{background:#8e2c27}
-button.mix-gfx{background:#2a3644}button.mix-gfx.on{background:var(--warn);color:#000}
+button.mix-ovl{background:#2a3644}button.mix-ovl.on{background:var(--warn);color:#000}
 @media(max-width:600px){table.mix-srcs td:nth-child(2){display:table-cell}.mix-actions button{flex:1}}
 """
 
@@ -3707,7 +3707,7 @@ def act_output(form):
 
 
 def act_mixer(form):
-    """Mixer mode's settings: on/off, the sources, the graphics, each output's role. Restarts the player."""
+    """Mixer mode's settings: on/off, the sources, the overlay, each output's role. Restarts the player."""
     outs = [o["n"] for o in outputs()]
     on = form.get("on") == "1"
     updates = {"PINDI_MIXER": "1" if on else ""}
@@ -3724,11 +3724,11 @@ def act_mixer(form):
         used += bool(stream)
         updates.update({"PINDI_MIXER_SRC%d" % k: stream, "PINDI_MIXER_SRC%d_IP" % k: ip if stream else "",
                         "PINDI_MIXER_SRC%d_LABEL" % k: label if stream else ""})
-    gfx, gfx_ip = form.get("graphics", "").strip(), form.get("graphics_ip", "").strip()
-    err = check_overlay(gfx, gfx_ip, "graphics")
+    ovl, ovl_ip = form.get("overlay", "").strip(), form.get("overlay_ip", "").strip()
+    err = check_overlay(ovl, ovl_ip, "overlay")
     if err:
         return ("err", err)
-    updates.update({"PINDI_MIXER_GRAPHICS": gfx, "PINDI_MIXER_GRAPHICS_IP": gfx_ip if gfx else ""})
+    updates.update({"PINDI_MIXER_OVERLAY": ovl, "PINDI_MIXER_OVERLAY_IP": ovl_ip if ovl else ""})
     roles = {}
     for n in outs:
         role = form.get("role%d" % n, "")
@@ -3757,11 +3757,11 @@ def act_mixer(form):
 
 
 def act_mixer_set(form):
-    """The control page: preview, program, cut, graphics (see mixer_apply). Answered with the state, as JSON."""
+    """The control page: preview, program, cut, overlay (see mixer_apply). Answered with the state, as JSON."""
     code, result = mixer_apply(form)
     if code == 200:
-        log("mixer: program %d, preview %d, graphics %s" % (result["program"], result["preview"],
-                                                            "on" if result["graphics"] else "off"))
+        log("mixer: program %d, preview %d, overlay %s" % (result["program"], result["preview"],
+                                                            "on" if result["overlay"] else "off"))
     return {"json": result, "code": code}
 
 
@@ -4070,7 +4070,7 @@ API_TOKEN_FILE = "/etc/pindi/api-token"
 # 4 = H.264 RTP and SRT: rtp:// and srt:// output streams, the inputs' codec, RTP destination and SRT address,
 #     their SDP files.
 # 5 = overlays: each output's "overlay" (stream, source_ip, state, source, video).
-# 6 = mixer: POST /api/v1/mixer (preview, program, cut, graphics), "mixer" in the status.
+# 6 = mixer: POST /api/v1/mixer (preview, program, cut, overlay), "mixer" in the status.
 API_VERSION = 6
 
 
@@ -4158,8 +4158,8 @@ def api_post(path, data):
     if path == "/api/v1/mixer":
         code, result = mixer_apply(data)
         if code == 200:
-            log("api: mixer program %d, preview %d, graphics %s" % (result["program"], result["preview"],
-                                                                     "on" if result["graphics"] else "off"))
+            log("api: mixer program %d, preview %d, overlay %s" % (result["program"], result["preview"],
+                                                                     "on" if result["overlay"] else "off"))
         return code, result
     if path == "/api/v1/identify":
         try:

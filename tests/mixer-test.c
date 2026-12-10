@@ -64,7 +64,7 @@ static void f_recv_destroy(NDIlib_recv_instance_t p)
 }
 
 /* A frame every 16 ms (full) or 33 ms (low bandwidth): solid luma src_y[src] at full quality; colour bars with the
- * source's luma in the low-bandwidth one (BGRA for the graphics source, to test that path). */
+ * source's luma in the low-bandwidth one (BGRA for the overlay source, to test that path). */
 static NDIlib_frame_type_e f_capture(NDIlib_recv_instance_t p, NDIlib_video_frame_v2_t *v, NDIlib_audio_frame_v3_t *a,
                                      NDIlib_metadata_frame_t *m, uint32_t timeout)
 {
@@ -273,7 +273,7 @@ int main(void)
     setenv("PINDI_MIXER_SRC3_IP", "10.0.0.3", 1);
     setenv("PINDI_MIXER_SRC5", "Lower thirds", 1);
     setenv("PINDI_MIXER_SRC6", "Not on the network", 1);
-    setenv("PINDI_MIXER_GRAPHICS", "Lower thirds", 1);
+    setenv("PINDI_MIXER_OVERLAY", "Lower thirds", 1);
     setenv("PINDI_OUT1_MIXER", "program", 1);
     setenv("PINDI_OUT2_MIXER", "preview", 1);
     setenv("PINDI_OUT3_MIXER", "multiview", 1);
@@ -288,8 +288,8 @@ int main(void)
     struct output *P = &outs[0], *V = &outs[1], *M = &outs[2];
     CHECK(mix.on && P->mix_role == MIX_PROGRAM && V->mix_role == MIX_PREVIEW && M->mix_role == MIX_MULTIVIEW &&
           outs[3].mix_role == MIX_NONE, "roles from PINDI_OUT<n>_MIXER (output 4 has none)");
-    CHECK(!strcmp(P->ov_target, "Lower thirds") && !*V->ov_target, "graphics on program only");
-    CHECK(__atomic_load_n(&P->ov_mute, __ATOMIC_RELAXED), "graphics start off");
+    CHECK(!strcmp(P->ov_target, "Lower thirds") && !*V->ov_target, "overlay on program only");
+    CHECK(__atomic_load_n(&P->ov_mute, __ATOMIC_RELAXED), "the overlay starts off");
     CHECK(mix.program == 1 && mix.preview == 2, "start: program 1, preview 2");
 
     mix_start();
@@ -308,7 +308,7 @@ int main(void)
     /* Cut: program and preview swap, no new receiver; the first program frame after it is source 2's. */
     take_frame(P, 0, 0, NULL);
     uint64_t t0 = now_ms();
-    ctl("program=2\npreview=1\ngraphics=0\n");
+    ctl("program=2\npreview=1\noverlay=0\n");
     t = wait_for(P, 2, 2000);
     int first_other = 0;
     CHECK(t >= 0 && t <= 60, "cut: program shows source 2 after %d ms (<= 60: one pass plus a frame)", t);
@@ -328,14 +328,14 @@ int main(void)
           (unsigned long long)(now_ms() - t0));
 
     /* A source that was not on preview: a new receiver; the preview stays where it is. */
-    ctl("program=3\npreview=1\ngraphics=0\n");
+    ctl("program=3\npreview=1\noverlay=0\n");
     t = wait_for(P, 3, 3000);
     CHECK(t >= 0, "program 3 (not preloaded) after %d ms", t);
     CHECK(n_created_full == full + 1, "one new receiver for it (%d)", n_created_full - full);
     CHECK(wait_for(V, 1, 1000) >= 0, "preview still source 1");
 
     /* Program = preview: one receiver, the preview output shows the program. */
-    ctl("program=3\npreview=3\ngraphics=0\n");
+    ctl("program=3\npreview=3\noverlay=0\n");
     usleep(200000);
     CHECK(wait_for(V, 3, 1000) >= 0, "program = preview: preview output shows source 3");
     int live = 0;
@@ -348,28 +348,28 @@ int main(void)
     /* A cut to a source of another size and pixel format that sends a still picture once a second (CAM 3 here:
      * 1280x720 BGRA): on air at once from the frame the preview kept, with no change of the output's buffers
      * (which puts the splash up). */
-    ctl("program=1\npreview=3\ngraphics=0\n");
+    ctl("program=1\npreview=3\noverlay=0\n");
     CHECK(wait_for(P, 1, 3000) >= 0, "program 1, preview 3 (the still picture)");
     usleep(1500000);
     take_frame(P, 0, 0, NULL);
-    ctl("program=3\npreview=1\ngraphics=0\n");
+    ctl("program=3\npreview=1\noverlay=0\n");
     t = wait_for(P, 3, 2000);
     pthread_mutex_lock(&P->lock);
     bool same_bufs = !P->want_realloc && P->pw == 1920 && P->ph == 1080 && P->pfmt == DRM_FORMAT_UYVY;
     pthread_mutex_unlock(&P->lock);
     CHECK(t >= 0 && t <= 60, "cut to a still picture: on air after %d ms (<= 60, not at its next frame)", t);
     CHECK(same_bufs, "cut to 1280x720 BGRA: shown as 1920x1080 UYVY, the output's buffers unchanged");
-    ctl("program=1\npreview=3\ngraphics=0\n");
+    ctl("program=1\npreview=3\noverlay=0\n");
     t = wait_for(P, 1, 2000);
     CHECK(t >= 0 && t <= 60, "and back: program 1 after %d ms", t);
-    ctl("program=3\npreview=1\ngraphics=0\n");
+    ctl("program=3\npreview=1\noverlay=0\n");
     CHECK(wait_for(P, 3, 2000) >= 0, "program 3 again");
 
-    /* Graphics. */
-    ctl("program=3\npreview=1\ngraphics=1\n");
+    /* Overlay. */
+    ctl("program=3\npreview=1\noverlay=1\n");
     usleep(100000);
-    CHECK(!__atomic_load_n(&P->ov_mute, __ATOMIC_RELAXED), "graphics on: program overlay shown");
-    ctl("program=7\npreview=99\ngraphics=1\n");
+    CHECK(!__atomic_load_n(&P->ov_mute, __ATOMIC_RELAXED), "overlay on: program overlay shown");
+    ctl("program=7\npreview=99\noverlay=1\n");
     usleep(100000);
     CHECK(mix.program == 3 && mix.preview == 1, "sources not set up are ignored");
 
@@ -381,7 +381,7 @@ int main(void)
         fclose(f);
     }
     printf("---- " RUN_DIR "/mixer:\n%s----\n", st);
-    CHECK(strstr(st, "program=3\npreview=1\ngraphics=1\n") && strstr(st, "src1=live") &&
+    CHECK(strstr(st, "program=3\npreview=1\noverlay=1\n") && strstr(st, "src1=live") &&
           strstr(st, "src6=not found"), "state file");
     char ost[1024] = "";
     f = fopen(RUN_DIR "/out1.status", "r");
@@ -392,7 +392,7 @@ int main(void)
     printf("---- out1.status:\n%s----\n", ost);
 
     /* Program source lost: splash after 3 s. */
-    ctl("program=6\npreview=1\ngraphics=1\n");
+    ctl("program=6\npreview=1\noverlay=1\n");
     usleep(3600000);
     pthread_mutex_lock(&P->lock);
     bool splash = P->want_splash;
@@ -409,7 +409,7 @@ int main(void)
     pthread_mutex_unlock(&P->lock);
 
     /* Multiview picture. */
-    ctl("program=2\npreview=1\ngraphics=1\n");
+    ctl("program=2\npreview=1\noverlay=1\n");
     usleep(500000);
     static uint8_t mv[3840 * 1080];
     take_frame(M, 0, 0, NULL);
@@ -422,30 +422,30 @@ int main(void)
     CHECK(p[1] == 63 && p[2] == 240, "program view border red (Y %d V %d)", p[1], p[2]);
     p = mv + (size_t)2 * 3840 + 4 * 2;
     CHECK(p[1] == 173, "preview view border green (Y %d)", p[1]);
-    /* Graphics on: the lower third's box (BGRA 200/60/30, alpha 200, in the middle third) over the large views; the
-     * source that is the graphics (5) framed red. */
+    /* Overlay on: the lower third's box (BGRA 200/60/30, alpha 200, in the middle third) over the large views; the
+     * source that is the overlay (5) framed red. */
     int bx = 960 + 480, bg = mv[(size_t)100 * 3840 + (size_t)bx * 2 + 1], gY = ((47 * 30 + 157 * 60 + 16 * 200 + 128) >> 8) + 16;
     int want = (bg * 55 + gY * 200 + 127) / 255, got = mv[(size_t)270 * 3840 + (size_t)bx * 2 + 1];
-    CHECK(abs(got - want) <= 2, "graphics over the program view (Y %d, %d expected; %d without)", got, want, bg);
+    CHECK(abs(got - want) <= 2, "overlay over the program view (Y %d, %d expected; %d without)", got, want, bg);
     bx = 480;
     bg = mv[(size_t)100 * 3840 + (size_t)bx * 2 + 1];
     want = (bg * 55 + gY * 200 + 127) / 255;
     got = mv[(size_t)270 * 3840 + (size_t)bx * 2 + 1];
-    CHECK(abs(got - want) <= 2, "graphics over the preview view (Y %d, %d expected)", got, want);
+    CHECK(abs(got - want) <= 2, "overlay over the preview view (Y %d, %d expected)", got, want);
     p = mv + (size_t)812 * 3840 + 100 * 2;
-    CHECK(p[1] == 63 && p[2] == 240, "the graphics' own source (5) framed red (Y %d V %d)", p[1], p[2]);
-    CHECK(tally_of(3, NDIlib_recv_bandwidth_lowest, true) >= 1, "program tally to the graphics' sender");
-    ctl("program=2\npreview=1\ngraphics=0\n");
+    CHECK(p[1] == 63 && p[2] == 240, "the overlay's own source (5) framed red (Y %d V %d)", p[1], p[2]);
+    CHECK(tally_of(3, NDIlib_recv_bandwidth_lowest, true) >= 1, "program tally to the overlay's sender");
+    ctl("program=2\npreview=1\noverlay=0\n");
     usleep(300000);
     take_frame(M, 0, 0, NULL);
     usleep(100000);
     take_frame(M, 0, 0, mv);
     got = mv[(size_t)270 * 3840 + (size_t)(960 + 480) * 2 + 1];
     bg = mv[(size_t)100 * 3840 + (size_t)(960 + 480) * 2 + 1];
-    CHECK(got == bg, "graphics off: none over the program view (Y %d, %d above)", got, bg);
+    CHECK(got == bg, "overlay off: none over the program view (Y %d, %d above)", got, bg);
     p = mv + (size_t)812 * 3840 + 100 * 2;
-    CHECK(p[1] == 60, "graphics off: source 5 framed grey again (Y %d)", p[1]);
-    CHECK(tally_of(3, NDIlib_recv_bandwidth_lowest, true) == 0, "graphics off: no program tally to its sender");
+    CHECK(p[1] == 60, "overlay off: source 5 framed grey again (Y %d)", p[1]);
+    CHECK(tally_of(3, NDIlib_recv_bandwidth_lowest, true) == 0, "overlay off: no program tally to its sender");
 
     /* Timing of the multiview's drawing. */
     uint64_t c0 = clock_us(CLOCK_MONOTONIC);

@@ -255,14 +255,15 @@ with cuts only. Set it up on the dashboard's **Mixer** tab:
   framed in red and the preview in green, with their labels). An output
   without a role plays its own stream as usual. The first set-up suggests
   program on output 1 and multiview on output 2.
-- **Graphics** (optional): a stream with an alpha channel, shown over the
-  program when switched on, like an output's overlay.
+- **Overlay** (optional): a stream with an alpha channel (lower thirds, a
+  logo), shown over the program when switched on, like an output's own
+  overlay. The multiview shows it over its preview and program views too.
 
 Saving restarts the player. Then open **Open the mixer**, or go to
 `https://<device>/mixer`. Signing in there returns to the mixer. Click a
 source on the preview row, then **CUT**, or click the program row to put a
 source on air directly. The keys are 1-8 for preview, Shift+1-8 for program,
-Space or Enter for cut and G for graphics. Several browsers can control the
+Space or Enter for cut and O for the overlay. Several browsers can control the
 mixer at once, and each follows what the others do.
 
 - **Cuts are instant.** The program and preview sources are both received in
@@ -272,7 +273,9 @@ mixer at once, and each follows what the others do.
 - **The multiview costs little.** It uses the low-bandwidth stream every NDI
   sender offers (typically 640×360).
 - **Tally:** senders that show tally (cameras, NDI Tools, OBS) light red for
-  program and green for preview.
+  program and green for preview. The overlay's sender is on program while the
+  overlay is on, and if it is also one of the sources, its multiview tile is
+  framed red.
 - **Sound** follows the program.
 - Program and preview together cost about as much as two full streams, plus
   the multiview's small ones. On a Pi 3 or 4, send the sources at 1080p30 or
@@ -667,7 +670,7 @@ they trust (upload it in Device settings), or a network you trust.
 | `POST /api/v1/outputs/<n>/source` | `{"stream": "CAM 2", "source_ip": "", "backup": ""}` (any subset) | Switches output *n* live and saves it |
 | `GET /api/v1/outputs/<n>/thumb.jpg` | | Output *n*'s current picture (404 for the first few seconds) |
 | `GET /api/v1/inputs/<n>/stream.sdp` | | Input *n*'s SDP file, when it is sent as H.264 RTP |
-| `POST /api/v1/mixer` | `{"preview": 3, "program": 1, "cut": true, "graphics": "toggle"}` (any subset) | Mixer mode: sets preview and program, cuts, switches the graphics |
+| `POST /api/v1/mixer` | `{"preview": 3, "program": 1, "cut": true, "overlay": "toggle"}` (any subset) | Mixer mode: sets preview and program, cuts, switches the overlay |
 | `POST /api/v1/identify` | `{"output": 1}` (0 = all) | Shows the name on the screen for 15 s |
 | `POST /api/v1/restart` | | Restarts video and outgoing streams |
 | `POST /api/v1/reboot` | | Reboots the device |
