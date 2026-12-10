@@ -1,7 +1,7 @@
 # PiNDI agent HTTP API
 
 The API every PiNDI device serves, and that the endpoint manager is built against. Implemented in
-`agent/pindi-web.py` (`api_status`, `api_post` and the `/api/v1/` routes in `Handler`).
+`agent/web/` (`api_status` and `api_post` in `api.py`, the `/api/v1/` routes in `handler.py`).
 
 ## Basics
 

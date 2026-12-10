@@ -62,7 +62,7 @@ and NetworkManager.
 ## Updating
 
 Run `bash make-update.sh` in this folder. It builds
-`pindi-update-<version>.tar.gz`, about 160 KB because the NDI SDK isn't
+`pindi-update-<version>.tar.gz`, about 400 KB because the NDI SDK isn't
 included; devices keep the SDK they have.
 
 The package is **signed**. Devices only install packages signed with the
@@ -333,10 +333,11 @@ while on. The side screens turn amber, then red, as the device gets near its
 limits. It can be plugged in and out at any time. `PINDI_MIXER_DECK=0` in
 `/etc/default/pindi` leaves it alone.
 
-Other keypads can be added: each model is a driver in `pindi-player.c`
-(`deck_drivers[]`: its USB ID, grid, picture sizes and protocol), and its USB
-ID goes in `90-pindi-deck.rules`. The layout follows the grid: the controls on
-the bottom row, the sources on the rows above.
+Other keypads can be added: each model is a driver in `player/` (like
+`deck_mirabox.c`), listed in `deck_drivers[]` in `player/deck.c` (its USB ID,
+grid, picture sizes and protocol), and its USB ID goes in
+`90-pindi-deck.rules`. The layout follows the grid: the controls on the
+bottom row, the sources on the rows above.
 
 The mixer can also be driven by the HTTP API (`POST /api/v1/mixer`, below),
 for example from Bitfocus Companion and an Elgato Stream Deck.
@@ -755,6 +756,7 @@ always works.
 | `/etc/default/pindi` | Settings (`PINDI_*`), documented in `pindi.conf`. Normally edited through the web interface. |
 | `/etc/pindi/ndi-config.v1.json` | NDI Discovery Server, groups, machine name, receive transport, NDI licence (readable by root and `pindi-media` only) |
 | `/etc/pindi/tls/` | The web interface's certificate and key (root and `pindi-web` only). The device's own is made again when its name or addresses change; an uploaded one is kept |
+| `/usr/local/lib/pindi/pindi-web.py`, `/usr/local/lib/pindi/web-<hash>/` | The web interface (the package in `web/`, in a folder named after its contents; the previous version's is kept until the next installation) |
 | `/usr/share/pindi/update-key.pub` | Public key that software updates must be signed with |
 | `/var/lib/pindi/previous/` | Files the last installation replaced (for a manual rollback) |
 | `/var/log/pindi-os-update.log` | Last operating-system update |

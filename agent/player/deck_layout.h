@@ -1,0 +1,21 @@
+/* The keypad's layout and what its keys do. */
+#ifndef PLAYER_DECK_LAYOUT_H
+#define PLAYER_DECK_LAYOUT_H
+
+#include "common.h"
+
+#include <ft2build.h>
+#include FT_FREETYPE_H
+
+/* What a key shows, and so what it does: drawn again only when this changes. */
+struct deck_look {
+    int kind, k;     /* k: DK_SRC: the source; DK_AUTO: the crossfade's length (ms) */
+    bool live, program, preview, on, dim;
+    char label[64];
+};
+
+void deck_layout(int rows, int cols, struct deck_look *l);
+void deck_press(const struct deck_look *l);
+void deck_draw(FT_Face f, uint32_t *px, int n, const struct deck_look *l);
+
+#endif

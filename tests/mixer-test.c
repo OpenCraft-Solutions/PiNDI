@@ -1,8 +1,105 @@
-/* Mixer test without a Pi: pindi-player.c with a fake NDI library (sources sending solid-colour frames) and
- * outputs backed by plain memory instead of DRM buffers. The main thread's display work does not run: frames
- * collect as "ready" in each output's pool, and the test reads them there. */
+/* Mixer test without a Pi: the player (agent/player) with a fake NDI library (sources sending solid-colour frames)
+ * and outputs backed by plain memory instead of DRM buffers. The main thread's display work does not run: frames
+ * collect as "ready" in each output's pool, and the test reads them there. At the end, an output without a mixer
+ * role plays its own stream (receiver.c): switches, the backup, searching.
+ * Every module is included here, as one unit, so the test can reach the player's internal (static) parts: a new
+ * module goes in this list too. */
 #define main player_main
-#include "../agent/pindi-player.c"
+#include "../agent/player/adec.c"
+#include "../agent/player/mav_assign.c"
+#include "../agent/player/mav_capture.c"
+#include "../agent/player/mav_connect.c"
+#include "../agent/player/mav_fade.c"
+#include "../agent/player/mav_health.c"
+#include "../agent/player/mav_idle.c"
+#include "../agent/player/mav_overlay.c"
+#include "../agent/player/mav_program.c"
+#include "../agent/player/mav_setup.c"
+#include "../agent/player/audio_out.c"
+#include "../agent/player/audio_play.c"
+#include "../agent/player/buffer.c"
+#include "../agent/player/cec.c"
+#include "../agent/player/codec_probe.c"
+#include "../agent/player/common.c"
+#include "../agent/player/configure_output.c"
+#include "../agent/player/deck.c"
+#include "../agent/player/deck_draw.c"
+#include "../agent/player/deck_layout.c"
+#include "../agent/player/deck_mirabox.c"
+#include "../agent/player/deck_side.c"
+#include "../agent/player/deck_thread.c"
+#include "../agent/player/device.c"
+#include "../agent/player/display.c"
+#include "../agent/player/frame.c"
+#include "../agent/player/h264_rx.c"
+#include "../agent/player/h264_sps.c"
+#include "../agent/player/hwdec.c"
+#include "../agent/player/hwdec_capture.c"
+#include "../agent/player/hwdec_stream.c"
+#include "../agent/player/image.c"
+#include "../agent/player/kms_prop.c"
+#include "../agent/player/latency.c"
+#include "../agent/player/local_input.c"
+#include "../agent/player/local_play.c"
+#include "../agent/player/main.c"
+#include "../agent/player/mix_av.c"
+#include "../agent/player/mix_compose.c"
+#include "../agent/player/mix_rx.c"
+#include "../agent/player/mix_sources.c"
+#include "../agent/player/mix_state.c"
+#include "../agent/player/mixer_start.c"
+#include "../agent/player/modes.c"
+#include "../agent/player/multiview.c"
+#include "../agent/player/mv_draw.c"
+#include "../agent/player/mv_frames.c"
+#include "../agent/player/mv_receive.c"
+#include "../agent/player/mv_setup.c"
+#include "../agent/player/mv_text.c"
+#include "../agent/player/ndi_lib.c"
+#include "../agent/player/ndi_out.c"
+#include "../agent/player/output.c"
+#include "../agent/player/output_power.c"
+#include "../agent/player/output_service.c"
+#include "../agent/player/overlay_blend.c"
+#include "../agent/player/overlay_plane.c"
+#include "../agent/player/overlay_rx.c"
+#include "../agent/player/pacing.c"
+#include "../agent/player/play_watch.c"
+#include "../agent/player/plane.c"
+#include "../agent/player/receiver.c"
+#include "../agent/player/remote.c"
+#include "../agent/player/rtp.c"
+#include "../agent/player/rtp_depack.c"
+#include "../agent/player/rtp_net.c"
+#include "../agent/player/rtp_play.c"
+#include "../agent/player/rx_capture.c"
+#include "../agent/player/rx_common.c"
+#include "../agent/player/rx_connect.c"
+#include "../agent/player/rx_discover.c"
+#include "../agent/player/rx_follow.c"
+#include "../agent/player/rx_health.c"
+#include "../agent/player/rx_hx.c"
+#include "../agent/player/rx_offer.c"
+#include "../agent/player/rx_search.c"
+#include "../agent/player/rx_sources.c"
+#include "../agent/player/rx_standby.c"
+#include "../agent/player/s302m.c"
+#include "../agent/player/share.c"
+#include "../agent/player/source_switch.c"
+#include "../agent/player/splash.c"
+#include "../agent/player/srt.c"
+#include "../agent/player/srt_conn.c"
+#include "../agent/player/srt_lib.c"
+#include "../agent/player/srt_offer.c"
+#include "../agent/player/srt_play.c"
+#include "../agent/player/srt_rx.c"
+#include "../agent/player/srt_url.c"
+#include "../agent/player/status.c"
+#include "../agent/player/swdec.c"
+#include "../agent/player/text.c"
+#include "../agent/player/thumb.c"
+#include "../agent/player/ts_demux.c"
+#include "../agent/player/uyvy.c"
 #undef main
 
 #include <assert.h>
@@ -245,15 +342,45 @@ static void mem_output(struct output *o, int n)
     }
 }
 
+/* What the display thread does when a receiver asks for buffers of another size or format (o->lock held): the
+ * in-memory buffers are laid out again, UYVY or NV12, as far as their 1080p UYVY size goes. */
+static void mem_realloc(struct output *o)
+{
+    if (!o->want_realloc)
+        return;
+    int w = o->ww, h = o->wh;
+    uint32_t fmt = o->wfmt, pitch = fmt == DRM_FORMAT_UYVY ? (uint32_t)w * 2 : (uint32_t)w;
+    uint64_t size = fmt == DRM_FORMAT_NV12 ? (uint64_t)pitch * h * 3 / 2 : (uint64_t)pitch * h;
+    o->want_realloc = false;
+    o->pw = w;
+    o->ph = h;
+    o->pfmt = fmt;
+    o->cant_display = (fmt != DRM_FORMAT_UYVY && fmt != DRM_FORMAT_NV12) || size > 3840 * 1080;
+    if (o->cant_display)
+        return;
+    o->ready = o->ready2 = -1;
+    for (int b = 0; b < NBUF; b++) {
+        o->vid[b].w = w;
+        o->vid[b].h = h;
+        o->vid[b].pitch = pitch;
+        o->vid[b].fmt = fmt;
+        o->vid[b].size = size;
+        o->vid[b].uv_off = (uint64_t)pitch * h;
+        o->vstate[b] = B_FREE;
+    }
+}
+
 /* The display "shows" the newest ready frame: it is taken off the queue, its buffer freed. Returns a copy of its
  * first bytes' luma at (x, y), or -1 if none is ready. */
 static int take_frame(struct output *o, int x, int y, uint8_t *copy)
 {
     pthread_mutex_lock(&o->lock);
+    mem_realloc(o);
     int idx = o->ready2 >= 0 ? o->ready2 : o->ready;
     int Y = -1;
     if (idx >= 0) {
-        Y = o->vid[idx].map[(size_t)y * 3840 + (size_t)x * 2 + 1];
+        const struct buf *b = &o->vid[idx];
+        Y = b->map[(size_t)y * b->pitch + (b->fmt == DRM_FORMAT_UYVY ? (size_t)x * 2 + 1 : (size_t)x)];
         if (copy)
             memcpy(copy, o->vid[idx].map, 3840 * 1080);
         ready_clear(o);
@@ -288,6 +415,94 @@ static int wait_for(struct output *o, int k, int ms)
     return -1;
 }
 
+/* Whether output n's status file (RUN_DIR/out<n>.status) has this line. */
+static bool status_has(int n, const char *line)
+{
+    char path[64], buf[2048] = "";
+    snprintf(path, sizeof path, RUN_DIR "/out%d.status", n);
+    FILE *f = fopen(path, "r");
+    if (f) {
+        buf[fread(buf, 1, sizeof buf - 1, f)] = 0;
+        fclose(f);
+    }
+    char want[256];
+    snprintf(want, sizeof want, "\n%s\n", line);
+    char text[2050];
+    snprintf(text, sizeof text, "\n%s", buf);
+    return strstr(text, want) != NULL;
+}
+
+/* Output n's status file, printed (after a check that failed). */
+static void print_status(int n)
+{
+    char path[64], buf[2048] = "";
+    snprintf(path, sizeof path, RUN_DIR "/out%d.status", n);
+    FILE *f = fopen(path, "r");
+    if (f) {
+        buf[fread(buf, 1, sizeof buf - 1, f)] = 0;
+        fclose(f);
+    }
+    for (char *line = strtok(buf, "\n"); line; line = strtok(NULL, "\n"))
+        printf("info   out%d.status: %s\n", n, line);
+}
+
+/* Wait (up to ms) until output n's status file has this line: the time it took, or -1. */
+static int wait_status(int n, const char *line, int ms)
+{
+    uint64_t t0 = now_ms();
+    while (now_ms() - t0 < (uint64_t)ms) {
+        if (status_has(n, line))
+            return (int)(now_ms() - t0);
+        usleep(20000);
+    }
+    return -1;
+}
+
+/* Wait (up to ms) for output o to show a frame with luma Y at (100, 100), or any frame (Y < 0): the time it took,
+ * or -1. */
+static int wait_luma(struct output *o, int Y, int ms)
+{
+    uint64_t t0 = now_ms();
+    while (now_ms() - t0 < (uint64_t)ms) {
+        int got = take_frame(o, 100, 100, NULL);
+        if (got >= 0 && (Y < 0 || got == Y))
+            return (int)(now_ms() - t0);
+        usleep(2000);
+    }
+    return -1;
+}
+
+/* A fake pindi-sender capture input (local_feed.h): 1080p 4:2:2, luma 150, while local_on. */
+static volatile bool local_on;
+static void *local_writer(void *arg)
+{
+    struct local_feed *lf = arg;
+    size_t ysz = (size_t)1920 * 1080;
+    for (uint64_t seq = 1; local_on; seq++) {
+        int slot = (int)(seq % LOCAL_SLOTS);
+        uint8_t *base = (uint8_t *)lf + LOCAL_DATA + (size_t)slot * lf->slot_size;
+        memset(base, 150, ysz);
+        memset(base + ysz, 128, ysz);
+        STORE(lf->slot_seq[slot], seq);
+        STORE(lf->seq, seq);
+        STORE(lf->writer_ms, now_ms());
+        usleep(33000);
+    }
+    return NULL;
+}
+
+/* Run a sender in the background (ffmpeg): H.264 test pictures to url, as fmt, for secs seconds. */
+static void ffmpeg_send(const char *fmt, const char *url, int secs)
+{
+    char cmd[512];
+    snprintf(cmd, sizeof cmd,
+             "timeout %d ffmpeg -nostdin -loglevel error -re -f lavfi -i testsrc2=size=1920x1080:rate=25 -t %d "
+             "-c:v libx264 -preset ultrafast -tune zerolatency -g 25 -pix_fmt yuv420p -x264-params repeat-headers=1 "
+             "-f %s '%s' >/dev/null 2>&1 &", secs + 10, secs, fmt, url);
+    if (system(cmd))
+        printf("info cannot start ffmpeg\n");
+}
+
 static int tally_of(int src, int bw, bool program)
 {
     int n = 0;
@@ -317,10 +532,25 @@ static void dump_ppm(const uint8_t *uyvy, const char *path)
 }
 
 #define CHECK(c, ...) do { if (c) printf("ok   " __VA_ARGS__); else { printf("FAIL " __VA_ARGS__); fails++; } putchar('\n'); } while (0)
+/* A check of timing (a delay, a rate) counts only natively: under emulation (arm64 on an amd64 host) it is
+ * reported, not failed. */
+static bool native_run;
+#define TIMED(c, ...)                                                                                                  \
+    do {                                                                                                               \
+        bool c_ = (c);                                                                                                 \
+        if (c_ || native_run)                                                                                          \
+            CHECK(c_, __VA_ARGS__);                                                                                    \
+        else {                                                                                                         \
+            printf("skip " __VA_ARGS__);                                                                               \
+            putchar('\n');                                                                                             \
+        }                                                                                                              \
+    } while (0)
 
 int main(void)
 {
     setvbuf(stdout, NULL, _IOLBF, 0);
+    const char *native = getenv("PINDI_TEST_NATIVE");
+    native_run = native && *native;
     int fails = 0;
     fake.find_create_v2 = f_find_create;
     fake.find_destroy = f_find_destroy;
@@ -423,11 +653,11 @@ int main(void)
     ctl("program=2\npreview=1\noverlay=0\n");
     t = wait_for(P, 2, 2000);
     int first_other = 0;
-    CHECK(t >= 0 && t <= 60, "cut: program shows source 2 after %d ms (<= 60: one pass plus a frame)", t);
+    TIMED(t >= 0 && t <= 60, "cut: program shows source 2 after %d ms (<= 60: one pass plus a frame)", t);
     t = wait_for(V, 1, 2000);
     CHECK(t >= 0, "cut: preview shows source 1");
     t = wait_send("PROGRAM", 2, 500);
-    CHECK(t >= 0 && t <= 60, "cut: NDI PROGRAM sends source 2 after %d ms", t);
+    TIMED(t >= 0 && t <= 60, "cut: NDI PROGRAM sends source 2 after %d ms", t);
     CHECK(wait_send("PREVIEW", 1, 500) >= 0, "cut: NDI PREVIEW sends source 1");
     CHECK(n_created_full == full, "cut: no new receiver (%d made in all)", n_created_full);
     usleep(100000);
@@ -472,11 +702,11 @@ int main(void)
     pthread_mutex_lock(&P->lock);
     bool same_bufs = !P->want_realloc && P->pw == 1920 && P->ph == 1080 && P->pfmt == DRM_FORMAT_UYVY;
     pthread_mutex_unlock(&P->lock);
-    CHECK(t >= 0 && t <= 60, "cut to a still picture: on air after %d ms (<= 60, not at its next frame)", t);
+    TIMED(t >= 0 && t <= 60, "cut to a still picture: on air after %d ms (<= 60, not at its next frame)", t);
     CHECK(same_bufs, "cut to 1280x720 BGRA: shown as 1920x1080 UYVY, the output's buffers unchanged");
     ctl("program=1\npreview=3\noverlay=0\n");
     t = wait_for(P, 1, 2000);
-    CHECK(t >= 0 && t <= 60, "and back: program 1 after %d ms", t);
+    TIMED(t >= 0 && t <= 60, "and back: program 1 after %d ms", t);
     ctl("program=3\npreview=1\noverlay=0\n");
     CHECK(wait_for(P, 3, 2000) >= 0, "program 3 again");
 
@@ -514,7 +744,7 @@ int main(void)
     pthread_mutex_lock(&P->lock);
     bool splash = P->want_splash;
     pthread_mutex_unlock(&P->lock);
-    CHECK(by == 16 && !splash, "program source missing: black at once (Y %d), no splash after 3 s", by);
+    TIMED(by == 16 && !splash, "program source missing: black at once (Y %d), no splash after 3 s", by);
     f = fopen(RUN_DIR "/out1.status", "r");
     if (f) {
         ost[fread(ost, 1, sizeof ost - 1, f)] = 0;
@@ -628,7 +858,7 @@ int main(void)
     CHECK(strstr(st, "blank=1\n") != NULL, "BLANK published");
     ctl("program=2\npreview=1\noverlay=0\nblank=0\n");
     t = wait_for(P, 2, 500);
-    CHECK(t >= 0 && t <= 60, "BLANK off: program 2 again after %d ms", t);
+    TIMED(t >= 0 && t <= 60, "BLANK off: program 2 again after %d ms", t);
     for (uint64_t q0 = now_ms(); tally_of(1, NDIlib_recv_bandwidth_highest, true) != 1 && now_ms() - q0 < 200;)
         usleep(1000); /* told in the loop that posts the picture: just after it */
     CHECK(tally_of(1, NDIlib_recv_bandwidth_highest, true) == 1, "BLANK off: program tally again");
@@ -676,14 +906,14 @@ int main(void)
     int pv0 = fsend_get("PREVIEW").frames, pg0 = fsend_get("PROGRAM").frames;
     usleep(1000000);
     int pv = fsend_get("PREVIEW").frames - pv0, pg = fsend_get("PROGRAM").frames - pg0;
-    CHECK(pv >= 25 && pv <= 34 && pg >= 50, "NDI PREVIEW at most 30 fps (%d in 1 s), PROGRAM in full (%d)", pv, pg);
+    TIMED(pv >= 25 && pv <= 34 && pg >= 50, "NDI PREVIEW at most 30 fps (%d in 1 s), PROGRAM in full (%d)", pv, pg);
     mix.preview_fps = mix.ndi[1].max_fps = 15; /* PINDI_MIXER_PREVIEW_FPS=15 */
     pv0 = fsend_get("PREVIEW").frames;
     int vf = 0;
     for (uint64_t t0 = now_ms(); now_ms() - t0 < 1000; usleep(2000))
         vf += take_frame(V, 10, 10, NULL) >= 0;
     pv = fsend_get("PREVIEW").frames - pv0;
-    CHECK(vf >= 12 && vf <= 17 && pv >= 12 && pv <= 17, "preview at 15 fps: the preview output %d in 1 s, NDI PREVIEW %d",
+    TIMED(vf >= 12 && vf <= 17 && pv >= 12 && pv <= 17, "preview at 15 fps: the preview output %d in 1 s, NDI PREVIEW %d",
           vf, pv);
     mix.preview_fps = mix.ndi[1].max_fps = 30;
     mix.program_fps = mix.ndi[0].max_fps = 30; /* PINDI_MIXER_PROGRAM_FPS=30: 1080p30 of a 60p source */
@@ -692,7 +922,7 @@ int main(void)
     for (uint64_t t0 = now_ms(); now_ms() - t0 < 1000; usleep(2000))
         pf += take_frame(P, 10, 10, NULL) >= 0;
     pg = fsend_get("PROGRAM").frames - pg0;
-    CHECK(pf >= 26 && pf <= 34 && pg >= 26 && pg <= 34, "program at 30 fps: the program output %d in 1 s, NDI PROGRAM %d",
+    TIMED(pf >= 26 && pf <= 34 && pg >= 26 && pg <= 34, "program at 30 fps: the program output %d in 1 s, NDI PROGRAM %d",
           pf, pg);
     mix.program_fps = mix.ndi[0].max_fps = 0;
 
@@ -719,7 +949,7 @@ int main(void)
     }
     ctl("program=2\npreview=1\noverlay=0\nblank=0\nfreeze=0\n");
     t = wait_for(P, 2, 500);
-    CHECK(t >= 0 && t <= 60, "FREEZE off: live again after %d ms", t);
+    TIMED(t >= 0 && t <= 60, "FREEZE off: live again after %d ms", t);
     ctl("program=2\npreview=1\noverlay=0\nblank=0\nfreeze=1\n");
     usleep(150000);
     ctl("program=1\npreview=2\noverlay=0\nblank=0\nfreeze=1\n"); /* a cut */
@@ -745,14 +975,14 @@ int main(void)
         }
         usleep(5000);
     }
-    CHECK(mids >= 20, "AUTO: %d frames between the two sources", mids);
-    CHECK(f_end >= 900 && f_end <= 1150, "AUTO: the new program alone after %llu ms (1 s fade)",
+    TIMED(mids >= 20, "AUTO: %d frames between the two sources", mids);
+    TIMED(f_end >= 900 && f_end <= 1150, "AUTO: the new program alone after %llu ms (1 s fade)",
           (unsigned long long)f_end);
     CHECK(last == src_y[0], "AUTO: ends on source 1 (Y %d)", last);
     CHECK(tally_of(0, NDIlib_recv_bandwidth_highest, true) == 1, "AUTO: program tally to source 1");
     ctl("program=2\npreview=1\noverlay=0\nblank=0\ntrans=1\n");
     t = wait_for(P, 2, 500);
-    CHECK(t >= 0 && t <= 60, "the same transition number: a cut (%d ms)", t);
+    TIMED(t >= 0 && t <= 60, "the same transition number: a cut (%d ms)", t);
     (void)olds;
 
     /* An interlaced source: its fields come apart in the "fastest" colour format, so it is received again as whole
@@ -789,7 +1019,7 @@ int main(void)
         st[fread(st, 1, sizeof st - 1, f)] = 0;
         fclose(f);
     }
-    CHECK(mix_is_behind() && strstr(st, "behind=1\n") && mix_thumb_fps() == 5 && pv <= 17 && pg >= 50,
+    TIMED(mix_is_behind() && strstr(st, "behind=1\n") && mix_thumb_fps() == 5 && pv <= 17 && pg >= 50,
           "behind: NDI PREVIEW %d a second, PROGRAM %d, tiles at %d, published", pv, pg, mix_thumb_fps());
     __atomic_store_n(&mix.behind, false, __ATOMIC_RELAXED); /* (it would take 30 s without drops) */
     mix.ndi[1].max_fps = mix_preview_fps();
@@ -960,6 +1190,107 @@ int main(void)
     }
 #undef LK
 
+    /* An output without a mixer role plays its own stream (receiver.c): it finds it and shows its frames, switches
+     * live (the web UI's switch file, the TV remote), falls back to its backup when the main stream is not there,
+     * and goes back to searching for a stream that is not on the network. */
+    struct output *R = &outs[3];
+    R->has_nv12 = true; /* as a Pi's display: software-decoded H.264 (4:2:0) goes on it as NV12 */
+    set_target(R, "CAM 1", "", "");
+    pthread_t rx_thr;
+    pthread_create(&rx_thr, NULL, receiver, R);
+    int rt = wait_for(R, 1, 10000);
+    CHECK(rt >= 0, "receiver: output 4 shows CAM 1 (after %d ms)", rt);
+    rt = wait_status(4, "state=playing", 2000);
+    CHECK(rt >= 0 && status_has(4, "source=HOSTA (CAM 1)"), "receiver: its status says playing HOSTA (CAM 1)");
+    write_file_atomic(CTL_DIR "/out4.source", "stream=CAM 2\nsource_ip=\nbackup=\n");
+    rt = wait_for(R, 2, 8000);
+    CHECK(rt >= 0, "receiver: a live switch to CAM 2 (after %d ms)", rt);
+    write_file_atomic(CTL_DIR "/out4.source", "stream=Not on the network\nsource_ip=\nbackup=CAM 1\n");
+    rt = wait_for(R, 1, 10000);
+    CHECK(rt >= 2500, "receiver: the backup (CAM 1) after the main stream had 3 s to appear (after %d ms)", rt);
+    CHECK(wait_status(4, "state=playing (backup)", 2000) >= 0, "receiver: its status says playing (backup)");
+    pthread_mutex_lock(&R->lock);
+    snprintf(R->rc_stream, sizeof R->rc_stream, "CAM 1");
+    snprintf(R->rc_ip, sizeof R->rc_ip, "10.0.0.1");
+    R->rc_backup[0] = 0;
+    R->rc_pending = true;
+    pthread_mutex_unlock(&R->lock);
+    rt = wait_status(4, "state=playing", 8000); /* the main stream now, not "playing (backup)" */
+    CHECK(rt >= 0 && status_has(4, "source=HOSTA (CAM 1)") && wait_for(R, 1, 3000) >= 0,
+          "receiver: the TV remote's switch to CAM 1 from 10.0.0.1 (after %d ms)", rt);
+    write_file_atomic(CTL_DIR "/out4.source", "stream=Not on the network\nsource_ip=\nbackup=\n");
+    rt = wait_status(4, "state=searching", 3000);
+    CHECK(rt >= 0, "receiver: a stream that is not there: searching (after %d ms)", rt);
+    take_frame(R, 100, 100, NULL); /* the last one before the switch */
+    usleep(500000);
+    CHECK(take_frame(R, 100, 100, NULL) < 0, "receiver: nothing new shown while searching");
+    write_file_atomic(CTL_DIR "/out4.source", "stream=CAM 2\nsource_ip=\nbackup=\n");
+    rt = wait_for(R, 2, 8000);
+    CHECK(rt >= 0, "receiver: and back to CAM 2 (after %d ms)", rt);
+
+    /* One of this device's own capture inputs (local_input.c, local_play.c): pindi-sender's shared memory. */
+    size_t lsz = LOCAL_DATA + (size_t)1920 * 1080 * 2 * LOCAL_SLOTS;
+    int lfd = open(RUN_DIR "/in1.local", O_RDWR | O_CREAT | O_TRUNC, 0644);
+    struct local_feed *lf = lfd >= 0 && !ftruncate(lfd, (off_t)lsz)
+                                ? mmap(NULL, lsz, PROT_READ | PROT_WRITE, MAP_SHARED, lfd, 0) : MAP_FAILED;
+    CHECK(lf != MAP_FAILED, "receiver: a local feed made");
+    if (lf != MAP_FAILED) {
+        snprintf(lf->name, sizeof lf->name, "Test input");
+        lf->w = 1920;
+        lf->h = 1080;
+        lf->fps_n = 30;
+        lf->fps_d = 1;
+        lf->fmt = LOCAL_422P;
+        lf->slot_size = 1920 * 1080 * 2;
+        lf->magic = LOCAL_MAGIC;
+        local_on = true;
+        pthread_t lw;
+        pthread_create(&lw, NULL, local_writer, lf);
+        write_file_atomic(CTL_DIR "/out4.source", "stream=Test input\nsource_ip=\nbackup=\n");
+        rt = wait_luma(R, 150, 8000);
+        CHECK(rt >= 0, "receiver: this device's own input, straight from its shared memory (after %d ms)", rt);
+        if (rt < 0)
+            print_status(4);
+        CHECK(wait_status(4, "state=playing", 2000) >= 0 && status_has(4, "source=this device (Test input)"),
+              "receiver: its status says playing this device (Test input)");
+        local_on = false;
+        pthread_join(lw, NULL);
+        rt = wait_status(4, "state=searching", 8000);
+        CHECK(rt >= 0, "receiver: the input stopped: searching again (after %d ms)", rt);
+        munmap(lf, lsz);
+    }
+    if (lfd >= 0)
+        close(lfd);
+    unlink(RUN_DIR "/in1.local");
+
+    /* H.264 over SRT and RTP (srt_play.c, rtp_play.c), from ffmpeg, decoded with libavcodec. */
+    if (native_run) {
+        write_file_atomic(CTL_DIR "/out4.source", "stream=srt://:9000\nsource_ip=\nbackup=\n");
+        usleep(500000);
+        ffmpeg_send("mpegts", "srt://127.0.0.1:9000?mode=caller", 6);
+        rt = wait_status(4, "state=playing", 15000);
+        CHECK(rt >= 0, "receiver: an SRT stream (listening; H.264 in MPEG-TS) playing (after %d ms)", rt);
+        if (rt < 0)
+            print_status(4);
+        CHECK(wait_luma(R, -1, 3000) >= 0, "receiver: its pictures shown");
+        rt = wait_status(4, "state=searching", 20000);
+        CHECK(rt >= 0, "receiver: the SRT sender stopped: searching again (after %d ms)", rt);
+
+        write_file_atomic(CTL_DIR "/out4.source", "stream=rtp://:5004\nsource_ip=\nbackup=\n");
+        usleep(500000);
+        ffmpeg_send("rtp", "rtp://127.0.0.1:5004", 12);
+        rt = wait_status(4, "state=playing", 15000);
+        CHECK(rt >= 0, "receiver: an RTP stream (H.264) playing (after %d ms)", rt);
+        if (rt < 0)
+            print_status(4);
+        CHECK(wait_luma(R, -1, 3000) >= 0, "receiver: its pictures shown");
+        write_file_atomic(CTL_DIR "/out4.source", "stream=CAM 2\nsource_ip=\nbackup=\n");
+        rt = wait_for(R, 2, 8000);
+        CHECK(rt >= 0, "receiver: switched from the RTP stream to CAM 2 (after %d ms)", rt);
+    } else {
+        printf("info SRT and RTP streams not tested (only natively, on amd64)\n");
+    }
+
     /* Timing of the multiview's drawing. */
     uint64_t c0 = clock_us(CLOCK_MONOTONIC);
     struct mv_view tv = { .w = 480, .h = 270 };
@@ -978,6 +1309,7 @@ int main(void)
     running = 0;
     pthread_join(mix.av_thr, NULL);
     pthread_join(mix.mv_thr, NULL);
+    pthread_join(rx_thr, NULL);
     printf("%s: %d failure%s\n", fails ? "FAILED" : "PASSED", fails, fails == 1 ? "" : "s");
     return fails != 0;
 }

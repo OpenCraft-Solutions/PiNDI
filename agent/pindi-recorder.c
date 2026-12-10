@@ -149,7 +149,7 @@ static bool drive_stopped(char *why, size_t n)
 
 /* ------------------------------------------------------------------ pindi-sender's shared memory */
 
-/* Keep in sync with pindi-sender.c. Frames: LOCAL_SLOTS slots of slot_size bytes from LOCAL_DATA, planar
+/* Keep in sync with sender/local_feed.[ch]. Frames: LOCAL_SLOTS slots of slot_size bytes from LOCAL_DATA, planar
  * Y, U, V. A slot's slot_seq is 0 while it is being written. */
 #define LOCAL_MAGIC 0x4c444e50 /* "PNDL" */
 #define LOCAL_SLOTS 4

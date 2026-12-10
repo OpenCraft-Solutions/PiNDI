@@ -5,7 +5,7 @@ if grep -q $'\r' "$0"; then sed -i 's/\r$//' "$0"; exec bash "$0" "$@"; fi #
 #
 #   cd /home/pindi && bash install.sh [--accept-ndi-license] [--skip-upgrade] [--offline] [--no-reboot]
 #
-# Safe to run again (e.g. after changing Splash.jpg or pindi-player.c).
+# Safe to run again (e.g. after changing Splash.jpg or the player in player/).
 # --offline: no apt at all (the packages must already be installed); used by the web
 # interface's software update. Without Install_NDI_SDK_v6_Linux.tar.gz next to this
 # script, the NDI SDK that is already installed is kept.
@@ -57,21 +57,30 @@ put() { # put SRC DEST MODE
 rollback() {
     trap - ERR
     echo "Installation failed: putting the previous version's files back." >&2
-    (cd "$PREV" && find . -type f ! -name .added) | while IFS= read -r f; do
+    (cd "$PREV" && find . -type f ! -name .added ! -name .added-dirs) | while IFS= read -r f; do
         f=${f#.}
         cp -a "$PREV$f" "$f.pindi-new" && mv -f "$f.pindi-new" "$f"
     done
     if [ -f "$PREV/.added" ]; then
         while IFS= read -r f; do rm -f "$f"; done < "$PREV/.added"
     fi
+    if [ -f "$PREV/.added-dirs" ]; then
+        while IFS= read -r d; do rm -rf "$d"; done < "$PREV/.added-dirs"
+    fi
     systemctl daemon-reload || true
     sync
 }
 trap rollback ERR
 
+# An update package carries the folders of source files as one archive (make-update.sh).
+if [ -f "$SRC/sources.tar" ]; then
+    tar xf "$SRC/sources.tar" -C "$SRC" --no-same-owner
+fi
+
 # Files edited on Windows get CRLF line endings; normalise the ones we use.
-sed -i 's/\r$//' "$SRC/pindi-player.c" "$SRC/pindi.service" "$SRC/pindi.conf" \
-    "$SRC/pindi-web.py" "$SRC/pindi-web.service" "$SRC/pindi-webd.service" "$SRC/pindi-sender.c" \
+sed -i 's/\r$//' "$SRC"/player/*.[ch] "$SRC/pindi.service" "$SRC/pindi.conf" \
+    "$SRC/pindi-web.py" "$SRC"/web/*.py "$SRC"/web/static/* "$SRC/pindi-web.service" "$SRC/pindi-webd.service" \
+    "$SRC"/sender/*.[ch] \
     "$SRC/pindi-sender.service" "$SRC/pindi-guard.service" "$SRC/pindi-recorder.c" "$SRC/pindi-recorder.service" \
     "$SRC/pindi-netlog.service" "$SRC/pindi-usb@.service" "$SRC/pindi-usb.sh" "$SRC/90-pindi-usb.rules" \
     "$SRC/90-pindi-deck.rules"
@@ -229,10 +238,10 @@ case "$NDI_ARCH" in
 esac
 # Both handle data from the network and from USB devices: buffer overflows abort instead of running on.
 HARDEN="-D_FORTIFY_SOURCE=2 -fstack-protector-strong -Wformat -Werror=format-security -Wl,-z,relro,-z,now"
-gcc -O2 -Wall $HARDEN $CPU_FLAGS -pthread -o "$TMP/pindi-player" "$SRC/pindi-player.c" \
+gcc -O2 -Wall $HARDEN $CPU_FLAGS -pthread -o "$TMP/pindi-player" "$SRC"/player/*.c \
     -I/usr/local/include/ndi $(pkg-config --cflags libdrm freetype2) \
     $(pkg-config --libs libdrm freetype2) -ljpeg -lasound -lm -ldl
-gcc -O2 -Wall $HARDEN $CPU_FLAGS -pthread -o "$TMP/pindi-sender" "$SRC/pindi-sender.c" \
+gcc -O2 -Wall $HARDEN $CPU_FLAGS -pthread -o "$TMP/pindi-sender" "$SRC"/sender/*.c \
     -I/usr/local/include/ndi -lturbojpeg -lasound -lm -ldl
 # Recording to a USB drive: no NDI, only the sender's shared memory and the hardware H.264 encoder.
 gcc -O2 -Wall $HARDEN $CPU_FLAGS -pthread -o "$TMP/pindi-recorder" "$SRC/pindi-recorder.c"
@@ -302,7 +311,26 @@ install -d /usr/local/lib/pindi
 # Whether the installed version has the configuration guard (see "Optimising boot" below).
 GUARDED=0
 if grep -q -e "--guard" /usr/local/lib/pindi/pindi-web.py 2>/dev/null; then GUARDED=1; fi
-put "$SRC/pindi-web.py" /usr/local/lib/pindi/pindi-web.py 755
+# The web interface's code (the package web/) goes in a new folder named after its contents; pindi-web.py, which
+# names that folder, is put last. An update or a power cut never leaves old and new modules mixed, and the
+# previous version's folder stays until the next installation (for a manual rollback).
+WEB_FILES=$(cd "$SRC" && find web -type f ! -path '*/__pycache__/*' ! -name '*.pyc' | LC_ALL=C sort)
+WEB_SUM=$(cd "$SRC" && sha256sum $WEB_FILES | sha256sum | cut -c1-12)  # names and contents
+WEB_LIB=/usr/local/lib/pindi/web-$WEB_SUM
+if [ ! -f "$WEB_LIB/web/main.py" ]; then
+    rm -rf "$WEB_LIB" "$WEB_LIB.new"
+    echo "$WEB_LIB" >> "$PREV/.added-dirs"
+    for f in $WEB_FILES; do install -D -m 644 "$SRC/$f" "$WEB_LIB.new/$f"; done
+    sync
+    mv "$WEB_LIB.new" "$WEB_LIB"
+fi
+# Compiled now: the services can't write next to the code (and would start slower without it).
+python3 -m compileall -q "$WEB_LIB/web" >/dev/null || true
+WEB_MAIN=$(mktemp)
+sed 's|^WEB_DIR = ".*"|WEB_DIR = "'"web-$WEB_SUM"'"|' "$SRC/pindi-web.py" > "$WEB_MAIN"
+grep -q "^WEB_DIR = \"web-$WEB_SUM\"" "$WEB_MAIN"
+put "$WEB_MAIN" /usr/local/lib/pindi/pindi-web.py 755
+rm -f "$WEB_MAIN"
 # The configuration guard (pindi-web.py --guard; its check runs every minute in the broker) must not take the
 # boot files' and settings' changes below for foreign ones and put the old files back: hold its lock until the
 # installer exits (a failure until then puts the files and copies from before back, which must not undo a
@@ -477,7 +505,7 @@ if [ -L /etc/systemd/system/sys-subsystem-net-devices-wlan0.device.wants/wpa_sup
     WIFI="#dtoverlay=disable-wifi"
 fi
 # HDMI-to-CSI-2 bridges on the camera connectors, and the I2S sound card for the one whose audio is wired to the
-# Pi (web UI "Camera connectors", which writes the same lines: csi_overlays in pindi-web.py).
+# Pi (web UI "Camera connectors", which writes the same lines: csi_overlays in web/csi.py).
 CSI=""
 CSI_AUDIO=$(sed -n -E 's/^PINDI_CSI_AUDIO="?(CAM[01])"?$/\1/p' /etc/default/pindi 2>/dev/null | tail -n 1)
 AUDIO_LINE=""
@@ -687,6 +715,12 @@ sync
 trap - ERR
 rm -rf /var/lib/pindi/previous
 mv "$PREV" /var/lib/pindi/previous
+# The web interface's folders no version uses any more: kept are this one and the previous version's.
+KEEP_WEB=$(sed -n 's|^WEB_DIR = "\(web-[0-9a-f]*\)".*|\1|p' /var/lib/pindi/previous/usr/local/lib/pindi/pindi-web.py \
+    2>/dev/null || true)
+for d in /usr/local/lib/pindi/web-*; do
+    if [ -e "$d" ] && [ "$d" != "$WEB_LIB" ] && [ "${d##*/}" != "$KEEP_WEB" ]; then rm -rf "$d"; fi
+done
 
 step "Done"
 echo "Serial: $(tr -d '\0' < /sys/firmware/devicetree/base/serial-number)"

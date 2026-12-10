@@ -1,0 +1,49 @@
+#!/bin/sh
+# The web interface's test (tests/run.sh runs it in its container, as root): a fake device (settings, the player's
+# status files, stand-ins for systemctl and the other tools), the broker and the front end started from agent/, then
+# client.py signs in, opens every page and sends every form. Fails on an error page, an unexpected error message or a
+# traceback in their logs.
+set -e
+AGENT=${1:-/src/agent}
+# An administrator to sign in as (PAM, the sudo group), the front end's user, the settings.
+getent group sudo >/dev/null || groupadd sudo
+id admin >/dev/null 2>&1 || useradd -m -G sudo admin
+echo 'admin:Test-pass-1' | chpasswd
+id pindi-web >/dev/null 2>&1 || useradd --system --user-group --no-create-home pindi-web
+getent group pindi-media >/dev/null || groupadd pindi-media
+printf 'auth required pam_unix.so\naccount required pam_unix.so\n' > /etc/pam.d/pindi-web
+mkdir -p /etc/pindi /usr/share/pindi /run/pindi /etc/systemd/network
+cp "$AGENT/pindi.conf" /usr/share/pindi/pindi.conf
+cp "$AGENT/pindi.conf" /etc/default/pindi
+tr -d '\r\n' < "$AGENT/VERSION" > /usr/share/pindi/version
+# What the player reports: two outputs, one playing, and the NDI sources it sees.
+printf '1\tHDMI-A-1\tconnected\t1920x1080@60\n2\tHDMI-A-2\tconnected\t\n' > /run/pindi/outputs
+printf 'state=playing\nsource=HOST (CAM 1)\nvideo=1920x1080 59.94\n' > /run/pindi/out1.status
+printf '1920x1080@60*\n1280x720@60\n' > /run/pindi/out1.modes
+printf 'fps=59.94\n' > /run/pindi/out1.latency
+printf 'HOST (CAM 1)\t10.0.0.5:5961\nHOST (OVL)\t10.0.0.5:5962\n' > /run/pindi/sources
+printf 'version=NDI SDK LINUX 6.3.2.0\nhx_receive=1\n' > /run/pindi/ndi
+# Stand-ins for the tools a container lacks: they succeed and say nothing (systemctl: every unit is active).
+mkdir -p /tmp/fakebin
+printf '#!/bin/sh\ncase "$1" in is-active) echo active;; esac\nexit 0\n' > /tmp/fakebin/systemctl
+for c in journalctl hostnamectl iw networkctl rfkill sysctl systemd-run timedatectl vcgencmd ethtool; do
+    printf '#!/bin/sh\nexit 0\n' > /tmp/fakebin/$c
+done
+chmod +x /tmp/fakebin/*
+[ -e /usr/sbin/ethtool ] || cp /tmp/fakebin/ethtool /usr/sbin/ethtool
+export PATH=/tmp/fakebin:$PATH PYTHONPYCACHEPREFIX=/tmp/pyc
+cd /tmp
+python3 "$AGENT/pindi-web.py" --broker > /tmp/broker.log 2>&1 &
+BROKER=$!
+PINDI_WEB_PORT=8443 PINDI_WEB_HTTP_PORT=0 python3 "$AGENT/pindi-web.py" > /tmp/front.log 2>&1 &
+FRONT=$!
+trap 'kill $BROKER $FRONT 2>/dev/null || true' EXIT
+RC=0
+python3 "$(dirname "$0")/client.py" 8443 || RC=1
+python3 "$AGENT/pindi-web.py" --guard check > /tmp/guard.log 2>&1 || { echo "web: the guard's check failed"; RC=1; }
+if grep -l Traceback /tmp/broker.log /tmp/front.log /tmp/guard.log; then
+    cat /tmp/broker.log /tmp/front.log /tmp/guard.log
+    RC=1
+fi
+[ "$RC" = 0 ] && echo "web: ok"
+exit $RC

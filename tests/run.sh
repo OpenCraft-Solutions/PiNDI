@@ -2,35 +2,47 @@
 # Build checks and tests without a Pi, in a Debian Bookworm container (Docker):
 #   tests/run.sh <NDI SDK archive> [arm64]
 # The archive is Install_NDI_SDK_v6_Linux.tar.gz or Install_NDI_Advanced_SDK_v6_Linux.tar.gz: only its headers are
-# used. Compiles pindi-player.c, pindi-sender.c and pindi-recorder.c with install.sh's flags and pindi-web.py, then
-# runs tests/mixer-test.c (the mixer with a fake NDI library and outputs in memory). Its multiview picture is
-# written to tests/out/multiview.png. arm64 (under emulation, slower) also compiles the NEON code paths.
+# used. Compiles the player (player/), the sender (sender/) and pindi-recorder.c with install.sh's flags and checks
+# the web interface (web/) with pyflakes. Then runs tests/mixer-test.c (the mixer with a fake NDI library and outputs
+# in memory; its multiview picture is written to tests/out/multiview.png), tests/sender-test.c (the sender's decode
+# workers on raw and MJPEG frames, without a capture device) and tests/web (the web interface on a fake device). On amd64 the receiver also plays H.264 over SRT and RTP from ffmpeg; arm64 (under emulation, slower)
+# compiles the NEON code paths instead, and leaves out the streams and the mixer's timing checks.
 set -e
 cd "$(dirname "$0")/.."
 SDK=${1:?usage: tests/run.sh <NDI SDK archive> [arm64]}
 PLAT=linux/amd64
 [ "${2:-}" = arm64 ] && PLAT=linux/arm64
+NATIVE=1
+[ "$PLAT" = linux/amd64 ] || NATIVE=
 IMG=pindi-test-$(echo "$PLAT" | tr / -)
 docker build -q --platform "$PLAT" -t "$IMG" tests >/dev/null
 mkdir -p tests/out
 SDKDIR=$(cd "$(dirname "$SDK")" && pwd)
 MSYS_NO_PATHCONV=1 docker run --rm --platform "$PLAT" -v "$(pwd):/src:ro" -v "$(pwd)/tests/out:/out" \
-    -v "$SDKDIR:/sdk:ro" -e SDK="/sdk/$(basename "$SDK")" "$IMG" sh -c '
+    -v "$SDKDIR:/sdk:ro" -e SDK="/sdk/$(basename "$SDK")" -e PINDI_TEST_NATIVE="$NATIVE" "$IMG" sh -c '
 set -e
 LINE=$( (tar xzOf "$SDK" || true) | awk "/^__NDI_ARCHIVE_BEGIN__/ { print NR + 1; exit 0; }")
 mkdir -p /ndi && tar xzOf "$SDK" | tail -n +"$LINE" | tar xz -C /tmp --wildcards "*/include/*.h"
 cp /tmp/NDI*/include/*.h /ndi/
 cd /src/agent
 H="-D_FORTIFY_SOURCE=2 -fstack-protector-strong -Wformat -Werror=format-security"
-gcc -O2 -Wall $H -pthread -o /tmp/pindi-player pindi-player.c -I/ndi $(pkg-config --cflags --libs libdrm freetype2) \
+gcc -O2 -Wall -Werror $H -pthread -o /tmp/pindi-player player/*.c -I/ndi $(pkg-config --cflags --libs libdrm freetype2) \
     -ljpeg -lasound -lm -ldl
-gcc -O2 -Wall $H -pthread -o /tmp/pindi-sender pindi-sender.c -I/ndi -lturbojpeg -lasound -lm -ldl
-gcc -O2 -Wall $H -pthread -o /tmp/pindi-recorder pindi-recorder.c
-PYTHONPYCACHEPREFIX=/tmp/pyc python3 -m py_compile pindi-web.py
+gcc -O2 -Wall -Werror $H -pthread -o /tmp/pindi-sender sender/*.c -I/ndi -lturbojpeg -lasound -lm -ldl
+gcc -O2 -Wall -Werror $H -pthread -o /tmp/pindi-recorder pindi-recorder.c
+python3 -m pyflakes pindi-web.py web
 echo "build: ok"
 cd /src/tests
 gcc -O2 -g -Wall -Wno-unused-function -pthread -o /tmp/mixer-test mixer-test.c -I/ndi \
     $(pkg-config --cflags --libs libdrm freetype2) -ljpeg -lasound -lm -ldl
-OUT=/out/multiview.ppm /tmp/mixer-test | grep -v "^ndi:\|^audio:"
+rc=0
+OUT=/out/multiview.ppm /tmp/mixer-test >/tmp/mixer-test.log 2>&1 || rc=$?
+grep -v "^ndi:\|^audio:" /tmp/mixer-test.log
 python3 ppm2png.py /out/multiview.ppm /out/multiview.png && rm /out/multiview.ppm
+src=0
+gcc -O2 -g -Wall -Wno-unused-function -pthread -o /tmp/sender-test sender-test.c -I/ndi \
+    -lturbojpeg -lasound -lm -ldl && /tmp/sender-test || src=1
+sh /src/tests/web/run.sh /src/agent
+[ "$rc" = 0 ] || { echo "mixer test: FAILED"; exit 1; }
+[ "$src" = 0 ] || { echo "sender test: FAILED"; exit 1; }
 '
