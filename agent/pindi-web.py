@@ -1953,7 +1953,7 @@ def visible_sources():
 # whether it shows the program, the preview or the multiview. The broker writes the wanted state to CTL_DIR/mixer
 # ("program=", "preview=", "overlay="), the player applies it and writes what it reached to RUN_DIR/mixer. A cut is
 # a swap of program and preview, done here: the player only applies states.
-MIX_SRC = 8
+MIX_SRC = 10
 MIXER_ROLES = [("", "Its own stream (not part of the mixer)"), ("program", "Mixer: program"),
                ("preview", "Mixer: preview"), ("multiview", "Mixer: multiview")]
 MIXER_CTL = CTL_DIR + "/mixer"
@@ -2167,7 +2167,7 @@ def mixer_page(session):
         '<div class="mix-bus"><h3>Preview</h3><div class="mix-row" data-row="preview">%s</div></div>'
         '<div class="mix-actions"><button type="button" class="mix-cut" id="mix-cut">CUT</button>'
         '<button type="button" class="mix-ovl" id="mix-ovl"%s>Overlay</button></div>'
-        '<p class="hint">Keys: 1&ndash;8 preview, Shift+1&ndash;8 program, Space or Enter cut, O overlay.%s</p>'
+        '<p class="hint">Keys: 1&ndash;9 and 0 (10) preview, with Shift program; Space or Enter cut, O overlay.%s</p>'
         '</div>' % (session["csrf"], bus("program"), bus("preview"),
                     "" if st["overlay_stream"] else " disabled title=\"No overlay stream set up\"",
                     "" if st["player"] else ' <span class="warn">The player is not running.</span>'))
@@ -2198,7 +2198,7 @@ root.addEventListener('click',function(e){var b=e.target.closest('.mix-src');if(
 cut.addEventListener('click',function(){send({cut:'1'});});
 ovl.addEventListener('click',function(){send({overlay:'toggle'});});
 document.addEventListener('keydown',function(e){if(e.ctrlKey||e.altKey||e.metaKey||/^(INPUT|SELECT|TEXTAREA)$/.test(e.target.tagName))return;
-var m=/^Digit([1-8])$/.exec(e.code);if(m){e.preventDefault();var p={};p[e.shiftKey?'program':'preview']=m[1];send(p);return;}
+var m=/^Digit([0-9])$/.exec(e.code);if(m){e.preventDefault();var p={};p[e.shiftKey?'program':'preview']=m[1]==='0'?'10':m[1];send(p);return;}
 if(e.code==='Space'||e.code==='Enter'||e.code==='NumpadEnter'){e.preventDefault();send({cut:'1'});return;}
 if(e.code==='KeyO'&&!ovl.disabled){e.preventDefault();send({overlay:'toggle'});}});
 poll();setInterval(poll,1000);document.addEventListener('visibilitychange',poll);})();
@@ -2592,7 +2592,7 @@ table.mix-srcs td{padding:4px 4px;text-align:left;white-space:normal}table.mix-s
 .mix-top{display:flex;align-items:baseline;gap:14px}.mix-top h2{margin:0 0 8px;font-size:18px}
 .mix-msg{flex:1;color:var(--bad);font-size:14px}.mix-setup{font-size:14px}
 .mix-bus h3{margin:14px 0 6px;font-size:13px;text-transform:uppercase;letter-spacing:.6px;color:var(--muted)}
-.mix-row{display:grid;grid-template-columns:repeat(auto-fill,minmax(130px,1fr));gap:8px}
+.mix-row{display:grid;grid-template-columns:repeat(5,1fr);gap:8px}
 button.mix-src{margin:0;display:flex;flex-direction:column;align-items:flex-start;gap:2px;min-height:78px;
 padding:8px 10px;background:#1a232d;border:2px solid var(--line);text-align:left;overflow:hidden}
 .mix-n{font-size:12px;color:var(--muted)}.mix-label{font-size:16px;font-weight:600;word-break:break-word}
@@ -2603,7 +2603,7 @@ button.mix-src.on .mix-n,button.mix-src.on .mix-state{color:#fff}
 .mix-actions{display:flex;gap:12px;margin:18px 0 6px}.mix-actions button{margin:0;min-height:64px;min-width:140px;
 font-size:20px;font-weight:700;letter-spacing:1px}button.mix-cut{background:#8e2c27}
 button.mix-ovl{background:#2a3644}button.mix-ovl.on{background:var(--warn);color:#000}
-@media(max-width:600px){table.mix-srcs td:nth-child(2){display:table-cell}.mix-actions button{flex:1}}
+@media(max-width:600px){table.mix-srcs td:nth-child(2){display:table-cell}.mix-actions button{flex:1}.mix-row{grid-template-columns:repeat(3,1fr)}}
 """
 
 FAVICON = ('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32"><rect width="32" height="32" rx="7" '

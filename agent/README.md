@@ -245,10 +245,10 @@ settings and save. The player restarts.
 
 ### Mixer mode (a switcher)
 
-A PiNDI can switch between up to 8 NDI sources, like a small vision mixer
+A PiNDI can switch between up to 10 NDI sources, like a small vision mixer
 with cuts only. Set it up on the dashboard's **Mixer** tab:
 
-- **Sources 1-8**: a stream name, optionally its sender's IP, and a short
+- **Sources 1-10**: a stream name, optionally its sender's IP, and a short
   label for the buttons and the multiview.
 - **Each output's role**: **program** (what goes on air), **preview** (what a
   cut puts on air next) or **multiview** (all sources in a grid, the program
@@ -262,7 +262,7 @@ with cuts only. Set it up on the dashboard's **Mixer** tab:
 Saving restarts the player. Then open **Open the mixer**, or go to
 `https://<device>/mixer`. Signing in there returns to the mixer. Click a
 source on the preview row, then **CUT**, or click the program row to put a
-source on air directly. The keys are 1-8 for preview, Shift+1-8 for program,
+source on air directly. The keys are 1-9 and 0 (source 10) for preview, with Shift for program,
 Space or Enter for cut and O for the overlay. Several browsers can control the
 mixer at once, and each follows what the others do.
 

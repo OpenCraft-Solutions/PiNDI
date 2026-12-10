@@ -6669,7 +6669,7 @@ static void configure_output(struct output *o)
  * (mix_mv_thread) receives every source's low-bandwidth stream and draws the multiview. Senders are told which
  * source is on program and preview (NDI tally): cameras with tally lights show it. */
 
-#define MIX_SRC 8
+#define MIX_SRC 10
 enum { MIX_NONE, MIX_PROGRAM, MIX_PREVIEW, MIX_MULTIVIEW };
 static const char *const mix_role_names[] = { "", "program", "preview", "multiview" };
 /* What is known of a source, worst to best: the highest of the two threads' views is published. */
@@ -7252,7 +7252,7 @@ static void *mix_av_thread(void *arg)
  *
  * A 1920x1080 UYVY picture, made here and handed to the multiview outputs like a received frame (their plane
  * scales it to the display): PREVIEW (left) and PROGRAM (right) large on top, the MIX_SRC sources in two rows of
- * four below. Every source's low-bandwidth stream (typically 640x360) is scaled into its tile, and into a large
+ * five below. Every source's low-bandwidth stream (typically 640x360) is scaled into its tile, and into a large
  * view when it is on preview or program. Borders: red program, green preview. Labels have their own FreeType
  * library and face: the main thread's are not shared. */
 
@@ -7568,10 +7568,10 @@ static void *mix_mv_thread(void *arg)
     struct mv_view vw[MV_VIEWS];
     memset(vw, 0, sizeof vw);
     for (int i = 0; i < MV_VIEWS; i++) {
-        vw[i].w = i < 2 ? MV_W / 2 : MV_W / 4;
+        vw[i].w = i < 2 ? MV_W / 2 : MV_W / 5;
         vw[i].h = i < 2 ? MV_H / 2 : MV_H / 4;
-        vw[i].x = i < 2 ? i * MV_W / 2 : ((i - 2) % 4) * MV_W / 4;
-        vw[i].y = i < 2 ? 0 : MV_H / 2 + ((i - 2) / 4) * MV_H / 4;
+        vw[i].x = i < 2 ? i * MV_W / 2 : ((i - 2) % 5) * MV_W / 5;
+        vw[i].y = i < 2 ? 0 : MV_H / 2 + ((i - 2) / 5) * MV_H / 4;
         vw[i].k = i < 2 ? 0 : i - 1;
         vw[i].px = malloc((size_t)vw[i].w * vw[i].h * 2);
         if (vw[i].px)

@@ -273,6 +273,7 @@ int main(void)
     setenv("PINDI_MIXER_SRC3_IP", "10.0.0.3", 1);
     setenv("PINDI_MIXER_SRC5", "Lower thirds", 1);
     setenv("PINDI_MIXER_SRC6", "Not on the network", 1);
+    setenv("PINDI_MIXER_SRC10", "CAM 2", 1); /* source 10: the same stream as 2, on the last tile */
     setenv("PINDI_MIXER_OVERLAY", "Lower thirds", 1);
     setenv("PINDI_OUT1_MIXER", "program", 1);
     setenv("PINDI_OUT2_MIXER", "preview", 1);
@@ -432,7 +433,7 @@ int main(void)
     want = (bg * 55 + gY * 200 + 127) / 255;
     got = mv[(size_t)270 * 3840 + (size_t)bx * 2 + 1];
     CHECK(abs(got - want) <= 2, "overlay over the preview view (Y %d, %d expected)", got, want);
-    p = mv + (size_t)812 * 3840 + 100 * 2;
+    p = mv + (size_t)542 * 3840 + (size_t)(1536 + 100) * 2;
     CHECK(p[1] == 63 && p[2] == 240, "the overlay's own source (5) framed red (Y %d V %d)", p[1], p[2]);
     CHECK(tally_of(3, NDIlib_recv_bandwidth_lowest, true) >= 1, "program tally to the overlay's sender");
     ctl("program=2\npreview=1\noverlay=0\n");
@@ -443,7 +444,7 @@ int main(void)
     got = mv[(size_t)270 * 3840 + (size_t)(960 + 480) * 2 + 1];
     bg = mv[(size_t)100 * 3840 + (size_t)(960 + 480) * 2 + 1];
     CHECK(got == bg, "overlay off: none over the program view (Y %d, %d above)", got, bg);
-    p = mv + (size_t)812 * 3840 + 100 * 2;
+    p = mv + (size_t)542 * 3840 + (size_t)(1536 + 100) * 2;
     CHECK(p[1] == 60, "overlay off: source 5 framed grey again (Y %d)", p[1]);
     CHECK(tally_of(3, NDIlib_recv_bandwidth_lowest, true) == 0, "overlay off: no program tally to its sender");
 

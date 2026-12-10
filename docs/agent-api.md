@@ -104,7 +104,7 @@ in 10 minutes). The token is the device's single API token, the same one shown i
  },
  "mixer": {                            // mixer mode (API version 6; absent before)
   "on": true,                          // mixer mode on, with at least one source and one output role
-  "program": 2, "preview": 4,          // source numbers (1-8)
+  "program": 2, "preview": 4,          // source numbers (1-10)
   "overlay": false,                    // the overlay stream shown over the program
   "overlay_stream": "GFX",             // the setting: "" = none
   "sources": [{                        // the set-up sources only
