@@ -6802,11 +6802,11 @@ static void mix_source_state(bool av, int k, int lvl, const char *vid)
 /* The discovered sources: which configured ones are on the network. */
 static void mix_visible(const NDIlib_source_t *srcs, uint32_t count);
 
-/* Source k among the discovered sources: its stream name (or the whole "HOST (STREAM)" name), from its IP if
- * one is set. */
-static const NDIlib_source_t *mix_find(const NDIlib_source_t *srcs, uint32_t count, int k)
+/* A stream among the discovered sources: by its stream name (or the whole "HOST (STREAM)" name), from IP ip if
+ * that isn't empty. */
+static const NDIlib_source_t *mix_find_stream(const NDIlib_source_t *srcs, uint32_t count, const char *want,
+                                              const char *ip)
 {
-    const char *want = mix.src[k - 1].stream, *ip = mix.src[k - 1].ip;
     for (uint32_t i = 0; i < count; i++) {
         if (!srcs[i].p_ndi_name || (strcasecmp(srcs[i].p_ndi_name, want) && !name_matches(srcs[i].p_ndi_name, want, "")))
             continue;
@@ -6815,6 +6815,12 @@ static const NDIlib_source_t *mix_find(const NDIlib_source_t *srcs, uint32_t cou
         return &srcs[i];
     }
     return NULL;
+}
+
+/* Source k among the discovered sources. */
+static const NDIlib_source_t *mix_find(const NDIlib_source_t *srcs, uint32_t count, int k)
+{
+    return mix_find_stream(srcs, count, mix.src[k - 1].stream, mix.src[k - 1].ip);
 }
 
 static void mix_visible(const NDIlib_source_t *srcs, uint32_t count)
@@ -7461,13 +7467,69 @@ static void mv_text_draw(uint8_t *cv, const struct mv_text *t, int x, int y, int
 /* Video range YUV of the tally colours (BT.709). */
 static const uint8_t mv_red[3] = { 63, 102, 240 }, mv_green[3] = { 173, 42, 26 }, mv_grey[3] = { 60, 128, 128 };
 
-/* View vw onto the canvas: its picture, label bar, a note when it has no picture, its border. */
+/* The graphics for the large views: a picture with alpha, gw x gh (a large view's size), as UYVY (gy) and an
+ * alpha per pixel (ga). From a 32-bit RGB frame, scaled in its aspect ratio (the rest clear); false: the frame
+ * has no alpha (a UYVY frame), nothing to put over the views. */
+static bool mv_gfx_take(const NDIlib_video_frame_v2_t *v, uint8_t *gy, uint8_t *ga, int gw, int gh)
+{
+    uint32_t cc = (uint32_t)v->FourCC;
+    bool bgr = cc == NDIlib_FourCC_video_type_BGRA, rgb = cc == NDIlib_FourCC_video_type_RGBA;
+    if ((!bgr && !rgb) || v->xres < 2 || v->yres < 2)
+        return false;
+    double ar = v->picture_aspect_ratio > 0 ? v->picture_aspect_ratio : (double)v->xres / v->yres;
+    int dw = gw, dh = (int)lround(gw / ar);
+    if (dh > gh) {
+        dh = gh;
+        dw = (int)lround(gh * ar);
+    }
+    dw &= ~1;
+    if (dw < 2 || dh < 1)
+        return false;
+    int dx = ((gw - dw) / 2) & ~1, dy = (gh - dh) / 2;
+    if (dw != gw || dh != gh)
+        memset(ga, 0, (size_t)gw * gh);
+    rgb_scale(v->p_data, v->xres, v->yres, v->line_stride_in_bytes, bgr, gy + (size_t)dy * gw * 2 + (size_t)dx * 2,
+              dw, dh, gw * 2);
+    int xm[MV_W];
+    for (int x = 0; x < dw; x++)
+        xm[x] = (int)((int64_t)x * v->xres / dw);
+    for (int y = 0; y < dh; y++) {
+        const uint8_t *sr = (const uint8_t *)v->p_data + (size_t)((int64_t)y * v->yres / dh) * v->line_stride_in_bytes;
+        uint8_t *ar_ = ga + (size_t)(dy + y) * gw + dx;
+        for (int x = 0; x < dw; x++)
+            ar_[x] = sr[(size_t)xm[x] * 4 + 3];
+    }
+    return true;
+}
+
+/* The graphics (gw x gh = the view's size) over a view on the canvas, by their alpha (straight, as NDI sends it). */
+static void mv_gfx_blend(uint8_t *cv, const struct mv_view *vw, const uint8_t *gy, const uint8_t *ga)
+{
+    for (int y = 0; y < vw->h; y++) {
+        uint8_t *d = cv + (size_t)(vw->y + y) * MV_W * 2 + (size_t)vw->x * 2;
+        const uint8_t *g = gy + (size_t)y * vw->w * 2, *a = ga + (size_t)y * vw->w;
+        for (int x = 0; x < vw->w; x += 2, d += 4, g += 4) {
+            int a0 = a[x], a1 = a[x + 1], ac = (a0 + a1 + 1) / 2;
+            if (!a0 && !a1)
+                continue;
+            d[0] = (uint8_t)((d[0] * (255 - ac) + g[0] * ac + 127) / 255);
+            d[1] = (uint8_t)((d[1] * (255 - a0) + g[1] * a0 + 127) / 255);
+            d[2] = (uint8_t)((d[2] * (255 - ac) + g[2] * ac + 127) / 255);
+            d[3] = (uint8_t)((d[3] * (255 - a1) + g[3] * a1 + 127) / 255);
+        }
+    }
+}
+
+/* View vw onto the canvas: its picture (with the graphics over it, if gy), label bar, a note when it has no
+ * picture, its border. */
 static void mv_compose(uint8_t *cv, struct mv_view *vw, FT_Face f, bool big, const char *label, const char *note,
-                       const uint8_t *border)
+                       const uint8_t *border, const uint8_t *gy, const uint8_t *ga)
 {
     for (int r = 0; r < vw->h; r++)
         memcpy(cv + (size_t)(vw->y + r) * MV_W * 2 + (size_t)vw->x * 2, vw->px + (size_t)r * vw->w * 2,
                (size_t)vw->w * 2);
+    if (gy && ga)
+        mv_gfx_blend(cv, vw, gy, ga);
     int bar = big ? 44 : 32, pad = big ? 14 : 10, bw = big ? 6 : 4;
     uyvy_shade(cv, MV_W * 2, vw->x, vw->y + vw->h - bar, vw->w, bar);
     mv_text_make(f, &vw->label, label, big ? 26 : 20, vw->w - 2 * pad - 2 * bw);
@@ -7538,6 +7600,11 @@ static void *mix_mv_thread(void *arg)
     memset(rx, 0, sizeof rx);
     for (int k = 0; k < MIX_SRC; k++)
         rx[k].tally = -1;
+    /* The graphics, low bandwidth too, for the large views: shown over them while the graphics are on air. */
+    struct mv_rx grx = { .tally = -1 };
+    int gw = MV_W / 2, gh = MV_H / 2;
+    uint8_t *gy = *mix.gfx ? malloc((size_t)gw * gh * 2) : NULL, *ga = *mix.gfx ? malloc((size_t)gw * gh) : NULL;
+    bool ghas = false, gfx_shown = false, g_noalpha_logged = false;
     NDIlib_find_instance_t find = NULL;
     uint64_t find_created = 0, last_list = 0, last_sources = 0, next_tick = 0, last_post = 0, last_found = 0;
     bool was_usable = false;
@@ -7566,6 +7633,11 @@ static void *mix_mv_thread(void *arg)
                     rx[k].lvl = MS_NOTFOUND;
                     mix_source_state(false, k + 1, MS_NOTFOUND, NULL);
                 }
+            if (grx.recv) {
+                ndi->recv_destroy(grx.recv);
+                grx.recv = NULL;
+                ghas = false;
+            }
             if (publish_sources && !find && !access("/run/avahi-daemon/socket", F_OK)) {
                 find = mix_find_create();
                 find_created = now;
@@ -7604,7 +7676,7 @@ static void *mix_mv_thread(void *arg)
         }
 
         /* Connect the sources not connected yet (looked for every 500 ms), keep the web UI's list fresh. */
-        bool missing = false;
+        bool missing = gy && ga && !grx.recv;
         for (int k = 0; k < MIX_SRC; k++)
             missing |= mix.src[k].set && !rx[k].recv;
         if ((missing && now - last_list >= 500) || now - last_sources >= 2000) {
@@ -7645,6 +7717,26 @@ static void *mix_mv_thread(void *arg)
                 r->lvl = MS_CONNECTING;
                 mix_source_state(false, k + 1, MS_CONNECTING, NULL);
             }
+            const NDIlib_source_t *gpick = gy && ga && !grx.recv ? mix_find_stream(srcs, count, mix.gfx, mix.gfx_ip)
+                                                                 : NULL;
+            if (gpick) {
+                last_found = now;
+                char name[128];
+                snprintf(name, sizeof name, "PiNDI %s multiview graphics", serial);
+                NDIlib_recv_create_v3_t rc = { .source_to_connect_to = *gpick,
+                                               .color_format = NDIlib_recv_color_format_UYVY_BGRA,
+                                               .bandwidth = NDIlib_recv_bandwidth_lowest,
+                                               .allow_video_fields = false, .p_ndi_recv_name = name };
+                grx.recv = ndi->recv_create_v3(&rc);
+                if (grx.recv) {
+                    snprintf(grx.src, sizeof grx.src, "%s", gpick->p_ndi_name);
+                    LOG("mixer: multiview: graphics: connecting to %s", grx.src);
+                    grx.start = now;
+                    grx.alive = now + 5000;
+                    grx.got = false;
+                    grx.tally = -1;
+                }
+            }
             if (missing && now - last_found > 30000 && now - find_created > 30000) {
                 ndi->find_destroy(find); /* nothing for a while: in case the network changed */
                 find = NULL;
@@ -7670,12 +7762,19 @@ static void *mix_mv_thread(void *arg)
             vw[b].dirty = true;
         }
 
+        /* Sources on air as the graphics (the same stream also set up as a source): program tally while they are. */
+        bool on_gfx[MIX_SRC] = { false };
+        for (int k = 0; k < MIX_SRC && gfx && *mix.gfx; k++)
+            on_gfx[k] = mix.src[k].set &&
+                        ((rx[k].recv && grx.recv && !strcasecmp(rx[k].src, grx.src)) ||
+                         (!strcasecmp(mix.src[k].stream, mix.gfx) && !strcmp(mix.src[k].ip, mix.gfx_ip)));
+
         /* New pictures: each into its tile and large views. Tally to the senders. */
         for (int k = 0; k < MIX_SRC; k++) {
             struct mv_rx *r = &rx[k];
             if (!r->recv)
                 continue;
-            int t = k + 1 == prog ? MIX_PROGRAM : k + 1 == prev ? MIX_PREVIEW : 0;
+            int t = k + 1 == prog || on_gfx[k] ? MIX_PROGRAM : k + 1 == prev ? MIX_PREVIEW : 0;
             if (r->tally != t) {
                 NDIlib_tally_t tl = { .on_program = t == MIX_PROGRAM, .on_preview = t == MIX_PREVIEW };
                 ndi->recv_set_tally(r->recv, &tl);
@@ -7724,6 +7823,58 @@ static void *mix_mv_thread(void *arg)
             }
         }
 
+        /* The graphics: the newest picture kept (senders of graphics often send one only when it changes), program
+         * tally to its sender while on air. */
+        if (grx.recv) {
+            int t = gfx ? MIX_PROGRAM : 0;
+            if (grx.tally != t) {
+                NDIlib_tally_t tl = { .on_program = t == MIX_PROGRAM, .on_preview = false };
+                ndi->recv_set_tally(grx.recv, &tl);
+                grx.tally = t;
+            }
+            for (int n = 0; n < 4; n++) {
+                NDIlib_video_frame_v2_t v;
+                NDIlib_frame_type_e ft = ndi->recv_capture_v3(grx.recv, &v, NULL, NULL, 0);
+                if (ft == NDIlib_frame_type_error) {
+                    grx.alive = 0;
+                    break;
+                }
+                if (ft != NDIlib_frame_type_video) {
+                    if (ft == NDIlib_frame_type_none)
+                        break;
+                    continue;
+                }
+                if (!grx.got)
+                    LOG("mixer: multiview: graphics: first picture after %llu ms (%dx%d)",
+                        (unsigned long long)(now - grx.start), v.xres, v.yres);
+                bool alpha = mv_gfx_take(&v, gy, ga, gw, gh);
+                if (!alpha && !g_noalpha_logged) {
+                    LOG("mixer: multiview: graphics: no transparency (alpha) in %s's low-bandwidth stream: not "
+                        "shown on the multiview", grx.src);
+                    g_noalpha_logged = true;
+                }
+                ndi->recv_free_video_v2(grx.recv, &v);
+                ghas = alpha;
+                grx.got = true;
+                grx.frame = grx.alive = now;
+                if (gfx)
+                    vw[0].dirty = vw[1].dirty = true;
+            }
+            if (ndi->recv_get_no_connections(grx.recv) > 0 && now > grx.alive)
+                grx.alive = now;
+            if (now > grx.alive && now - grx.alive > 3000) {
+                LOG("mixer: multiview: graphics: lost %s", grx.src);
+                ndi->recv_destroy(grx.recv);
+                grx.recv = NULL;
+                ghas = false;
+            }
+        }
+        bool gfx_now = gfx && ghas;
+        if (gfx_now != gfx_shown) { /* switched on or off: the large views again */
+            gfx_shown = gfx_now;
+            vw[0].dirty = vw[1].dirty = true;
+        }
+
         if (now < next_tick) {
             usleep(5000);
             continue;
@@ -7750,23 +7901,25 @@ static void *mix_mv_thread(void *arg)
                 v->dirty = true;
             }
             char label[200], num[16] = "";
-            int tally = i == 0 ? MIX_PREVIEW : i == 1 ? MIX_PROGRAM : k == prog ? MIX_PROGRAM : k == prev ? MIX_PREVIEW : 0;
+            int tally = i == 0 ? MIX_PREVIEW : i == 1 ? MIX_PROGRAM :
+                        k == prog || (k && on_gfx[k - 1]) ? MIX_PROGRAM : k == prev ? MIX_PREVIEW : 0;
             const uint8_t *border = tally == MIX_PROGRAM ? mv_red : tally == MIX_PREVIEW ? mv_green : mv_grey;
             if (k)
                 snprintf(num, sizeof num, "%d", k);
             const char *name = k && mix.src[k - 1].set ? mix_label(k) : "";
             if (i < 2)
                 snprintf(label, sizeof label, "%s   %s  %s%s", i ? "PROGRAM" : "PREVIEW", num, name,
-                         i && gfx ? "   +  GRAPHICS" : "");
+                         gfx ? "   +  GRAPHICS" : "");
             else
-                snprintf(label, sizeof label, "%s  %s", num, name);
+                snprintf(label, sizeof label, "%s  %s%s", num, name, k && on_gfx[k - 1] ? "   (graphics)" : "");
             char sig[sizeof v->sig];
             snprintf(sig, sizeof sig, "%s|%s|%d", label, note, tally);
             if (!v->dirty && !strcmp(sig, v->sig))
                 continue;
             snprintf(v->sig, sizeof v->sig, "%s", sig);
             v->dirty = false;
-            mv_compose(cv, v, face_mv, i < 2, label, note, border);
+            bool over = i < 2 && gfx_shown && v->has;
+            mv_compose(cv, v, face_mv, i < 2, label, note, border, over ? gy : NULL, over ? ga : NULL);
             changed = true;
         }
         if (changed || now - last_post >= 1000) {
@@ -7785,6 +7938,10 @@ static void *mix_mv_thread(void *arg)
     for (int k = 0; k < MIX_SRC; k++)
         if (rx[k].recv)
             ndi->recv_destroy(rx[k].recv);
+    if (grx.recv)
+        ndi->recv_destroy(grx.recv);
+    free(gy);
+    free(ga);
     if (find)
         ndi->find_destroy(find);
     for (int i = 0; i < MV_VIEWS; i++) {
