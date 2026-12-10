@@ -108,6 +108,8 @@ in 10 minutes). The token is the device's single API token, the same one shown i
   "overlay": false,                    // the overlay stream shown over the program
   "overlay_stream": "GFX",             // the setting: "" = none
   "blank": false,                      // BLANK: the program black and silent (the overlay off with it)
+  "ndi": {"program": 1, "multiview": 0},  // the NDI outputs switched on, with how many receive each
+                                       // (null: not started yet)
   "sources": [{                        // the set-up sources only
    "source": 2, "stream": "CAM 2", "source_ip": "", "label": "Pulpit",  // label: the stream name if none set
    "state": "live",                    // "live", "no video", "connecting", "on the network", "not found",

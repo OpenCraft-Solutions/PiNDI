@@ -1954,6 +1954,7 @@ def visible_sources():
 # ("program=", "preview=", "overlay=", "blank=", "trans="), the player applies it and writes what it reached to RUN_DIR/mixer. A cut is
 # a swap of program and preview, done here: the player only applies states.
 MIX_SRC = 10
+MIXER_NDI = (("program", "PROGRAM"), ("preview", "PREVIEW"), ("multiview", "MULTIVIEW"))  # its NDI outputs
 MIXER_FADES = (500, 750, 1000, 1500, 2000, 3000)  # the AUTO crossfade lengths offered (ms; PINDI_MIXER_FADE_MS)
 MIXER_ROLES = [("", "Its own stream (not part of the mixer)"), ("program", "Mixer: program"),
                ("preview", "Mixer: preview"), ("multiview", "Mixer: multiview")]
@@ -1980,7 +1981,8 @@ def mixer_config(env=None):
         fade_ms = 1000
     return {"on": env.get("PINDI_MIXER") == "1", "sources": srcs, "overlay": env.get("PINDI_MIXER_OVERLAY", ""),
             "overlay_ip": env.get("PINDI_MIXER_OVERLAY_IP", "") if env.get("PINDI_MIXER_OVERLAY") else "",
-            "fade_ms": fade_ms, "roles": roles}
+            "fade_ms": fade_ms, "roles": roles,
+            "ndi": {k: env.get("PINDI_MIXER_NDI_" + name, "") != "0" for k, name in MIXER_NDI}}
 
 
 def mixer_label(s):
@@ -2026,9 +2028,10 @@ def mixer_state(cfg=None):
         sources.append({"source": s["k"], "stream": s["stream"], "source_ip": s["ip"], "label": mixer_label(s),
                         "state": state or ("player not running" if not running else "starting"), "video": video})
     roles = {n: r for n, r in cfg["roles"].items() if r}
-    return {"on": cfg["on"] and bool(used) and bool(roles), "program": program, "preview": preview,
+    ndi = {k: _mixer_num(st["ndi_" + k]) if "ndi_" + k in st else None for k, _ in MIXER_NDI if cfg["ndi"][k]}
+    return {"on": cfg["on"] and bool(used) and (bool(roles) or bool(ndi)), "program": program, "preview": preview,
             "overlay": overlay, "overlay_stream": cfg["overlay"], "blank": blank, "sources": sources,
-            "outputs": {str(n): r for n, r in sorted(roles.items())}, "player": running}
+            "outputs": {str(n): r for n, r in sorted(roles.items())}, "ndi": ndi, "player": running}
 
 
 def _mixer_bool(v):
@@ -2048,7 +2051,7 @@ def mixer_apply(data):
     (code, result)."""
     cfg = mixer_config()
     ks = [s["k"] for s in cfg["sources"] if s["stream"]]
-    if not (cfg["on"] and ks and any(cfg["roles"].values())):
+    if not (cfg["on"] and ks and (any(cfg["roles"].values()) or any(cfg["ndi"].values()))):
         return 409, {"error": "Mixer mode is off (or has no sources or outputs set up)."}
     with _mixer_lock:
         cur = mixer_state(cfg)
@@ -2163,6 +2166,10 @@ def mixer_settings_html(hidden, outs, srcs):
         '<h3 class="group">Crossfade</h3><div class="row"><div><label>AUTO crossfade length</label>'
         '<select name="fade_ms">%s</select></div></div>'
         '<h3 class="group">Outputs</h3><div class="row">%s</div>'
+        '<h3 class="group">NDI outputs</h3>%s'
+        '<p class="hint">Sent on the network as &ldquo;%s (PROGRAM)&rdquo; and so on, for a recorder, a stream or '
+        'another screen: program with the overlay and the sound, preview, multiview. Each is compressed only '
+        'while something receives it.</p>'
         '<details class="more"><summary>More info</summary><p class="hint">Program is what goes on air; preview '
         'is the source a cut puts on air next; the multiview shows every source in a grid (from their '
         'low-bandwidth streams), the program framed in red and the preview in green. An output with a mixer role '
@@ -2175,7 +2182,12 @@ def mixer_settings_html(hidden, outs, srcs):
             esc(cfg["overlay"]), esc(cfg["overlay_ip"]), "".join(
                 '<option value="%d"%s>%s s</option>' % (v, " selected" if v == cfg["fade_ms"] else "",
                                                        ("%.2f" % (v / 1000)).rstrip("0").rstrip("."))
-                for v in MIXER_FADES), role_fields))
+                for v in MIXER_FADES), role_fields, "".join(
+                '<label class="check"><input type="checkbox" name="ndi_%s" value="1"%s> %s%s</label>' % (
+                    k, " checked" if cfg["ndi"][k] else "", name,
+                    "" if not st["on"] or st["ndi"].get(k) is None else
+                    ' <span class="hint">(%d receiving)</span>' % st["ndi"][k]) for k, name in MIXER_NDI),
+            esc(ndi_host_name())))
 
 
 def mixer_page(session):
@@ -3776,6 +3788,11 @@ def act_mixer(form):
     if fade not in MIXER_FADES:
         return ("err", "Invalid crossfade length.")
     updates["PINDI_MIXER_FADE_MS"] = "" if fade == 1000 else str(fade)
+    ndi_on = []
+    for k, name in MIXER_NDI:
+        updates["PINDI_MIXER_NDI_" + name] = "" if form.get("ndi_" + k) == "1" else "0"
+        if form.get("ndi_" + k) == "1":
+            ndi_on.append(name)
     roles = {}
     for n in outs:
         role = form.get("role%d" % n, "")
@@ -3787,8 +3804,9 @@ def act_mixer(form):
             updates["PINDI_OUT%d_ENABLED" % n] = ""
     if on and not used:
         return ("err", "Set up at least one source for the mixer (or switch mixer mode off).")
-    if on and not any(roles.values()):
-        return ("err", "Give at least one output a mixer role: program, preview or multiview.")
+    if on and not any(roles.values()) and not ndi_on:
+        return ("err", "Give at least one output a mixer role (program, preview or multiview), or send an NDI "
+                       "output.")
     before = read_env()
     write_env(updates)
     if before == read_env():
@@ -3797,10 +3815,12 @@ def act_mixer(form):
     if not on:
         log("mixer: off")
         return ("ok", "Mixer mode off: every output plays its own stream again. The player is restarting.")
-    log("mixer: on, %d source%s, %s" % (used, "" if used == 1 else "s", ", ".join(
-        "output %d %s" % (n, r) for n, r in roles.items() if r)))
+    shows = ["output %d shows the %s" % (n, r) for n, r in roles.items() if r]
+    if ndi_on:
+        shows.append("NDI output%s %s" % ("" if len(ndi_on) == 1 else "s", ", ".join(ndi_on)))
+    log("mixer: on, %d source%s, %s" % (used, "" if used == 1 else "s", ", ".join(shows)))
     return ("ok", "Mixer saved: %d source%s, %s. The player is restarting; what was on air stays on air." % (
-        used, "" if used == 1 else "s", ", ".join("output %d shows the %s" % (n, r) for n, r in roles.items() if r)))
+        used, "" if used == 1 else "s", ", ".join(shows)))
 
 
 def act_mixer_set(form):
