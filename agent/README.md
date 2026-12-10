@@ -273,7 +273,10 @@ source on the preview row, then **CUT**, or click the program row to put a
 source on air directly. **AUTO** does the same with a crossfade. **BLANK** makes
 the program black and silent (the overlay goes off with it); press it again to
 return. The keys are 1-9 and 0 (source 10) for preview, with Shift for program,
-Space or Enter for cut, A for auto, O for the overlay and B for blank. Several
+Space or Enter for cut, A for auto, O for the overlay, B for blank and F for
+freeze. **FREEZE** holds the program picture (the sound goes on), for example
+while a camera is moved; press it again to go live. A cut, AUTO or BLANK ends
+it. Several
 browsers can control the mixer at once, and each follows what the others do.
 
 - **Cuts are instant.** The program and preview sources are both received in
@@ -291,21 +294,28 @@ browsers can control the mixer at once, and each follows what the others do.
   the multiview's small ones, plus the NDI outputs that are received. On a Pi 3 or 4, send the sources at 1080p30 or
   less, or use a Pi 5.
 
-**A Stream Deck-style keypad.** A 15-key Mirabox "StreamDock" keypad (sold as
-Streonor and others, USB ID 1500:3005) plugged into the PiNDI runs the mixer,
-no computer needed. Its keys, as seen from the front:
+**A Stream Deck-style keypad.** A keypad with screens in its keys, plugged
+into the PiNDI, runs the mixer, no computer needed. Supported: the 15-key
+Mirabox "StreamDock" (sold as Streonor, Ajazz AKP153E and others, USB ID
+1500:3005). Its keys, as seen from the front:
 
-| Row | Keys |
-| --- | --- |
-| Top | Sources 1-5 |
-| Middle | Sources 6-10 |
-| Bottom | Overlay, CUT, AUTO, BLANK, (unused) |
+| Row | Keys | Side screens |
+| --- | --- | --- |
+| Top | Sources 1-5 | CPU |
+| Middle | Sources 6-10 | Temperature and memory in use |
+| Bottom | Overlay, CUT, AUTO, BLANK, FREEZE | Network received, receivers of the NDI outputs |
 
 A source key puts that source on preview. Each source key shows its label,
 framed red while on program and green while on preview, like the multiview;
-"no video" when the source isn't live. Overlay and BLANK light up while on. It
-can be plugged in and out at any time. `PINDI_MIXER_DECK=0` in
+"no video" when the source isn't live. Overlay, BLANK and FREEZE light up
+while on. The side screens turn amber, then red, as the device gets near its
+limits. It can be plugged in and out at any time. `PINDI_MIXER_DECK=0` in
 `/etc/default/pindi` leaves it alone.
+
+Other keypads can be added: each model is a driver in `pindi-player.c`
+(`deck_drivers[]`: its USB ID, grid, picture sizes and protocol), and its USB
+ID goes in `90-pindi-deck.rules`. The layout follows the grid: the controls on
+the bottom row, the sources on the rows above.
 
 The mixer can also be driven by the HTTP API (`POST /api/v1/mixer`, below),
 for example from Bitfocus Companion and an Elgato Stream Deck.
@@ -741,7 +751,7 @@ always works.
 | `/media/pindi/PiNDI/` | Recordings, while a USB drive is in |
 | `/run/pindi-usb/drive` | The recordings drive: device, file system, label, model, size |
 | `/etc/udev/rules.d/90-pindi-usb.rules` | A USB drive plugged in starts `pindi-usb@<partition>` |
-| `/etc/udev/rules.d/90-pindi-deck.rules` | A Stream Deck-style keypad (USB 1500:3005) is open to the player, for the mixer |
+| `/etc/udev/rules.d/90-pindi-deck.rules` | The supported Stream Deck-style keypads are open to the player, for the mixer |
 | `/var/log/journal/` | The log, kept across power cuts (`/etc/systemd/journald.conf.d/pindi.conf`) |
 
 Services: `pindi` (splash and receiver), `pindi-sender` (outgoing streams),

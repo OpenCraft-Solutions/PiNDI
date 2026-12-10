@@ -2022,6 +2022,7 @@ def mixer_state(cfg=None):
         preview = ks[1] if len(ks) > 1 else program
     overlay = (st.get("overlay") or ctl.get("overlay") or "0").strip() == "1"
     blank = (st.get("blank") or ctl.get("blank") or "0").strip() == "1"
+    freeze = (st.get("freeze") or ctl.get("freeze") or "0").strip() == "1"
     sources = []
     for s in used:
         state, _, video = st.get("src%d" % s["k"], "").partition("\t")
@@ -2030,7 +2031,8 @@ def mixer_state(cfg=None):
     roles = {n: r for n, r in cfg["roles"].items() if r}
     ndi = {k: _mixer_num(st["ndi_" + k]) if "ndi_" + k in st else None for k, _ in MIXER_NDI if cfg["ndi"][k]}
     return {"on": cfg["on"] and bool(used) and (bool(roles) or bool(ndi)), "program": program, "preview": preview,
-            "overlay": overlay, "overlay_stream": cfg["overlay"], "blank": blank, "sources": sources,
+            "overlay": overlay, "overlay_stream": cfg["overlay"], "blank": blank, "freeze": freeze,
+            "sources": sources,
             "outputs": {str(n): r for n, r in sorted(roles.items())}, "ndi": ndi, "player": running}
 
 
@@ -2067,10 +2069,11 @@ def mixer_apply(data):
             for key in ("program", "preview"):
                 if _mixer_num(ctl.get(key)) in ks:
                     base[key] = _mixer_num(ctl.get(key))
-            for key in ("overlay", "blank"):
+            for key in ("overlay", "blank", "freeze"):
                 if key in ctl:
                     base[key] = ctl[key].strip() == "1"
         program, preview, overlay, blank = base["program"], base["preview"], base["overlay"], base["blank"]
+        freeze = base["freeze"]
         trans = _mixer_num(ctl.get("trans"))
         for key in ("preview", "program"):
             if key in data and data[key] not in (None, ""):
@@ -2090,17 +2093,27 @@ def mixer_apply(data):
                 overlay = not overlay if str(g).lower() == "toggle" else _mixer_bool(g)
             b = data.get("blank")
             if b is not None and b != "":
+                blank_was = blank
                 blank = not blank if str(b).lower() == "toggle" else _mixer_bool(b)
+                if blank and not blank_was:
+                    freeze = False  # BLANK ends a freeze (as in the player)
+            z = data.get("freeze")
+            if z is not None and z != "":
+                freeze = not freeze if str(z).lower() == "toggle" else _mixer_bool(z)
         except ValueError:
-            return 400, {"error": "cut, auto, overlay and blank must be true or false (overlay and blank may also be "
-                                  "\"toggle\")."}
+            return 400, {"error": "cut, auto, overlay, blank and freeze must be true or false (overlay, blank and "
+                                  "freeze may also be \"toggle\")."}
         if cut or auto:
             program, preview = preview, program
+            freeze = False  # a new program ends a freeze
         if auto:
             trans += 1  # a new number: the player crossfades to this program
-        write_atomic(MIXER_CTL, "program=%d\npreview=%d\noverlay=%d\nblank=%d\ntrans=%d\n" % (
-            program, preview, 1 if overlay else 0, 1 if blank else 0, trans))
-    return 200, {"ok": True, "program": program, "preview": preview, "overlay": overlay, "blank": blank}
+        if program != base["program"]:
+            freeze = False
+        write_atomic(MIXER_CTL, "program=%d\npreview=%d\noverlay=%d\nblank=%d\nfreeze=%d\ntrans=%d\n" % (
+            program, preview, 1 if overlay else 0, 1 if blank else 0, 1 if freeze else 0, trans))
+    return 200, {"ok": True, "program": program, "preview": preview, "overlay": overlay, "blank": blank,
+                 "freeze": freeze}
 
 
 def check_mixer_source(stream, ip, label, k):
@@ -2212,9 +2225,11 @@ def mixer_page(session):
         '<div class="mix-actions"><button type="button" class="mix-cut" id="mix-cut">CUT</button>'
         '<button type="button" class="mix-auto" id="mix-auto">AUTO</button>'
         '<button type="button" class="mix-ovl" id="mix-ovl"%s>Overlay</button>'
-        '<button type="button" class="mix-blank" id="mix-blank">BLANK</button></div>'
+        '<button type="button" class="mix-blank" id="mix-blank">BLANK</button>'
+        '<button type="button" class="mix-freeze" id="mix-freeze">FREEZE</button></div>'
         '<p class="hint">Keys: 1&ndash;9 and 0 (10) preview, with Shift program; Space or Enter cut, A auto '
-        '(crossfade), O overlay, B blank (program black and silent).%s</p>'
+        '(crossfade), O overlay, B blank (program black and silent), F freeze (program picture held, sound '
+        'on).%s</p>'
         '</div>' % (session["csrf"], bus("program"), bus("preview"),
                     "" if st["overlay_stream"] else " disabled title=\"No overlay stream set up\"",
                     "" if st["player"] else ' <span class="warn">The player is not running.</span>'))
@@ -2226,11 +2241,14 @@ def mixer_page(session):
 MIXER_JS = """
 (function(){var root=document.getElementById('mixer');if(!root)return;var csrf=root.dataset.csrf,busy=false,
 msg=document.getElementById('mix-msg'),cut=document.getElementById('mix-cut'),ovl=document.getElementById('mix-ovl'),
-auto=document.getElementById('mix-auto'),blank=document.getElementById('mix-blank');
+auto=document.getElementById('mix-auto'),blank=document.getElementById('mix-blank'),
+frz=document.getElementById('mix-freeze');
 function show(d){if(!d||d.program==null)return;root.querySelectorAll('.mix-src').forEach(function(b){var k=+b.dataset.src;
 b.classList.toggle('on',b.dataset.bus==='program'?k===d.program:k===d.preview);});
 ovl.classList.toggle('on',!!d.overlay);ovl.setAttribute('aria-pressed',d.overlay?'true':'false');
 blank.classList.toggle('on',!!d.blank);blank.setAttribute('aria-pressed',d.blank?'true':'false');
+frz.classList.toggle('on',!!d.freeze);frz.setAttribute('aria-pressed',d.freeze?'true':'false');
+frz.textContent=d.freeze?'FROZEN':'FREEZE';
 (d.sources||[]).forEach(function(s){root.querySelectorAll('[data-state="'+s.source+'"]').forEach(function(el){
 el.textContent=s.state;el.className='mix-state'+(s.state==='live'?' live':'');});});}
 function say(t){msg.textContent=t||'';}
@@ -2248,11 +2266,13 @@ cut.addEventListener('click',function(){send({cut:'1'});});
 ovl.addEventListener('click',function(){send({overlay:'toggle'});});
 auto.addEventListener('click',function(){send({auto:'1'});});
 blank.addEventListener('click',function(){send({blank:'toggle'});});
+frz.addEventListener('click',function(){send({freeze:'toggle'});});
 document.addEventListener('keydown',function(e){if(e.ctrlKey||e.altKey||e.metaKey||/^(INPUT|SELECT|TEXTAREA)$/.test(e.target.tagName))return;
 var m=/^Digit([0-9])$/.exec(e.code);if(m){e.preventDefault();var p={};p[e.shiftKey?'program':'preview']=m[1]==='0'?'10':m[1];send(p);return;}
 if(e.code==='Space'||e.code==='Enter'||e.code==='NumpadEnter'){e.preventDefault();send({cut:'1'});return;}
 if(e.code==='KeyA'){e.preventDefault();send({auto:'1'});return;}
 if(e.code==='KeyB'){e.preventDefault();send({blank:'toggle'});return;}
+if(e.code==='KeyF'){e.preventDefault();send({freeze:'toggle'});return;}
 if(e.code==='KeyO'&&!ovl.disabled){e.preventDefault();send({overlay:'toggle'});}});
 poll();setInterval(poll,1000);document.addEventListener('visibilitychange',poll);})();
 """
@@ -2656,7 +2676,8 @@ button.mix-src.on .mix-n,button.mix-src.on .mix-state{color:#fff}
 .mix-actions{display:flex;gap:12px;margin:18px 0 6px}.mix-actions button{margin:0;min-height:64px;min-width:140px;
 font-size:20px;font-weight:700;letter-spacing:1px}button.mix-cut{background:#8e2c27}
 button.mix-ovl{background:#2a3644}button.mix-ovl.on{background:var(--warn);color:#000}
-button.mix-auto{background:#6b3a1e}button.mix-blank{background:#2a3644}button.mix-blank.on{background:#000;
+button.mix-auto{background:#6b3a1e}button.mix-freeze{background:#2a3644}
+button.mix-freeze.on{background:#e0c000;color:#000}button.mix-blank{background:#2a3644}button.mix-blank.on{background:#000;
 border:2px solid var(--bad);color:var(--bad)}.mix-actions{flex-wrap:wrap}
 @media(max-width:600px){table.mix-srcs td:nth-child(2){display:table-cell}.mix-actions button{flex:1}.mix-row{grid-template-columns:repeat(3,1fr)}}
 """
@@ -3829,7 +3850,8 @@ def act_mixer_set(form):
     if code == 200:
         log("mixer: program %d, preview %d, overlay %s%s%s" % (
             result["program"], result["preview"], "on" if result["overlay"] else "off",
-            ", by crossfade" if _mixer_bool(form.get("auto") or False) else "", ", BLANK" if result["blank"] else ""))
+            ", by crossfade" if _mixer_bool(form.get("auto") or False) else "", ", BLANK" if result["blank"] else "")
+            + (", FROZEN" if result["freeze"] else ""))
     return {"json": result, "code": code}
 
 

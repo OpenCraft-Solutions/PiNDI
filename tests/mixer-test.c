@@ -587,6 +587,38 @@ int main(void)
     int pv = fsend_get("PREVIEW").frames - pv0, pg = fsend_get("PROGRAM").frames - pg0;
     CHECK(pv >= 25 && pv <= 34 && pg >= 50, "NDI PREVIEW at most 30 fps (%d in 1 s), PROGRAM in full (%d)", pv, pg);
 
+    /* FREEZE: the program outputs keep their picture while the source goes on (sound too); a cut ends it. */
+    ctl("program=2\npreview=1\noverlay=0\nblank=0\nfreeze=0\n");
+    CHECK(wait_for(P, 2, 1000) >= 0, "program 2 before FREEZE");
+    ctl("program=2\npreview=1\noverlay=0\nblank=0\nfreeze=1\n");
+    usleep(150000);
+    take_frame(P, 100, 100, NULL);
+    usleep(300000);
+    int fy = take_frame(P, 100, 100, NULL);
+    CHECK(fy < 0 && mix.freeze, "FREEZE: no new program frames (%d)", fy);
+    fs = fsend_get("PROGRAM");
+    CHECK(src_of(fs.y_top) == 2, "FREEZE: NDI PROGRAM holds the frozen picture (Y %d)", fs.y_top);
+    CHECK(tally_of(1, NDIlib_recv_bandwidth_highest, true) == 1, "FREEZE: program tally stays");
+    {
+        char sf[1024] = "";
+        FILE *ff = fopen(RUN_DIR "/mixer", "r");
+        if (ff) {
+            sf[fread(sf, 1, sizeof sf - 1, ff)] = 0;
+            fclose(ff);
+        }
+        CHECK(strstr(sf, "freeze=1\n") != NULL, "FREEZE published");
+    }
+    ctl("program=2\npreview=1\noverlay=0\nblank=0\nfreeze=0\n");
+    t = wait_for(P, 2, 500);
+    CHECK(t >= 0 && t <= 60, "FREEZE off: live again after %d ms", t);
+    ctl("program=2\npreview=1\noverlay=0\nblank=0\nfreeze=1\n");
+    usleep(150000);
+    ctl("program=1\npreview=2\noverlay=0\nblank=0\nfreeze=1\n"); /* a cut */
+    t = wait_for(P, 1, 500);
+    CHECK(t >= 0 && !mix.freeze, "FREEZE: a cut ends it (program 1 after %d ms)", t);
+    ctl("program=2\npreview=1\noverlay=0\nblank=0\nfreeze=0\n");
+    CHECK(wait_for(P, 2, 500) >= 0, "program 2 again");
+
     /* AUTO: a new transition number crossfades to the new program over PINDI_MIXER_FADE_MS (1 s). */
     ctl("program=1\npreview=2\noverlay=0\nblank=0\ntrans=1\n");
     uint64_t f0 = now_ms(), f_end = 0;
@@ -614,58 +646,116 @@ int main(void)
     CHECK(t >= 0 && t <= 60, "the same transition number: a cut (%d ms)", t);
     (void)olds;
 
-    /* The Stream Deck's keys: the layout, and their pictures (DECK=<file>.ppm: the keypad as seen from the front). */
-    CHECK(deck_key(0, 0) == 13 && deck_key(0, 4) == 1 && deck_key(2, 0) == 15 && deck_key(2, 4) == 3,
-          "deck: key numbers");
+    /* Keypads. The Mirabox driver: its key numbers, its key reports, its HID interface. */
+    CHECK(mb_key_id(0) == 13 && mb_key_id(4) == 1 && mb_key_id(10) == 15 && mb_key_id(14) == 3 &&
+          mb_key_id(15) == 16 && mb_key_id(17) == 18, "deck: Mirabox key numbers");
+    {
+        const uint8_t down13[11] = { 'A', 'C', 'K', 0, 0, 'O', 'K', 0, 0, 13, 1 };
+        const uint8_t up3[11] = { 'A', 'C', 'K', 0, 0, 'O', 'K', 0, 0, 3, 0 };
+        bool dn = false, dn2 = true;
+        int s1 = mb_key(NULL, down13, sizeof down13, &dn), s2 = mb_key(NULL, up3, sizeof up3, &dn2);
+        CHECK(s1 == 0 && dn && s2 == 14 && !dn2 && mb_key(NULL, (const uint8_t *)"xyz", 3, &dn) < 0,
+              "deck: Mirabox key reports (slot %d down, slot %d up)", s1, s2);
+        const uint8_t vendor[] = { 0x06, 0xa0, 0xff, 0x09, 0x01 }, kbd[] = { 0x05, 0x01, 0x09, 0x06 };
+        CHECK(hid_usage_page(vendor, sizeof vendor) == 0xffa0 && hid_usage_page(kbd, sizeof kbd) == 1,
+              "deck: HID usage pages");
+    }
+
+    /* The layout, on the Mirabox's 3 x 5 grid. */
+    const struct deck_driver *mb = &deck_drivers[0];
     ctl("program=2\npreview=1\noverlay=1\nblank=0\ntrans=1\n");
     usleep(200000);
-    struct deck_look looks[3][5];
-    deck_looks(looks);
-    CHECK(looks[0][1].kind == DK_SRC && looks[0][1].program && looks[0][0].preview && !looks[0][2].program &&
-          looks[2][0].kind == DK_OVERLAY && looks[2][0].on && looks[2][3].kind == DK_BLANK && !looks[2][3].on,
+    struct deck_look looks[DECK_MAX_SLOTS];
+    deck_layout(mb->rows, mb->cols, looks);
+#define LK(r, c) looks[(r) * mb->cols + (c)]
+    CHECK(LK(0, 1).kind == DK_SRC && LK(0, 1).program && LK(0, 0).preview && !LK(0, 2).program &&
+          LK(2, 0).kind == DK_OVERLAY && LK(2, 0).on && LK(2, 3).kind == DK_BLANK && !LK(2, 3).on,
           "deck: tally and overlay on the keys");
-    CHECK(looks[1][4].kind == DK_SRC && looks[1][4].k == 10 && looks[1][3].kind == DK_NONE, "deck: source 10, row 2");
-    deck_press(0, 3); /* source 4: not set up */
+    CHECK(LK(1, 4).kind == DK_SRC && LK(1, 4).k == 10 && LK(1, 3).kind == DK_NONE, "deck: source 10, row 2");
+    deck_press(&LK(0, 3)); /* source 4: not set up */
     CHECK(mix.preview == 1, "deck: a key without a source does nothing (%d)", mix.preview);
-    deck_press(0, 4); /* source 5: preview */
+    deck_press(&LK(0, 4)); /* source 5: preview */
     CHECK(mix.preview == 5, "deck: a source key sets the preview (%d)", mix.preview);
-    deck_press(2, 1); /* CUT */
+    deck_press(&LK(2, 1)); /* CUT */
     CHECK(mix.program == 5 && mix.preview == 2, "deck: CUT (program %d, preview %d)", mix.program, mix.preview);
-    deck_press(2, 3); /* BLANK */
-    deck_looks(looks);
-    CHECK(mix.blank && looks[2][3].on && !looks[0][4].program, "deck: BLANK on, no red frame");
-    deck_press(2, 3);
+    deck_press(&LK(2, 3)); /* BLANK */
+    deck_layout(mb->rows, mb->cols, looks);
+    CHECK(mix.blank && LK(2, 3).on && !LK(0, 4).program, "deck: BLANK on, no red frame");
+    deck_press(&LK(2, 3));
     CHECK(!mix.blank, "deck: BLANK off");
-    if (getenv("DECK")) {
+    deck_press(&LK(2, 4)); /* FREEZE */
+    deck_layout(mb->rows, mb->cols, looks);
+    CHECK(mix.freeze && LK(2, 4).kind == DK_FREEZE && LK(2, 4).on, "deck: FREEZE on, the key lit");
+    deck_press(&LK(2, 1)); /* CUT */
+    CHECK(!mix.freeze, "deck: CUT ends FREEZE");
+
+    /* Any grid: a 4 x 8 keypad has the sources in its first rows, the controls in its last. */
+    {
+        struct deck_look big[32];
+        deck_layout(4, 8, big);
+        CHECK(big[0].kind == DK_SRC && big[0].k == 1 && big[9].kind == DK_SRC && big[9].k == 10 &&
+              big[10].kind == DK_NONE && big[24].kind == DK_OVERLAY && big[28].kind == DK_FREEZE &&
+              big[29].kind == DK_NONE, "deck: a 4 x 8 grid");
+        struct deck_look small[6];
+        deck_layout(2, 3, small); /* 3 sources, 3 controls */
+        CHECK(small[0].k == 1 && small[2].k == 3 && small[3].kind == DK_OVERLAY && small[5].kind == DK_AUTO,
+              "deck: a 2 x 3 grid");
+    }
+
+    struct deck_side side[DECK_SIDE_STATS];
+    deck_side_stats(side, now_ms());
+    usleep(300000);
+    deck_side_stats(side, now_ms());
+    CHECK(!strcmp(side[0].title, "CPU") && side[0].value[0] && side[1].sub[0] == 'R' && side[2].value[0],
+          "deck: side screen stats (%s %s | %s %s %s | %s %s %s)", side[0].title, side[0].value, side[1].title,
+          side[1].value, side[1].sub, side[2].title, side[2].value, side[2].sub);
+    if (getenv("DECK")) { /* the Mirabox as seen from the front */
         FT_Library dl;
         FT_Face df = NULL;
         FT_Init_FreeType(&dl);
         FT_New_Face(dl, "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf", 0, &df);
-        deck_press(2, 2); /* AUTO: program 2, preview 5 */
+        deck_press(&LK(2, 2)); /* AUTO: program 2, preview 5 */
         usleep(1200000);
-        deck_looks(looks);
-        const int G = 8, W = 5 * DECK_PX + 6 * G, H = 3 * DECK_PX + 4 * G;
+        deck_layout(mb->rows, mb->cols, looks);
+        const int K = mb->key_px, SP = mb->side_px, G = 8;
+        const int W = mb->cols * K + (mb->cols + 1) * G + SP + G, H = mb->rows * K + (mb->rows + 1) * G;
         uint8_t *img = calloc((size_t)W * H * 3, 1);
-        for (int r = 0; r < 3; r++)
-            for (int c = 0; c < 5; c++) {
-                deck_draw(df, deck_px, &looks[r][c]);
-                for (int y = 0; y < DECK_PX; y++)
-                    for (int x = 0; x < DECK_PX; x++) {
-                        uint32_t v = deck_px[y * DECK_PX + x];
-                        uint8_t *d = img + ((size_t)(G + r * (DECK_PX + G) + y) * W + G + c * (DECK_PX + G) + x) * 3;
-                        d[0] = v >> 16; d[1] = v >> 8; d[2] = v;
-                    }
+        for (int slot = 0; slot < mb->rows * mb->cols + mb->side; slot++) {
+            bool sd = slot >= mb->rows * mb->cols;
+            int i = slot - mb->rows * mb->cols, n = sd ? SP : K;
+            if (sd) {
+                if (i == 1)
+                    side[1].level = 1; /* as it looks when getting hot */
+                deck_draw_side(df, deck_px, n, &side[i]);
+            } else {
+                deck_draw(df, deck_px, n, &looks[slot]);
             }
+            int x0 = sd ? G + mb->cols * (K + G) : G + (slot % mb->cols) * (K + G);
+            int y0 = sd ? G + i * (K + G) + (K - SP) / 2 : G + (slot / mb->cols) * (K + G);
+            for (int y = 0; y < n; y++)
+                for (int x = 0; x < n; x++) {
+                    uint32_t v = deck_px[y * n + x];
+                    uint8_t *d = img + ((size_t)(y0 + y) * W + x0 + x) * 3;
+                    d[0] = v >> 16; d[1] = v >> 8; d[2] = v;
+                }
+        }
         FILE *pf = fopen(getenv("DECK"), "wb");
         fprintf(pf, "P6\n%d %d\n255\n", W, H);
         fwrite(img, 1, (size_t)W * H * 3, pf);
         fclose(pf);
+        uint8_t rgb[95 * 95 * 3];
+        for (int i = 0; i < 95 * 95; i++) {
+            rgb[i * 3] = img[i * 3];
+            rgb[i * 3 + 1] = img[i * 3 + 1];
+            rgb[i * 3 + 2] = img[i * 3 + 2];
+        }
         unsigned long jl = 0;
-        unsigned char *j = deck_jpeg(deck_px, &jl);
-        CHECK(j && jl > 500 && jl < 65536, "deck: a key's JPEG (%lu bytes)", jl);
+        unsigned char *j = deck_jpeg(rgb, 95, 95, &jl);
+        CHECK(j && jl > 300 && jl < 65536, "deck: a key's JPEG (%lu bytes)", jl);
         free(j);
         free(img);
     }
+#undef LK
 
     /* Timing of the multiview's drawing. */
     uint64_t c0 = clock_us(CLOCK_MONOTONIC);

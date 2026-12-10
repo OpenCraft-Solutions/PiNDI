@@ -108,6 +108,7 @@ in 10 minutes). The token is the device's single API token, the same one shown i
   "overlay": false,                    // the overlay stream shown over the program
   "overlay_stream": "GFX",             // the setting: "" = none
   "blank": false,                      // BLANK: the program black and silent (the overlay off with it)
+  "freeze": false,                     // FREEZE: the program picture held (the sound goes on)
   "ndi": {"program": 1, "multiview": 0},  // the NDI outputs switched on, with how many receive each
                                        // (null: not started yet)
   "sources": [{                        // the set-up sources only
@@ -162,15 +163,17 @@ request after a while may get a `404`.
 Changes what the mixer shows (API version 6). Any of:
 
 ```json
-{"preview": 3, "program": 1, "cut": true, "auto": false, "overlay": "toggle", "blank": "toggle"}
+{"preview": 3, "program": 1, "cut": true, "auto": false, "overlay": "toggle", "blank": "toggle", "freeze": "toggle"}
 ```
 
 They are applied in that order. `preview` and `program` are source numbers. `cut` swaps program and preview
 (instant: both are received in full all the time). `auto` swaps them too, with a crossfade (its length is set
 on the Mixer tab, 1 s by default; a cut while the program is BLANK). `overlay` and `blank` are `true`, `false` or
-`"toggle"`; `blank` makes the program black and silent, and switches the overlay off while it lasts. So
+`"toggle"`; `blank` makes the program black and silent, and switches the overlay off while it lasts. `freeze`
+(also `true`, `false` or `"toggle"`) holds the program picture while the sound goes on; a cut, `auto`, a new
+program or `blank` ends it. So
 `{"preview": 3, "cut": true}` puts source 3 on air at once.
-→ `200 {"ok": true, "program": 3, "preview": 1, "overlay": false, "blank": false}`: what was asked for. The player applies it
+→ `200 {"ok": true, "program": 3, "preview": 1, "overlay": false, "blank": false, "freeze": false}`: what was asked for. The player applies it
 within a few milliseconds, and the status then shows it. `400` for a source that isn't set up, or a value that
 isn't true or false. `409` while mixer mode is off. The sources, labels and the outputs' roles are set up in the
 web interface only.
