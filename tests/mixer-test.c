@@ -378,6 +378,15 @@ int main(void)
     CHECK(__atomic_load_n(&P->ov_mute, __ATOMIC_RELAXED), "the overlay starts off");
     CHECK(mix.program == 1 && mix.preview == 2, "start: program 1, preview 2");
 
+    /* A restart: the web UI last asked for program 2, then the keypad made it 1 (the state reached, newer). */
+    ctl("program=2\npreview=1\noverlay=0\n");
+    usleep(20000);
+    write_file_atomic(RUN_DIR "/mixer", "program=1\npreview=2\noverlay=0\nblank=0\nfreeze=0\n");
+    mix.ctl_mtime = mix.ctl_ino = 0; /* the web UI's state not taken yet, as at start */
+    mix_restore();
+    CHECK(mix.program == 1 && mix.preview == 2, "restart: the keypad's newer state kept (program %d, preview %d)",
+          mix.program, mix.preview);
+
     mix_start();
     CHECK(mix.av_started && mix.mv_started, "threads started");
     CHECK(nfsend == 3 && mix.ndi[0].started && mix.ndi[1].started && mix.ndi[2].started,

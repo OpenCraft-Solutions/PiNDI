@@ -7051,6 +7051,23 @@ static void mix_poll(void)
     mix_set(p, v, g, b, z, fade);
 }
 
+/* At start: the last state the web UI asked for (it outlives a restart of the player), unless changed since
+ * (on the keypad): then the state this player last reached. Which is newer is decided first: taking the web UI's
+ * state writes RUN_DIR/mixer. */
+static void mix_restore(void)
+{
+    struct stat sc, sr;
+    int rp, rv, rg, rb, rz;
+    unsigned t;
+    bool reached = !stat(RUN_DIR "/mixer", &sr) &&
+                   (stat(CTL_DIR "/mixer", &sc) || sr.st_mtim.tv_sec > sc.st_mtim.tv_sec ||
+                    (sr.st_mtim.tv_sec == sc.st_mtim.tv_sec && sr.st_mtim.tv_nsec > sc.st_mtim.tv_nsec)) &&
+                   mix_read(RUN_DIR "/mixer", &rp, &rv, &rg, &rb, &rz, &t);
+    mix_poll();
+    if (reached)
+        mix_set(rp, rv, rg, rb, rz, false);
+}
+
 /* A mixer state file (CTL_DIR/mixer or RUN_DIR/mixer): program, preview (0: not in it), overlay, blank, freeze
  * (-1: not in it), transition number. */
 static bool mix_read(const char *path, int *p, int *v, int *g, int *b, int *z, unsigned *trans)
@@ -9560,16 +9577,7 @@ static void configure_mixer(void)
         if (mix.src[k - 1].set)
             LOG("mixer: source %d: %s%s%s%s%s", k, mix.src[k - 1].stream, *mix.src[k - 1].ip ? " from " : "",
                 mix.src[k - 1].ip, *mix.src[k - 1].label ? " - " : "", mix.src[k - 1].label);
-    mix_poll(); /* the last state the web UI asked for (it outlives a restart of the player) */
-    /* ... unless changed since on the Stream Deck: the state this player last reached, if newer. */
-    struct stat sc, sr;
-    int rp, rv, rg, rb, rz;
-    unsigned t;
-    if (!stat(RUN_DIR "/mixer", &sr) && (stat(CTL_DIR "/mixer", &sc) ||
-                                         sr.st_mtim.tv_sec > sc.st_mtim.tv_sec ||
-                                         (sr.st_mtim.tv_sec == sc.st_mtim.tv_sec && sr.st_mtim.tv_nsec > sc.st_mtim.tv_nsec)) &&
-        mix_read(RUN_DIR "/mixer", &rp, &rv, &rg, &rb, &rz, &t))
-        mix_set(rp, rv, rg, rb, rz, false);
+    mix_restore();
     pthread_mutex_lock(&mix.lock);
     bool g = mix.overlay && !mix.blank;
     mix.fade_req = false; /* nothing to fade from yet */
