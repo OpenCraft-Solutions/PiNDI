@@ -7831,9 +7831,13 @@ static void *mix_av_thread(void *arg)
             unsigned seq = __atomic_load_n(&mix.ovl_seq, __ATOMIC_ACQUIRE);
             if (seq != o_seq && !pthread_mutex_trylock(&mix.ovl_lock)) {
                 o_seq = mix.ovl_seq;
-                if (mix.ovl_has) {
-                    memcpy(oy, mix.ovl_y, NDI_OUT_SZ);
-                    memcpy(oa, mix.ovl_a, (size_t)1920 * 1080);
+                if (mix.ovl_has) { /* taken by swapping buffers, not copied (6 MB): mv_ovl_take fills them anew */
+                    uint8_t *t = oy;
+                    oy = mix.ovl_y;
+                    mix.ovl_y = t;
+                    t = oa;
+                    oa = mix.ovl_a;
+                    mix.ovl_a = t;
                 }
                 ohas = fresh = mix.ovl_has;
                 pthread_mutex_unlock(&mix.ovl_lock);
@@ -8051,6 +8055,20 @@ static void uyvy_shade(uint8_t *d, int stride, int x, int y, int w, int h)
  * Luma per pixel, chroma per pair from the left pixel's macropixel. dw is even. */
 static void uyvy_scale(const uint8_t *s, int sw, int sh, int ss, uint8_t *d, int dw, int dh, int ds)
 {
+    if (sw == 2 * dw && sh == 2 * dh && !(dw & 1)) { /* half the size (the multiview's large views): the same
+                                                       * pixels as below, without the table */
+        for (int y = 0; y < dh; y++) {
+            const uint8_t *sr = s + (size_t)(2 * y) * ss;
+            uint8_t *dr = d + (size_t)y * ds;
+            for (int x = 0; x < dw; x += 2, sr += 8, dr += 4) {
+                dr[0] = sr[0];
+                dr[1] = sr[1];
+                dr[2] = sr[2];
+                dr[3] = sr[5];
+            }
+        }
+        return;
+    }
     int xm[MV_W];
     for (int x = 0; x < dw; x++)
         xm[x] = (int)((int64_t)x * sw / dw);

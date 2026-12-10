@@ -797,6 +797,26 @@ int main(void)
     t = wait_for(P, 2, 500);
     CHECK(t >= 0, "program video again after %d ms", t);
 
+    /* Halving (the multiview's large views, a loop of its own) takes the same pixels as the general scaling's
+     * formula. */
+    {
+        uint8_t *src = malloc(NDI_OUT_SZ), *fast = malloc((size_t)960 * 540 * 2);
+        for (size_t i = 0; i < NDI_OUT_SZ; i++)
+            src[i] = (uint8_t)(i * 2654435761u >> 13);
+        uyvy_scale(src, 1920, 1080, 3840, fast, 960, 540, 1920);
+        int bad = 0;
+        for (int y = 0; y < 540; y++)
+            for (int x = 0; x < 960; x += 2) {
+                const uint8_t *sr = src + (size_t)(y * 1080 / 540) * 3840, *dr = fast + (size_t)y * 1920 + x * 2;
+                int s0 = x * 1920 / 960, s1 = (x + 1) * 1920 / 960;
+                const uint8_t *m = sr + (size_t)(s0 & ~1) * 2;
+                bad += dr[0] != m[0] || dr[1] != sr[s0 * 2 + 1] || dr[2] != m[2] || dr[3] != sr[s1 * 2 + 1];
+            }
+        free(src);
+        free(fast);
+        CHECK(bad == 0, "halving: the same pixels as the general scaling (%d differ)", bad);
+    }
+
     /* The overlay's alpha: blended only between a row's first and last non-zero pixel. */
     {
         uint8_t row[40] = { 0 };
