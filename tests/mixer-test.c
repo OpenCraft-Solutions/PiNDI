@@ -378,6 +378,15 @@ int main(void)
     CHECK(__atomic_load_n(&P->ov_mute, __ATOMIC_RELAXED), "the overlay starts off");
     CHECK(mix.program == 1 && mix.preview == 2, "start: program 1, preview 2");
 
+    /* A restart: the web UI last asked for program 2, then the keypad made it 1 (the state reached, newer). */
+    ctl("program=2\npreview=1\noverlay=0\n");
+    usleep(20000);
+    write_file_atomic(RUN_DIR "/mixer", "program=1\npreview=2\noverlay=0\nblank=0\nfreeze=0\n");
+    mix.ctl_mtime = mix.ctl_ino = 0; /* the web UI's state not taken yet, as at start */
+    mix_restore();
+    CHECK(mix.program == 1 && mix.preview == 2, "restart: the keypad's newer state kept (program %d, preview %d)",
+          mix.program, mix.preview);
+
     mix_start();
     CHECK(mix.av_started && mix.mv_started, "threads started");
     CHECK(nfsend == 3 && mix.ndi[0].started && mix.ndi[1].started && mix.ndi[2].started,
@@ -796,6 +805,26 @@ int main(void)
     stall_src = -1;
     t = wait_for(P, 2, 500);
     CHECK(t >= 0, "program video again after %d ms", t);
+
+    /* Halving (the multiview's large views, a loop of its own) takes the same pixels as the general scaling's
+     * formula. */
+    {
+        uint8_t *src = malloc(NDI_OUT_SZ), *fast = malloc((size_t)960 * 540 * 2);
+        for (size_t i = 0; i < NDI_OUT_SZ; i++)
+            src[i] = (uint8_t)(i * 2654435761u >> 13);
+        uyvy_scale(src, 1920, 1080, 3840, fast, 960, 540, 1920);
+        int bad = 0;
+        for (int y = 0; y < 540; y++)
+            for (int x = 0; x < 960; x += 2) {
+                const uint8_t *sr = src + (size_t)(y * 1080 / 540) * 3840, *dr = fast + (size_t)y * 1920 + x * 2;
+                int s0 = x * 1920 / 960, s1 = (x + 1) * 1920 / 960;
+                const uint8_t *m = sr + (size_t)(s0 & ~1) * 2;
+                bad += dr[0] != m[0] || dr[1] != sr[s0 * 2 + 1] || dr[2] != m[2] || dr[3] != sr[s1 * 2 + 1];
+            }
+        free(src);
+        free(fast);
+        CHECK(bad == 0, "halving: the same pixels as the general scaling (%d differ)", bad);
+    }
 
     /* The overlay's alpha: blended only between a row's first and last non-zero pixel. */
     {
