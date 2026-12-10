@@ -448,6 +448,110 @@ int main(void)
     CHECK(p[1] == 60, "overlay off: source 5 framed grey again (Y %d)", p[1]);
     CHECK(tally_of(3, NDIlib_recv_bandwidth_lowest, true) == 0, "overlay off: no program tally to its sender");
 
+    /* BLANK: program black (and silent), no program tally; and back. */
+    CHECK(wait_for(P, 2, 1000) >= 0, "program 2 before BLANK");
+    ctl("program=2\npreview=1\noverlay=1\nblank=1\n");
+    usleep(150000);
+    int Yb = -1;
+    for (uint64_t t0 = now_ms(); now_ms() - t0 < 300; usleep(5000)) {
+        int y = take_frame(P, 100, 100, NULL);
+        if (y >= 0)
+            Yb = y;
+    }
+    CHECK(Yb == 16, "BLANK: program black (Y %d)", Yb);
+    CHECK(__atomic_load_n(&P->ov_mute, __ATOMIC_RELAXED), "BLANK: overlay off with it");
+    CHECK(tally_of(1, NDIlib_recv_bandwidth_highest, true) == 0, "BLANK: no program tally");
+    st[0] = 0;
+    if ((f = fopen(RUN_DIR "/mixer", "r"))) {
+        st[fread(st, 1, sizeof st - 1, f)] = 0;
+        fclose(f);
+    }
+    CHECK(strstr(st, "blank=1\n") != NULL, "BLANK published");
+    ctl("program=2\npreview=1\noverlay=0\nblank=0\n");
+    t = wait_for(P, 2, 500);
+    CHECK(t >= 0 && t <= 60, "BLANK off: program 2 again after %d ms", t);
+    CHECK(tally_of(1, NDIlib_recv_bandwidth_highest, true) == 1, "BLANK off: program tally again");
+
+    /* AUTO: a new transition number crossfades to the new program over PINDI_MIXER_FADE_MS (1 s). */
+    ctl("program=1\npreview=2\noverlay=0\nblank=0\ntrans=1\n");
+    uint64_t f0 = now_ms(), f_end = 0;
+    int mids = 0, olds = 0, last = -1;
+    while (now_ms() - f0 < 1500) {
+        int y = take_frame(P, 100, 100, NULL);
+        if (y >= 0) {
+            last = y;
+            if (y == src_y[1])
+                olds++;
+            else if (y > src_y[0] && y < src_y[1])
+                mids++;
+            else if (y == src_y[0] && !f_end)
+                f_end = now_ms() - f0;
+        }
+        usleep(5000);
+    }
+    CHECK(mids >= 20, "AUTO: %d frames between the two sources", mids);
+    CHECK(f_end >= 900 && f_end <= 1150, "AUTO: the new program alone after %llu ms (1 s fade)",
+          (unsigned long long)f_end);
+    CHECK(last == src_y[0], "AUTO: ends on source 1 (Y %d)", last);
+    CHECK(tally_of(0, NDIlib_recv_bandwidth_highest, true) == 1, "AUTO: program tally to source 1");
+    ctl("program=2\npreview=1\noverlay=0\nblank=0\ntrans=1\n");
+    t = wait_for(P, 2, 500);
+    CHECK(t >= 0 && t <= 60, "the same transition number: a cut (%d ms)", t);
+    (void)olds;
+
+    /* The Stream Deck's keys: the layout, and their pictures (DECK=<file>.ppm: the keypad as seen from the front). */
+    CHECK(deck_key(0, 0) == 13 && deck_key(0, 4) == 1 && deck_key(2, 0) == 15 && deck_key(2, 4) == 3,
+          "deck: key numbers");
+    ctl("program=2\npreview=1\noverlay=1\nblank=0\ntrans=1\n");
+    usleep(200000);
+    struct deck_look looks[3][5];
+    deck_looks(looks);
+    CHECK(looks[0][1].kind == DK_SRC && looks[0][1].program && looks[0][0].preview && !looks[0][2].program &&
+          looks[2][0].kind == DK_OVERLAY && looks[2][0].on && looks[2][3].kind == DK_BLANK && !looks[2][3].on,
+          "deck: tally and overlay on the keys");
+    CHECK(looks[1][4].kind == DK_SRC && looks[1][4].k == 10 && looks[1][3].kind == DK_NONE, "deck: source 10, row 2");
+    deck_press(0, 3); /* source 4: not set up */
+    CHECK(mix.preview == 1, "deck: a key without a source does nothing (%d)", mix.preview);
+    deck_press(0, 4); /* source 5: preview */
+    CHECK(mix.preview == 5, "deck: a source key sets the preview (%d)", mix.preview);
+    deck_press(2, 1); /* CUT */
+    CHECK(mix.program == 5 && mix.preview == 2, "deck: CUT (program %d, preview %d)", mix.program, mix.preview);
+    deck_press(2, 3); /* BLANK */
+    deck_looks(looks);
+    CHECK(mix.blank && looks[2][3].on && !looks[0][4].program, "deck: BLANK on, no red frame");
+    deck_press(2, 3);
+    CHECK(!mix.blank, "deck: BLANK off");
+    if (getenv("DECK")) {
+        FT_Library dl;
+        FT_Face df = NULL;
+        FT_Init_FreeType(&dl);
+        FT_New_Face(dl, "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf", 0, &df);
+        deck_press(2, 2); /* AUTO: program 2, preview 5 */
+        usleep(1200000);
+        deck_looks(looks);
+        const int G = 8, W = 5 * DECK_PX + 6 * G, H = 3 * DECK_PX + 4 * G;
+        uint8_t *img = calloc((size_t)W * H * 3, 1);
+        for (int r = 0; r < 3; r++)
+            for (int c = 0; c < 5; c++) {
+                deck_draw(df, deck_px, &looks[r][c]);
+                for (int y = 0; y < DECK_PX; y++)
+                    for (int x = 0; x < DECK_PX; x++) {
+                        uint32_t v = deck_px[y * DECK_PX + x];
+                        uint8_t *d = img + ((size_t)(G + r * (DECK_PX + G) + y) * W + G + c * (DECK_PX + G) + x) * 3;
+                        d[0] = v >> 16; d[1] = v >> 8; d[2] = v;
+                    }
+            }
+        FILE *pf = fopen(getenv("DECK"), "wb");
+        fprintf(pf, "P6\n%d %d\n255\n", W, H);
+        fwrite(img, 1, (size_t)W * H * 3, pf);
+        fclose(pf);
+        unsigned long jl = 0;
+        unsigned char *j = deck_jpeg(deck_px, &jl);
+        CHECK(j && jl > 500 && jl < 65536, "deck: a key's JPEG (%lu bytes)", jl);
+        free(j);
+        free(img);
+    }
+
     /* Timing of the multiview's drawing. */
     uint64_t c0 = clock_us(CLOCK_MONOTONIC);
     struct mv_view tv = { .w = 480, .h = 270 };

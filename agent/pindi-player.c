@@ -365,21 +365,22 @@ static uint32_t utf8_next(const char **ps)
     return c;
 }
 
-static int text_width(const char *s)
+/* Text in face f (each thread its own: FreeType is not thread safe), at its current size. */
+static int text_width_f(FT_Face f, const char *s)
 {
     int w = 0;
     while (*s)
-        if (!FT_Load_Char(face, utf8_next(&s), FT_LOAD_DEFAULT))
-            w += face->glyph->advance.x >> 6;
+        if (!FT_Load_Char(f, utf8_next(&s), FT_LOAD_DEFAULT))
+            w += f->glyph->advance.x >> 6;
     return w;
 }
 
-static void draw_text(uint32_t *px, int W, int H, int x, int base, const char *s, uint32_t rgb)
+static void draw_text_f(FT_Face f, uint32_t *px, int W, int H, int x, int base, const char *s, uint32_t rgb)
 {
     while (*s) {
-        if (FT_Load_Char(face, utf8_next(&s), FT_LOAD_RENDER))
+        if (FT_Load_Char(f, utf8_next(&s), FT_LOAD_RENDER))
             continue;
-        FT_GlyphSlot g = face->glyph;
+        FT_GlyphSlot g = f->glyph;
         int gx = x + g->bitmap_left, gy = base - g->bitmap_top;
         for (int r = 0; r < (int)g->bitmap.rows; r++) {
             int y = gy + r;
@@ -399,6 +400,13 @@ static void draw_text(uint32_t *px, int W, int H, int x, int base, const char *s
         }
         x += g->advance.x >> 6;
     }
+}
+
+static int text_width(const char *s) { return text_width_f(face, s); }
+
+static void draw_text(uint32_t *px, int W, int H, int x, int base, const char *s, uint32_t rgb)
+{
+    draw_text_f(face, px, W, H, x, base, s, rgb);
 }
 
 /* ------------------------------------------------------------------ buffers */
@@ -6680,12 +6688,16 @@ static struct {
     bool on;      /* mixer mode, with at least one source and one output that has a role */
     struct { bool set; char stream[160], ip[64], label[64]; } src[MIX_SRC];
     char ovl[160], ovl_ip[64];
-    pthread_t av_thr, mv_thr;
-    bool av_started, mv_started;
+    pthread_t av_thr, mv_thr, deck_thr;
+    bool av_started, mv_started, deck_started;
     pthread_mutex_t lock;
     /* lock: */
     int program, preview; /* 1-based source numbers */
     bool overlay;
+    bool blank;           /* program black and silent (the overlay off with it) */
+    unsigned trans;       /* the web UI's transition number, as last read: a new one asks for a crossfade */
+    bool fade_req;        /* the last change of program is to crossfade (taken by mix_av_thread) */
+    int fade_ms;          /* the crossfade's length (PINDI_MIXER_FADE_MS) */
     uint64_t ctl_mtime, ctl_ino; /* CTL_DIR/mixer as last read (written by rename: a new inode each time) */
     int lvl_av[MIX_SRC], lvl_mv[MIX_SRC]; /* MS_*: what each thread sees of each source */
     bool visible[MIX_SRC];
@@ -6694,6 +6706,7 @@ static struct {
 } mix = { .lock = PTHREAD_MUTEX_INITIALIZER };
 
 static void mix_publish(void);
+static bool mix_read(const char *path, int *p, int *v, int *g, int *b, unsigned *trans);
 
 /* The source's name for people: its label, else its stream name. */
 static const char *mix_label(int k)
@@ -6710,6 +6723,37 @@ static void mix_overlay_apply(bool on)
     wake();
 }
 
+/* A change of what the mixer shows, from the web UI (mix_poll) or the Stream Deck. p, v: source numbers (0 or a
+ * source not set up: unchanged); overlay, blank: 0 or 1 (-1: unchanged); fade: a new program crossfades in. */
+static void mix_set(int p, int v, int overlay, int blank, bool fade)
+{
+    pthread_mutex_lock(&mix.lock);
+    int old_p = mix.program, old_v = mix.preview;
+    bool old_g = mix.overlay, old_b = mix.blank;
+    if (p >= 1 && p <= MIX_SRC && mix.src[p - 1].set)
+        mix.program = p;
+    if (v >= 1 && v <= MIX_SRC && mix.src[v - 1].set)
+        mix.preview = v;
+    if (overlay >= 0)
+        mix.overlay = overlay;
+    if (blank >= 0)
+        mix.blank = blank;
+    bool changed = mix.program != old_p || mix.preview != old_v || mix.overlay != old_g || mix.blank != old_b;
+    bool shown_changed = mix.overlay != old_g || mix.blank != old_b;
+    if (mix.program != old_p)
+        mix.fade_req = fade && mix.fade_ms > 0;
+    int np = mix.program, nv = mix.preview;
+    bool ng = mix.overlay, nb = mix.blank;
+    pthread_mutex_unlock(&mix.lock);
+    if (!changed)
+        return;
+    if (shown_changed)
+        mix_overlay_apply(ng && !nb);
+    LOG("mixer: program %d (%s)%s, preview %d (%s), overlay %s%s", np, mix_label(np),
+        np != old_p && fade ? " by crossfade" : "", nv, mix_label(nv), ng ? "on" : "off", nb ? ", BLANK" : "");
+    mix_publish();
+}
+
 /* Any thread of the mixer: take a new CTL_DIR/mixer. Numbers of sources that are not set up are ignored. */
 static void mix_poll(void)
 {
@@ -6724,41 +6768,42 @@ static void mix_poll(void)
     pthread_mutex_unlock(&mix.lock);
     if (same)
         return;
-    FILE *f = fopen(CTL_DIR "/mixer", "r");
-    if (!f)
+    int p, v, g, b;
+    unsigned trans;
+    if (!mix_read(CTL_DIR "/mixer", &p, &v, &g, &b, &trans))
         return;
-    int p = 0, v = 0, g = -1;
+    pthread_mutex_lock(&mix.lock);
+    bool fade = trans != mix.trans;
+    mix.trans = trans;
+    pthread_mutex_unlock(&mix.lock);
+    mix_set(p, v, g, b, fade);
+}
+
+/* A mixer state file (CTL_DIR/mixer or RUN_DIR/mixer): program, preview (0: not in it), overlay, blank (-1: not in
+ * it), transition number. */
+static bool mix_read(const char *path, int *p, int *v, int *g, int *b, unsigned *trans)
+{
+    *p = *v = 0;
+    *g = *b = -1;
+    *trans = 0;
+    FILE *f = fopen(path, "r");
+    if (!f)
+        return false;
     char line[128];
     while (fgets(line, sizeof line, f)) {
         if (!strncmp(line, "program=", 8))
-            p = atoi(line + 8);
+            *p = atoi(line + 8);
         else if (!strncmp(line, "preview=", 8))
-            v = atoi(line + 8);
+            *v = atoi(line + 8);
         else if (!strncmp(line, "overlay=", 8))
-            g = atoi(line + 8) != 0;
+            *g = atoi(line + 8) != 0;
+        else if (!strncmp(line, "blank=", 6))
+            *b = atoi(line + 6) != 0;
+        else if (!strncmp(line, "trans=", 6))
+            *trans = (unsigned)strtoul(line + 6, NULL, 10);
     }
     fclose(f);
-    pthread_mutex_lock(&mix.lock);
-    int old_p = mix.program, old_v = mix.preview;
-    bool old_g = mix.overlay;
-    if (p >= 1 && p <= MIX_SRC && mix.src[p - 1].set)
-        mix.program = p;
-    if (v >= 1 && v <= MIX_SRC && mix.src[v - 1].set)
-        mix.preview = v;
-    if (g >= 0)
-        mix.overlay = g;
-    bool changed = mix.program != old_p || mix.preview != old_v || mix.overlay != old_g;
-    bool ovl_changed = mix.overlay != old_g;
-    int np = mix.program, nv = mix.preview;
-    bool ng = mix.overlay;
-    pthread_mutex_unlock(&mix.lock);
-    if (!changed)
-        return;
-    if (ovl_changed)
-        mix_overlay_apply(ng);
-    LOG("mixer: program %d (%s), preview %d (%s), overlay %s", np, mix_label(np), nv, mix_label(nv),
-        ng ? "on" : "off");
-    mix_publish();
+    return true;
 }
 
 /* RUN_DIR/mixer for the web UI and the API, when it changed. */
@@ -6766,8 +6811,8 @@ static void mix_publish(void)
 {
     char buf[sizeof mix.published];
     pthread_mutex_lock(&mix.lock);
-    size_t len = (size_t)snprintf(buf, sizeof buf, "program=%d\npreview=%d\noverlay=%d\n", mix.program, mix.preview,
-                                  mix.overlay);
+    size_t len = (size_t)snprintf(buf, sizeof buf, "program=%d\npreview=%d\noverlay=%d\nblank=%d\n", mix.program,
+                                  mix.preview, mix.overlay, mix.blank);
     for (int k = 1; k <= MIX_SRC && len < sizeof buf; k++) {
         if (!mix.src[k - 1].set)
             continue;
@@ -6888,6 +6933,7 @@ static void mix_rx_close(struct mix_rx *r)
 
 /* Program and preview frames all go to their outputs as 1920x1080 UYVY (see mix_post). */
 static bool mix_uniform(const NDIlib_video_frame_v2_t *v, uint8_t *buf, NDIlib_video_frame_v2_t *out);
+static void uyvy_fill(uint8_t *d, int stride, int x, int y, int w, int h, int Y, int U, int V);
 
 /* A frame to outputs os (n of them). Where the plane takes UYVY, every frame is made 1920x1080 UYVY first if it
  * isn't (scaled in its aspect ratio, RGB converted): a new size or pixel format makes an output put its splash up
@@ -6902,6 +6948,25 @@ static void mix_post(struct output **os, int n, const NDIlib_video_frame_v2_t *v
         v = &u;
     for (int i = 0; i < n; i++)
         post_frame(os[i], v, recv_us);
+}
+
+/* For the crossfade: frame v's picture as 1920x1080 UYVY (3840 bytes a row): its own data if it is one, else
+ * made one in buf. NULL: it can't be shown. */
+static const uint8_t *mix_uyvy(const NDIlib_video_frame_v2_t *v, uint8_t *buf)
+{
+    uint32_t cc = (uint32_t)v->FourCC;
+    if ((cc == NDIlib_FourCC_video_type_UYVY || cc == NDIlib_FourCC_video_type_UYVA) && v->xres == 1920 &&
+        v->yres == 1080 && v->line_stride_in_bytes == 3840)
+        return v->p_data;
+    NDIlib_video_frame_v2_t u;
+    return mix_uniform(v, buf, &u) ? buf : NULL;
+}
+
+/* d = a faded into b, t of 256 of the way (bytes of UYVY: the same mix for luma and chroma). */
+static void mix_blend(const uint8_t *a, const uint8_t *b, uint8_t *d, size_t n, int t)
+{
+    for (size_t i = 0; i < n; i++)
+        d[i] = (uint8_t)((a[i] * (256 - t) + b[i] * t) >> 8);
 }
 
 /* Status of the program or preview outputs (list os, n of them) for receiver r. */
@@ -6950,6 +7015,27 @@ static void *mix_av_thread(void *arg)
     NDIlib_recv_color_format_e color = uniform ? NDIlib_recv_color_format_UYVY_BGRA
                                                : NDIlib_recv_color_format_BGRX_BGRA;
     uint8_t *ubuf = uniform ? malloc((size_t)1920 * 1080 * 2) : NULL;
+    /* The crossfade (only where frames are made uniform): the old and the new program as UYVY, and their mix. */
+    const size_t FSZ = (size_t)1920 * 1080 * 2;
+    uint8_t *fa = uniform ? malloc(FSZ) : NULL, *fb = uniform ? malloc(FSZ) : NULL, *fo = uniform ? malloc(FSZ) : NULL;
+    bool can_fade = fa && fb && fo;
+    bool fading = false;
+    int fade_from = -1, fade_k = 0;   /* the old program's receiver and source while fading */
+    uint64_t fade_t0 = 0, fade_post = 0;
+    /* Blank: a black frame on the program outputs, in their format (UYVY, else 32-bit). */
+    NDIlib_video_frame_v2_t black = { .xres = 1920, .yres = 1080, .frame_rate_N = 30, .frame_rate_D = 1,
+                                      .picture_aspect_ratio = 16.0f / 9.0f, .timestamp = INT64_MAX,
+                                      .frame_format_type = NDIlib_frame_format_type_progressive };
+    black.FourCC = uniform ? NDIlib_FourCC_video_type_UYVY : NDIlib_FourCC_video_type_BGRX;
+    black.line_stride_in_bytes = uniform ? 3840 : 7680;
+    black.p_data = malloc((size_t)black.line_stride_in_bytes * 1080);
+    if (black.p_data) {
+        if (uniform)
+            uyvy_fill(black.p_data, 3840, 0, 0, 1920, 1080, 16, 128, 128);
+        else
+            memset(black.p_data, 0, (size_t)7680 * 1080);
+    }
+    bool shown_blank = false;
     bool publish_sources = mix_sources_owner(MIX_PROGRAM) || mix_sources_owner(MIX_PREVIEW);
     int stats_ms = atoi(cfg("PINDI_STATS_SEC", "60")) * 1000;
     for (int i = 0; i < np; i++)
@@ -6971,6 +7057,8 @@ static void *mix_av_thread(void *arg)
         mix_poll();
         pthread_mutex_lock(&mix.lock);
         int want_p = mix.program, want_v = mix.preview;
+        bool blank = mix.blank, fade_req = mix.fade_req;
+        mix.fade_req = false;
         pthread_mutex_unlock(&mix.lock);
         if (want_v == want_p)
             want_v = 0;
@@ -7057,15 +7145,40 @@ static void *mix_av_thread(void *arg)
                     audio_info(P[i], "");
                 P[i]->au.extra_ms = 0;
             }
+            /* A crossfade: from the old program's receiver (kept, it is now the preview's) to the new one, both
+             * with a recent picture. Otherwise, or while blank, a cut. */
+            int from = shown_slot;
+            fading = fade_req && can_fade && !blank && from >= 0 && from != ip && rx[from].k == shown_k &&
+                     rx[from].held && now - rx[from].frame <= 3000 && rx[ip].held && now - rx[ip].frame <= 3000;
+            if (fading) {
+                fade_from = from;
+                fade_k = shown_k;
+                fade_t0 = now;
+                fade_post = 0;
+            }
             shown_slot = ip;
             shown_k = want_p;
             prog_since = now;
-            if (rx[ip].held && now - rx[ip].frame <= 3000) { /* a cut: the preview's picture is on air at once */
+            if (!fading && !blank && rx[ip].held && now - rx[ip].frame <= 3000) { /* a cut: on air at once */
                 mix_post(P, np, &rx[ip].last, ubuf, uniform, clock_us(CLOCK_MONOTONIC));
                 prog_splash = false;
             }
         }
-        if (!prog_splash && (!rx[ip].got || now - rx[ip].frame > 3000) && now - prog_since > 3000) {
+        /* Blank: black once, the sound off; back: the program's newest picture at once. */
+        if (blank != shown_blank) {
+            shown_blank = blank;
+            fading = false;
+            for (int i = 0; i < np; i++)
+                audio_close(P[i]);
+            if (blank && black.p_data)
+                for (int i = 0; i < np; i++)
+                    post_frame(P[i], &black, clock_us(CLOCK_MONOTONIC));
+            else if (!blank && rx[ip].held && now - rx[ip].frame <= 3000)
+                mix_post(P, np, &rx[ip].last, ubuf, uniform, clock_us(CLOCK_MONOTONIC));
+            prog_since = now;
+            prog_splash = false;
+        }
+        if (!blank && !prog_splash && (!rx[ip].got || now - rx[ip].frame > 3000) && now - prog_since > 3000) {
             for (int i = 0; i < np; i++)
                 request_splash(P[i]);
             prog_splash = true;
@@ -7088,7 +7201,7 @@ static void *mix_av_thread(void *arg)
 
         /* Tally: the senders' tally lights. */
         for (int s = 0; s < 2; s++) {
-            int t = s == ip ? MIX_PROGRAM : s == iv ? MIX_PREVIEW : 0;
+            int t = s == ip && !blank ? MIX_PROGRAM : s == iv ? MIX_PREVIEW : 0;
             if (rx[s].recv && rx[s].tally != t) {
                 NDIlib_tally_t tl = { .on_program = t == MIX_PROGRAM, .on_preview = t == MIX_PREVIEW };
                 ndi->recv_set_tally(rx[s].recv, &tl);
@@ -7166,7 +7279,7 @@ static void *mix_av_thread(void *arg)
                             (unsigned long long)(now - r->start), v.xres, v.yres);
                     snprintf(r->vid, sizeof r->vid, "%dx%d %.2f fps", v.xres, v.yres,
                              v.frame_rate_D ? (double)v.frame_rate_N / v.frame_rate_D : 0.0);
-                    if (prog)
+                    if (prog && !blank && !fading)
                         mix_post(P, np, &v, ubuf, uniform, recv_us);
                     if (r == vr)
                         mix_post(V, nv, &v, ubuf, uniform, recv_us);
@@ -7183,7 +7296,7 @@ static void *mix_av_thread(void *arg)
                     if (r == vr)
                         prev_splash = false;
                 } else if (t == NDIlib_frame_type_audio) {
-                    for (int i = 0; i < np; i++)
+                    for (int i = 0; i < np && !blank; i++)
                         if (strcasecmp(P[i]->audio_s, "off"))
                             audio_play(P[i], &a);
                     ndi->recv_free_audio_v3(r->recv, &a);
@@ -7197,6 +7310,37 @@ static void *mix_av_thread(void *arg)
         }
         if (!rx[ip].recv)
             usleep(10000); /* nothing to wait on */
+
+        /* The crossfade: the old program's newest picture mixed into the new one's, at most every 16 ms. Ends
+         * after fade_ms, or as a cut when the old one goes away. */
+        if (fading) {
+            uint64_t el = now - fade_t0;
+            bool gone = fade_from < 0 || rx[fade_from].k != fade_k || !rx[fade_from].held || !rx[ip].held;
+            if (gone || el >= (uint64_t)mix.fade_ms) {
+                fading = false;
+                if (!blank && rx[ip].held)
+                    mix_post(P, np, &rx[ip].last, ubuf, uniform, clock_us(CLOCK_MONOTONIC));
+            } else if (now - fade_post >= 16) {
+                const uint8_t *a = mix_uyvy(&rx[fade_from].last, fa), *b = mix_uyvy(&rx[ip].last, fb);
+                if (a && b) {
+                    mix_blend(a, b, fo, FSZ, (int)(el * 256 / (uint64_t)mix.fade_ms));
+                    NDIlib_video_frame_v2_t f = rx[ip].last;
+                    f.xres = 1920;
+                    f.yres = 1080;
+                    f.FourCC = NDIlib_FourCC_video_type_UYVY;
+                    f.line_stride_in_bytes = 3840;
+                    f.picture_aspect_ratio = 16.0f / 9.0f;
+                    f.frame_format_type = NDIlib_frame_format_type_progressive;
+                    f.p_data = fo;
+                    f.p_metadata = NULL;
+                    for (int i = 0; i < np; i++)
+                        post_frame(P[i], &f, clock_us(CLOCK_MONOTONIC));
+                    fade_post = now;
+                } else {
+                    fading = false; /* a picture that can't be mixed: a cut */
+                }
+            }
+        }
 
         /* Lost sources: no connection for 3 s. The receiver is made again once discovery lists it. */
         for (int s = 0; s < 2; s++) {
@@ -7216,8 +7360,8 @@ static void *mix_av_thread(void *arg)
         }
         if (np) {
             for (int i = 0; i < np; i++)
-                if (strcasecmp(P[i]->audio_s, "off") && rx[ip].got && P[i]->au.last_frame + 3000 < now &&
-                    now - prog_since > 3000 && P[i]->au.pcm) {
+                if (!blank && strcasecmp(P[i]->audio_s, "off") && rx[ip].got &&
+                    P[i]->au.last_frame + 3000 < now && now - prog_since > 3000 && P[i]->au.pcm) {
                     audio_close(P[i]);
                     audio_info(P[i], "no audio in this stream");
                 }
@@ -7245,6 +7389,10 @@ static void *mix_av_thread(void *arg)
     if (find)
         ndi->find_destroy(find);
     free(ubuf);
+    free(fa);
+    free(fb);
+    free(fo);
+    free(black.p_data);
     return NULL;
 }
 
@@ -7523,11 +7671,14 @@ static void mv_ovl_blend(uint8_t *cv, const struct mv_view *vw, const uint8_t *g
 /* View vw onto the canvas: its picture (with the overlay over it, if gy), label bar, a note when it has no
  * picture, its border. */
 static void mv_compose(uint8_t *cv, struct mv_view *vw, FT_Face f, bool big, const char *label, const char *note,
-                       const uint8_t *border, const uint8_t *gy, const uint8_t *ga)
+                       const uint8_t *border, const uint8_t *gy, const uint8_t *ga, bool black)
 {
-    for (int r = 0; r < vw->h; r++)
-        memcpy(cv + (size_t)(vw->y + r) * MV_W * 2 + (size_t)vw->x * 2, vw->px + (size_t)r * vw->w * 2,
-               (size_t)vw->w * 2);
+    if (black) /* the program, blanked */
+        uyvy_fill(cv, MV_W * 2, vw->x, vw->y, vw->w, vw->h, MV_Y_BLACK, 128, 128);
+    else
+        for (int r = 0; r < vw->h; r++)
+            memcpy(cv + (size_t)(vw->y + r) * MV_W * 2 + (size_t)vw->x * 2, vw->px + (size_t)r * vw->w * 2,
+                   (size_t)vw->w * 2);
     if (gy && ga)
         mv_ovl_blend(cv, vw, gy, ga);
     int bar = big ? 44 : 32, pad = big ? 14 : 10, bw = big ? 6 : 4;
@@ -7614,7 +7765,7 @@ static void *mix_mv_thread(void *arg)
         mix_poll();
         pthread_mutex_lock(&mix.lock);
         int prog = mix.program, prev = mix.preview;
-        bool ovl = mix.overlay;
+        bool blank = mix.blank, ovl = mix.overlay && !mix.blank;
         pthread_mutex_unlock(&mix.lock);
 
         bool usable = false;
@@ -7774,7 +7925,7 @@ static void *mix_mv_thread(void *arg)
             struct mv_rx *r = &rx[k];
             if (!r->recv)
                 continue;
-            int t = k + 1 == prog || on_ovl[k] ? MIX_PROGRAM : k + 1 == prev ? MIX_PREVIEW : 0;
+            int t = (k + 1 == prog && !blank) || on_ovl[k] ? MIX_PROGRAM : k + 1 == prev ? MIX_PREVIEW : 0;
             if (r->tally != t) {
                 NDIlib_tally_t tl = { .on_program = t == MIX_PROGRAM, .on_preview = t == MIX_PREVIEW };
                 ndi->recv_set_tally(r->recv, &tl);
@@ -7902,14 +8053,14 @@ static void *mix_mv_thread(void *arg)
             }
             char label[200], num[16] = "";
             int tally = i == 0 ? MIX_PREVIEW : i == 1 ? MIX_PROGRAM :
-                        k == prog || (k && on_ovl[k - 1]) ? MIX_PROGRAM : k == prev ? MIX_PREVIEW : 0;
+                        (k == prog && !blank) || (k && on_ovl[k - 1]) ? MIX_PROGRAM : k == prev ? MIX_PREVIEW : 0;
             const uint8_t *border = tally == MIX_PROGRAM ? mv_red : tally == MIX_PREVIEW ? mv_green : mv_grey;
             if (k)
                 snprintf(num, sizeof num, "%d", k);
             const char *name = k && mix.src[k - 1].set ? mix_label(k) : "";
             if (i < 2)
                 snprintf(label, sizeof label, "%s   %s  %s%s", i ? "PROGRAM" : "PREVIEW", num, name,
-                         ovl ? "   +  OVERLAY" : "");
+                         i && blank ? "   BLANK" : ovl ? "   +  OVERLAY" : "");
             else
                 snprintf(label, sizeof label, "%s  %s%s", num, name, k && on_ovl[k - 1] ? "   (overlay)" : "");
             char sig[sizeof v->sig];
@@ -7919,7 +8070,8 @@ static void *mix_mv_thread(void *arg)
             snprintf(v->sig, sizeof v->sig, "%s", sig);
             v->dirty = false;
             bool over = i < 2 && ovl_shown && v->has;
-            mv_compose(cv, v, face_mv, i < 2, label, note, border, over ? gy : NULL, over ? ga : NULL);
+            mv_compose(cv, v, face_mv, i < 2, label, i == 1 && blank ? "BLANK" : note, border, over ? gy : NULL,
+                       over ? ga : NULL, i == 1 && blank);
             changed = true;
         }
         if (changed || now - last_post >= 1000) {
@@ -7954,6 +8106,416 @@ static void *mix_mv_thread(void *arg)
     if (lib)
         FT_Done_FreeType(lib);
     free(cv);
+    return NULL;
+}
+
+/* ------------------------------------------------------------------ mixer: a Stream Deck-style keypad
+ *
+ * A Mirabox "StreamDock" 15-key keypad (sold as Streonor, Ajazz, ...; USB 1500:3005) runs the mixer while plugged
+ * in (PINDI_MIXER_DECK=0: left alone). Its vendor HID interface (/dev/hidraw*) is open to pindi-media by
+ * 90-pindi-deck.rules. The keys, as seen from the front:
+ *     sources 1-5        a source key sets the preview
+ *     sources 6-10
+ *     Overlay  CUT  AUTO  BLANK  (none)
+ * Each source key shows its label, framed red while on program and green while on preview (the multiview's
+ * tally); Overlay and BLANK light up while on.
+ * Protocol: 1024-byte output reports (report ID 0) of "CRT\0\0" and a command. A key's picture is a 95x95 JPEG
+ * turned a quarter left: "BAT\0\0" <length, 2 bytes> <key>, then the JPEG in 1024-byte pieces; "STP" shows what
+ * was sent. A key press is an input report "ACK\0\0OK\0\0" <key> <1: down, 0: up>. The device numbers its keys in
+ * columns from the right:  13 10 7 4 1 / 14 11 8 5 2 / 15 12 9 6 3. */
+
+#define DECK_KEYS 15
+#define DECK_PX 95
+#define DECK_PK 1024
+
+enum { DK_NONE, DK_SRC, DK_OVERLAY, DK_CUT, DK_AUTO, DK_BLANK };
+static uint32_t deck_px[DECK_PX * DECK_PX]; /* a key's picture, 0xRRGGBB (the deck thread's) */
+
+/* What a key shows: drawn again only when this changes. */
+struct deck_look {
+    int kind, k;
+    bool live, program, preview, on, dim;
+    char label[64];
+};
+
+/* The device's number (1-15) of the key in row r (0-2, top first), column c (0-4, left first). */
+static int deck_key(int r, int c)
+{
+    return 13 - 3 * c + r;
+}
+
+static bool deck_send(int fd, const uint8_t *data, size_t len)
+{
+    uint8_t pk[DECK_PK + 1] = { 0 }; /* report ID 0, then the report */
+    memcpy(pk + 1, data, len > DECK_PK ? DECK_PK : len);
+    return write(fd, pk, sizeof pk) == (ssize_t)sizeof pk;
+}
+
+/* "CRT\0\0" and command c (n bytes). */
+static bool deck_cmd(int fd, const char *c, size_t n)
+{
+    uint8_t b[32] = { 'C', 'R', 'T', 0, 0 };
+    memcpy(b + 5, c, n);
+    return deck_send(fd, b, 5 + n);
+}
+
+/* Open the keypad's vendor interface (its report descriptor starts with usage page 0xffa0; the other is a
+ * keyboard). path: its device. *denied: there, but not open to this user. Returns the file or -1. */
+static int deck_open(char *path, size_t n, bool *denied)
+{
+    *denied = false;
+    for (int i = 0; i < 32; i++) {
+        char p[96], line[256];
+        snprintf(p, sizeof p, "/sys/class/hidraw/hidraw%d/device/uevent", i);
+        FILE *f = fopen(p, "r");
+        if (!f)
+            continue;
+        bool match = false;
+        while (fgets(line, sizeof line, f))
+            if (!strncasecmp(line, "HID_ID=0003:00001500:00003005", 29))
+                match = true;
+        fclose(f);
+        if (!match)
+            continue;
+        snprintf(p, sizeof p, "/sys/class/hidraw/hidraw%d/device/report_descriptor", i);
+        uint8_t rd[3];
+        int d = open(p, O_RDONLY | O_CLOEXEC);
+        ssize_t got = d >= 0 ? read(d, rd, sizeof rd) : -1;
+        if (d >= 0)
+            close(d);
+        if (got == 3 && !(rd[0] == 0x06 && rd[1] == 0xa0 && rd[2] == 0xff))
+            continue;
+        snprintf(path, n, "/dev/hidraw%d", i);
+        int fd = open(path, O_RDWR | O_NONBLOCK | O_CLOEXEC);
+        if (fd >= 0)
+            return fd;
+        if (errno == EACCES || errno == EPERM)
+            *denied = true;
+    }
+    return -1;
+}
+
+static void deck_fill(uint32_t *px, int x0, int y0, int x1, int y1, uint32_t rgb)
+{
+    for (int y = y0; y < y1; y++)
+        for (int x = x0; x < x1; x++)
+            px[y * DECK_PX + x] = rgb;
+}
+
+static void deck_frame(uint32_t *px, int t, uint32_t rgb)
+{
+    deck_fill(px, 0, 0, DECK_PX, t, rgb);
+    deck_fill(px, 0, DECK_PX - t, DECK_PX, DECK_PX, rgb);
+    deck_fill(px, 0, 0, t, DECK_PX, rgb);
+    deck_fill(px, DECK_PX - t, 0, DECK_PX, DECK_PX, rgb);
+}
+
+/* One line of text centred between x0 and x1, its middle at y; cut off if too wide. */
+static void deck_line(FT_Face f, uint32_t *px, const char *s, int sz, int x0, int x1, int y, uint32_t rgb)
+{
+    FT_Set_Pixel_Sizes(f, 0, (FT_UInt)sz);
+    int w = text_width_f(f, s), asc = (int)(f->size->metrics.ascender >> 6),
+        h = asc - (int)(f->size->metrics.descender >> 6);
+    int x = w <= x1 - x0 ? x0 + (x1 - x0 - w) / 2 : x0;
+    draw_text_f(f, px, DECK_PX, DECK_PX, x, y - h / 2 + asc, s, rgb);
+}
+
+/* A label as large as fits (at most sz pixels) between x0 and x1 around y: on one line, else on two. */
+static void deck_label(FT_Face f, uint32_t *px, const char *s, int sz, int x0, int x1, int y, uint32_t rgb)
+{
+    for (int z = sz; z >= 14; z -= 2) {
+        FT_Set_Pixel_Sizes(f, 0, (FT_UInt)z);
+        if (text_width_f(f, s) <= x1 - x0) {
+            deck_line(f, px, s, z, x0, x1, y, rgb);
+            return;
+        }
+    }
+    /* Two lines, split at the space nearest the middle. */
+    char a[64], b[64];
+    int len = (int)strlen(s), cut = -1;
+    for (int i = 0; i < len && i < (int)sizeof a - 1; i++)
+        if (s[i] == ' ' && (cut < 0 || abs(i - len / 2) < abs(cut - len / 2)))
+            cut = i;
+    if (cut > 0) {
+        snprintf(a, sizeof a, "%.*s", cut, s);
+        snprintf(b, sizeof b, "%s", s + cut + 1);
+        for (int z = sz * 3 / 4; z >= 11; z--) {
+            FT_Set_Pixel_Sizes(f, 0, (FT_UInt)z);
+            if (text_width_f(f, a) <= x1 - x0 && text_width_f(f, b) <= x1 - x0) {
+                int h = (int)((f->size->metrics.ascender - f->size->metrics.descender) >> 6);
+                deck_line(f, px, a, z, x0, x1, y - h / 2, rgb);
+                deck_line(f, px, b, z, x0, x1, y + h / 2, rgb);
+                return;
+            }
+        }
+    }
+    deck_line(f, px, s, 13, x0, x1, y, rgb);
+}
+
+/* Key picture px (DECK_PX square, 0xRRGGBB) as the JPEG the keypad takes (turned a quarter left). */
+static unsigned char *deck_jpeg(const uint32_t *px, unsigned long *len)
+{
+    static uint8_t rgb[DECK_PX * DECK_PX * 3];
+    for (int y = 0; y < DECK_PX; y++)
+        for (int x = 0; x < DECK_PX; x++) {
+            uint32_t p = px[x * DECK_PX + (DECK_PX - 1 - y)];
+            uint8_t *d = rgb + (y * DECK_PX + x) * 3;
+            d[0] = p >> 16;
+            d[1] = p >> 8;
+            d[2] = p;
+        }
+    struct jpeg_compress_struct ci;
+    struct jpeg_error_mgr je;
+    unsigned char *out = NULL;
+    *len = 0;
+    ci.err = jpeg_std_error(&je);
+    jpeg_create_compress(&ci);
+    jpeg_mem_dest(&ci, &out, len);
+    ci.image_width = DECK_PX;
+    ci.image_height = DECK_PX;
+    ci.input_components = 3;
+    ci.in_color_space = JCS_RGB;
+    jpeg_set_defaults(&ci);
+    jpeg_set_quality(&ci, 90, TRUE);
+    jpeg_start_compress(&ci, TRUE);
+    while (ci.next_scanline < ci.image_height) {
+        JSAMPROW row = rgb + (size_t)ci.next_scanline * DECK_PX * 3;
+        jpeg_write_scanlines(&ci, &row, 1);
+    }
+    jpeg_finish_compress(&ci);
+    jpeg_destroy_compress(&ci);
+    return out;
+}
+
+/* Draw what key l shows. */
+static void deck_draw(FT_Face f, uint32_t *px, const struct deck_look *l)
+{
+    const uint32_t red = 0xe0281e, green = 0x1fb83f, white = 0xffffff, muted = 0x8a9aa8;
+    switch (l->kind) {
+    case DK_SRC: {
+        deck_fill(px, 0, 0, DECK_PX, DECK_PX, l->live ? 0x1a232d : 0x101418);
+        if (l->program || l->preview)
+            deck_frame(px, 7, l->program ? red : green);
+        if (f) {
+            char n[8];
+            snprintf(n, sizeof n, "%d", l->k);
+            FT_Set_Pixel_Sizes(f, 0, 14);
+            draw_text_f(f, px, DECK_PX, DECK_PX, 11, 24, n, l->program || l->preview ? white : muted);
+            deck_label(f, px, l->label, 24, 10, DECK_PX - 10, 55, l->live ? white : 0x707a84);
+            if (!l->live)
+                deck_line(f, px, "no video", 11, 10, DECK_PX - 10, 78, 0xd0a020);
+        }
+        break;
+    }
+    case DK_OVERLAY:
+        deck_fill(px, 0, 0, DECK_PX, DECK_PX, l->on ? 0xe0a000 : 0x2a3644);
+        if (f)
+            deck_label(f, px, "OVERLAY", 18, 6, DECK_PX - 6, 47, l->dim ? 0x505a64 : l->on ? 0x000000 : white);
+        break;
+    case DK_CUT:
+        deck_fill(px, 0, 0, DECK_PX, DECK_PX, 0x8e2c27);
+        if (f)
+            deck_label(f, px, "CUT", 28, 6, DECK_PX - 6, 47, white);
+        break;
+    case DK_AUTO:
+        deck_fill(px, 0, 0, DECK_PX, DECK_PX, 0x6b3a1e);
+        if (f) {
+            char t[24];
+            snprintf(t, sizeof t, "fade %g s", l->k / 1000.0);
+            deck_label(f, px, "AUTO", 26, 6, DECK_PX - 6, 40, white);
+            deck_line(f, px, t, 13, 6, DECK_PX - 6, 70, 0xe8c8b0);
+        }
+        break;
+    case DK_BLANK:
+        deck_fill(px, 0, 0, DECK_PX, DECK_PX, l->on ? 0x000000 : 0x2a3644);
+        if (l->on)
+            deck_frame(px, 7, red);
+        if (f)
+            deck_label(f, px, "BLANK", 22, 8, DECK_PX - 8, 47, l->on ? red : white);
+        break;
+    default:
+        deck_fill(px, 0, 0, DECK_PX, DECK_PX, 0x000000);
+    }
+}
+
+/* What every key should show now: l[row][column]. */
+static void deck_looks(struct deck_look l[3][5])
+{
+    memset(l, 0, sizeof(struct deck_look) * 15);
+    pthread_mutex_lock(&mix.lock);
+    int prog = mix.program, prev = mix.preview, fade_ms = mix.fade_ms;
+    bool ovl = mix.overlay, blank = mix.blank;
+    bool live[MIX_SRC];
+    for (int k = 0; k < MIX_SRC; k++)
+        live[k] = (mix.lvl_av[k] > mix.lvl_mv[k] ? mix.lvl_av[k] : mix.lvl_mv[k]) == MS_LIVE;
+    pthread_mutex_unlock(&mix.lock);
+    for (int k = 1; k <= MIX_SRC; k++) {
+        struct deck_look *s = &l[(k - 1) / 5][(k - 1) % 5];
+        if (!mix.src[k - 1].set)
+            continue;
+        s->kind = DK_SRC;
+        s->k = k;
+        s->live = live[k - 1];
+        s->program = k == prog && !blank;
+        s->preview = k == prev && !s->program;
+        snprintf(s->label, sizeof s->label, "%s", mix_label(k));
+    }
+    static const int bottom[5] = { DK_OVERLAY, DK_CUT, DK_AUTO, DK_BLANK, DK_NONE };
+    for (int c = 0; c < 5; c++) {
+        struct deck_look *s = &l[2][c];
+        s->kind = bottom[c];
+        s->on = s->kind == DK_OVERLAY ? ovl : s->kind == DK_BLANK && blank;
+        s->dim = s->kind == DK_OVERLAY && !*mix.ovl;
+        s->k = s->kind == DK_AUTO ? fade_ms : 0;
+    }
+}
+
+/* Cut (or crossfade) between program and preview: they swap. */
+static void mix_cut(bool fade)
+{
+    pthread_mutex_lock(&mix.lock);
+    int p = mix.program, v = mix.preview;
+    pthread_mutex_unlock(&mix.lock);
+    mix_set(v, p, -1, -1, fade);
+}
+
+/* Key r, c (row, column) was pressed. */
+static void deck_press(int r, int c)
+{
+    if (r < 2) {
+        int k = r * 5 + c + 1;
+        if (mix.src[k - 1].set)
+            mix_set(0, k, -1, -1, false);
+        return;
+    }
+    pthread_mutex_lock(&mix.lock);
+    bool g = mix.overlay, b = mix.blank;
+    pthread_mutex_unlock(&mix.lock);
+    switch (c) {
+    case 0:
+        if (*mix.ovl)
+            mix_set(0, 0, !g, -1, false);
+        break;
+    case 1: mix_cut(false); break;
+    case 2: mix_cut(true); break;
+    case 3: mix_set(0, 0, -1, !b, false); break;
+    default: break;
+    }
+}
+
+static void *mix_deck_thread(void *arg)
+{
+    (void)arg;
+    FT_Library lib = NULL;
+    FT_Face f = NULL;
+    if (FT_Init_FreeType(&lib) ||
+        (FT_New_Face(lib, "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf", 0, &f) &&
+         FT_New_Face(lib, cfg("PINDI_FONT", "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"), 0, &f)))
+        f = NULL;
+    uint32_t *px = deck_px;
+    struct deck_look shown[DECK_KEYS + 1];
+    bool known[DECK_KEYS + 1];
+    int fd = -1;
+    char path[32] = "";
+    bool denied_logged = false;
+    uint64_t next_scan = 0, alive = 0;
+    while (running) {
+        uint64_t now = now_ms();
+        if (fd < 0) {
+            if (now < next_scan) {
+                usleep(200000);
+                continue;
+            }
+            next_scan = now + 2000;
+            bool denied;
+            fd = deck_open(path, sizeof path, &denied);
+            if (fd < 0) {
+                if (denied && !denied_logged)
+                    LOG("mixer: a Stream Deck is plugged in, but %s is not open to the player (90-pindi-deck.rules)",
+                        path);
+                denied_logged = denied;
+                continue;
+            }
+            /* Wake it, brightness 70 %, clear every key. */
+            if (!deck_cmd(fd, "DIS", 3) || !deck_cmd(fd, "LIG\0\0\x46", 6) || !deck_cmd(fd, "CLE\0\0\0\xff", 7) ||
+                !deck_cmd(fd, "STP", 3)) {
+                close(fd);
+                fd = -1;
+                continue;
+            }
+            LOG("mixer: Stream Deck on %s", path);
+            memset(known, 0, sizeof known);
+            alive = now;
+        }
+        bool lost = false;
+
+        struct pollfd pf = { .fd = fd, .events = POLLIN };
+        int pr = poll(&pf, 1, 40);
+        if (pr > 0 && (pf.revents & (POLLERR | POLLHUP | POLLNVAL)))
+            lost = true;
+        else if (pr > 0 && (pf.revents & POLLIN)) {
+            uint8_t in[512];
+            ssize_t n;
+            while ((n = read(fd, in, sizeof in)) > 0)
+                if (n >= 11 && !memcmp(in, "ACK\0\0OK\0\0", 9) && in[10] == 1 && in[9] >= 1 && in[9] <= DECK_KEYS)
+                    for (int r = 0; r < 3; r++)
+                        for (int c = 0; c < 5; c++)
+                            if (deck_key(r, c) == in[9])
+                                deck_press(r, c);
+            if (n < 0 && errno != EAGAIN && errno != EINTR)
+                lost = true;
+        }
+
+        /* What each key should show now. */
+        struct deck_look looks[3][5];
+        deck_looks(looks);
+        bool sent = false;
+        for (int r = 0; r < 3 && !lost; r++)
+            for (int c = 0; c < 5 && !lost; c++) {
+                const struct deck_look l = looks[r][c];
+                int key = deck_key(r, c);
+                if (known[key] && !memcmp(&l, &shown[key], sizeof l))
+                    continue;
+                deck_draw(f, px, &l);
+                unsigned long len = 0;
+                unsigned char *jpg = deck_jpeg(px, &len);
+                bool ok = jpg && len > 0 && len < 65536;
+                uint8_t hd[] = { 'C', 'R', 'T', 0, 0, 'B', 'A', 'T', 0, 0, (uint8_t)(len >> 8), (uint8_t)len,
+                                 (uint8_t)key };
+                ok = ok && deck_send(fd, hd, sizeof hd);
+                for (unsigned long i = 0; ok && i < len; i += DECK_PK)
+                    ok = deck_send(fd, jpg + i, len - i < DECK_PK ? len - i : DECK_PK);
+                free(jpg);
+                if (!ok) {
+                    lost = true;
+                    break;
+                }
+                shown[key] = l;
+                known[key] = true;
+                sent = true;
+            }
+        if (!lost && sent)
+            lost = !deck_cmd(fd, "STP", 3);
+        if (!lost && now - alive >= 10000) { /* keep-alive, else it goes back to its own pictures */
+            lost = !deck_cmd(fd, "CONNECT", 7);
+            alive = now;
+        }
+        if (lost) {
+            LOG("mixer: Stream Deck on %s gone", path);
+            close(fd);
+            fd = -1;
+            next_scan = now + 1000;
+        }
+    }
+    if (fd >= 0) {
+        deck_cmd(fd, "CLE\0\0\0\xff", 7);
+        deck_cmd(fd, "STP", 3);
+        close(fd);
+    }
+    if (f)
+        FT_Done_Face(f);
+    if (lib)
+        FT_Done_FreeType(lib);
     return NULL;
 }
 
@@ -8003,6 +8565,10 @@ static void configure_mixer(void)
     mix.program = first;
     mix.preview = second ? second : first;
     mix.overlay = false;
+    mix.blank = false;
+    mix.fade_ms = atoi(cfg("PINDI_MIXER_FADE_MS", "1000"));
+    if (mix.fade_ms < 0 || mix.fade_ms > 5000)
+        mix.fade_ms = 1000;
     for (int i = 0; i < nout; i++) {
         struct output *o = &outs[i];
         if (o->mix_role == MIX_NONE)
@@ -8029,8 +8595,18 @@ static void configure_mixer(void)
             LOG("mixer: source %d: %s%s%s%s%s", k, mix.src[k - 1].stream, *mix.src[k - 1].ip ? " from " : "",
                 mix.src[k - 1].ip, *mix.src[k - 1].label ? " - " : "", mix.src[k - 1].label);
     mix_poll(); /* the last state the web UI asked for (it outlives a restart of the player) */
+    /* ... unless changed since on the Stream Deck: the state this player last reached, if newer. */
+    struct stat sc, sr;
+    int rp, rv, rg, rb;
+    unsigned t;
+    if (!stat(RUN_DIR "/mixer", &sr) && (stat(CTL_DIR "/mixer", &sc) ||
+                                         sr.st_mtim.tv_sec > sc.st_mtim.tv_sec ||
+                                         (sr.st_mtim.tv_sec == sc.st_mtim.tv_sec && sr.st_mtim.tv_nsec > sc.st_mtim.tv_nsec)) &&
+        mix_read(RUN_DIR "/mixer", &rp, &rv, &rg, &rb, &t))
+        mix_set(rp, rv, rg, rb, false);
     pthread_mutex_lock(&mix.lock);
-    bool g = mix.overlay;
+    bool g = mix.overlay && !mix.blank;
+    mix.fade_req = false; /* nothing to fade from yet */
     pthread_mutex_unlock(&mix.lock);
     mix_overlay_apply(g);
     mix_publish();
@@ -8049,6 +8625,9 @@ static void mix_start(void)
         mix.av_started = true;
     if (mv && !mix.mv_started && !pthread_create(&mix.mv_thr, NULL, mix_mv_thread, NULL))
         mix.mv_started = true;
+    if (strcmp(cfg("PINDI_MIXER_DECK", "1"), "0") && !mix.deck_started &&
+        !pthread_create(&mix.deck_thr, NULL, mix_deck_thread, NULL))
+        mix.deck_started = true;
 }
 
 /* ------------------------------------------------------------------ preview for the web UI */
@@ -8973,6 +9552,8 @@ int main(void)
         pthread_join(mix.av_thr, NULL);
     if (mix.mv_started)
         pthread_join(mix.mv_thr, NULL);
+    if (mix.deck_started)
+        pthread_join(mix.deck_thr, NULL);
     if (thumb_ok)
         pthread_join(thumb_thr, NULL);
     for (int i = 0; i < nout; i++)

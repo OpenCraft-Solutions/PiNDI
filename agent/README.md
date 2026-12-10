@@ -258,13 +258,16 @@ with cuts only. Set it up on the dashboard's **Mixer** tab:
 - **Overlay** (optional): a stream with an alpha channel (lower thirds, a
   logo), shown over the program when switched on, like an output's own
   overlay. The multiview shows it over its preview and program views too.
+- **Crossfade**: how long **AUTO** takes (0.5-3 s, 1 s by default).
 
 Saving restarts the player. Then open **Open the mixer**, or go to
 `https://<device>/mixer`. Signing in there returns to the mixer. Click a
 source on the preview row, then **CUT**, or click the program row to put a
-source on air directly. The keys are 1-9 and 0 (source 10) for preview, with Shift for program,
-Space or Enter for cut and O for the overlay. Several browsers can control the
-mixer at once, and each follows what the others do.
+source on air directly. **AUTO** does the same with a crossfade. **BLANK** makes
+the program black and silent (the overlay goes off with it); press it again to
+return. The keys are 1-9 and 0 (source 10) for preview, with Shift for program,
+Space or Enter for cut, A for auto, O for the overlay and B for blank. Several
+browsers can control the mixer at once, and each follows what the others do.
 
 - **Cuts are instant.** The program and preview sources are both received in
   full all the time, so a cut swaps them without connecting to anything (one
@@ -281,8 +284,24 @@ mixer at once, and each follows what the others do.
   the multiview's small ones. On a Pi 3 or 4, send the sources at 1080p30 or
   less, or use a Pi 5.
 
+**A Stream Deck-style keypad.** A 15-key Mirabox "StreamDock" keypad (sold as
+Streonor and others, USB ID 1500:3005) plugged into the PiNDI runs the mixer,
+no computer needed. Its keys, as seen from the front:
+
+| Row | Keys |
+| --- | --- |
+| Top | Sources 1-5 |
+| Middle | Sources 6-10 |
+| Bottom | Overlay, CUT, AUTO, BLANK, (unused) |
+
+A source key puts that source on preview. Each source key shows its label,
+framed red while on program and green while on preview, like the multiview;
+"no video" when the source isn't live. Overlay and BLANK light up while on. It
+can be plugged in and out at any time. `PINDI_MIXER_DECK=0` in
+`/etc/default/pindi` leaves it alone.
+
 The mixer can also be driven by the HTTP API (`POST /api/v1/mixer`, below),
-for example from Bitfocus Companion and a Stream Deck.
+for example from Bitfocus Companion and an Elgato Stream Deck.
 
 ### Outgoing streams
 
@@ -670,7 +689,7 @@ they trust (upload it in Device settings), or a network you trust.
 | `POST /api/v1/outputs/<n>/source` | `{"stream": "CAM 2", "source_ip": "", "backup": ""}` (any subset) | Switches output *n* live and saves it |
 | `GET /api/v1/outputs/<n>/thumb.jpg` | | Output *n*'s current picture (404 for the first few seconds) |
 | `GET /api/v1/inputs/<n>/stream.sdp` | | Input *n*'s SDP file, when it is sent as H.264 RTP |
-| `POST /api/v1/mixer` | `{"preview": 3, "program": 1, "cut": true, "overlay": "toggle"}` (any subset) | Mixer mode: sets preview and program, cuts, switches the overlay |
+| `POST /api/v1/mixer` | `{"preview": 3, "program": 1, "cut": true, "auto": true, "overlay": "toggle", "blank": "toggle"}` (any subset) | Mixer mode: sets preview and program, cuts or crossfades, switches the overlay and BLANK |
 | `POST /api/v1/identify` | `{"output": 1}` (0 = all) | Shows the name on the screen for 15 s |
 | `POST /api/v1/restart` | | Restarts video and outgoing streams |
 | `POST /api/v1/reboot` | | Reboots the device |
@@ -715,6 +734,7 @@ always works.
 | `/media/pindi/PiNDI/` | Recordings, while a USB drive is in |
 | `/run/pindi-usb/drive` | The recordings drive: device, file system, label, model, size |
 | `/etc/udev/rules.d/90-pindi-usb.rules` | A USB drive plugged in starts `pindi-usb@<partition>` |
+| `/etc/udev/rules.d/90-pindi-deck.rules` | A Stream Deck-style keypad (USB 1500:3005) is open to the player, for the mixer |
 | `/var/log/journal/` | The log, kept across power cuts (`/etc/systemd/journald.conf.d/pindi.conf`) |
 
 Services: `pindi` (splash and receiver), `pindi-sender` (outgoing streams),
