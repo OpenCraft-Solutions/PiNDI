@@ -1,6 +1,7 @@
 /* Mixer test without a Pi: the player (agent/player) with a fake NDI library (sources sending solid-colour frames)
  * and outputs backed by plain memory instead of DRM buffers. The main thread's display work does not run: frames
- * collect as "ready" in each output's pool, and the test reads them there.
+ * collect as "ready" in each output's pool, and the test reads them there. At the end, an output without a mixer
+ * role plays its own stream (receiver.c): switches, the backup, searching.
  * Every module is included here, as one unit, so the test can reach the player's internal (static) parts: a new
  * module goes in this list too. */
 #define main player_main
@@ -351,6 +352,35 @@ static int wait_for(struct output *o, int k, int ms)
         if (Y >= 0 && src_of(Y) == k)
             return (int)(now_ms() - t0);
         usleep(2000);
+    }
+    return -1;
+}
+
+/* Whether output n's status file (RUN_DIR/out<n>.status) has this line. */
+static bool status_has(int n, const char *line)
+{
+    char path[64], buf[2048] = "";
+    snprintf(path, sizeof path, RUN_DIR "/out%d.status", n);
+    FILE *f = fopen(path, "r");
+    if (f) {
+        buf[fread(buf, 1, sizeof buf - 1, f)] = 0;
+        fclose(f);
+    }
+    char want[256];
+    snprintf(want, sizeof want, "\n%s\n", line);
+    char text[2050];
+    snprintf(text, sizeof text, "\n%s", buf);
+    return strstr(text, want) != NULL;
+}
+
+/* Wait (up to ms) until output n's status file has this line: the time it took, or -1. */
+static int wait_status(int n, const char *line, int ms)
+{
+    uint64_t t0 = now_ms();
+    while (now_ms() - t0 < (uint64_t)ms) {
+        if (status_has(n, line))
+            return (int)(now_ms() - t0);
+        usleep(20000);
     }
     return -1;
 }
@@ -1027,6 +1057,43 @@ int main(void)
     }
 #undef LK
 
+    /* An output without a mixer role plays its own stream (receiver.c): it finds it and shows its frames, switches
+     * live (the web UI's switch file, the TV remote), falls back to its backup when the main stream is not there,
+     * and goes back to searching for a stream that is not on the network. */
+    struct output *R = &outs[3];
+    set_target(R, "CAM 1", "", "");
+    pthread_t rx_thr;
+    pthread_create(&rx_thr, NULL, receiver, R);
+    int rt = wait_for(R, 1, 10000);
+    CHECK(rt >= 0, "receiver: output 4 shows CAM 1 (after %d ms)", rt);
+    rt = wait_status(4, "state=playing", 2000);
+    CHECK(rt >= 0 && status_has(4, "source=HOSTA (CAM 1)"), "receiver: its status says playing HOSTA (CAM 1)");
+    write_file_atomic(CTL_DIR "/out4.source", "stream=CAM 2\nsource_ip=\nbackup=\n");
+    rt = wait_for(R, 2, 8000);
+    CHECK(rt >= 0, "receiver: a live switch to CAM 2 (after %d ms)", rt);
+    write_file_atomic(CTL_DIR "/out4.source", "stream=Not on the network\nsource_ip=\nbackup=CAM 1\n");
+    rt = wait_for(R, 1, 10000);
+    CHECK(rt >= 2500, "receiver: the backup (CAM 1) after the main stream had 3 s to appear (after %d ms)", rt);
+    CHECK(wait_status(4, "state=playing (backup)", 2000) >= 0, "receiver: its status says playing (backup)");
+    pthread_mutex_lock(&R->lock);
+    snprintf(R->rc_stream, sizeof R->rc_stream, "CAM 1");
+    snprintf(R->rc_ip, sizeof R->rc_ip, "10.0.0.1");
+    R->rc_backup[0] = 0;
+    R->rc_pending = true;
+    pthread_mutex_unlock(&R->lock);
+    rt = wait_status(4, "state=playing", 8000); /* the main stream now, not "playing (backup)" */
+    CHECK(rt >= 0 && status_has(4, "source=HOSTA (CAM 1)") && wait_for(R, 1, 3000) >= 0,
+          "receiver: the TV remote's switch to CAM 1 from 10.0.0.1 (after %d ms)", rt);
+    write_file_atomic(CTL_DIR "/out4.source", "stream=Not on the network\nsource_ip=\nbackup=\n");
+    rt = wait_status(4, "state=searching", 3000);
+    CHECK(rt >= 0, "receiver: a stream that is not there: searching (after %d ms)", rt);
+    take_frame(R, 100, 100, NULL); /* the last one before the switch */
+    usleep(500000);
+    CHECK(take_frame(R, 100, 100, NULL) < 0, "receiver: nothing new shown while searching");
+    write_file_atomic(CTL_DIR "/out4.source", "stream=CAM 2\nsource_ip=\nbackup=\n");
+    rt = wait_for(R, 2, 8000);
+    CHECK(rt >= 0, "receiver: and back to CAM 2 (after %d ms)", rt);
+
     /* Timing of the multiview's drawing. */
     uint64_t c0 = clock_us(CLOCK_MONOTONIC);
     struct mv_view tv = { .w = 480, .h = 270 };
@@ -1045,6 +1112,7 @@ int main(void)
     running = 0;
     pthread_join(mix.av_thr, NULL);
     pthread_join(mix.mv_thr, NULL);
+    pthread_join(rx_thr, NULL);
     printf("%s: %d failure%s\n", fails ? "FAILED" : "PASSED", fails, fails == 1 ? "" : "s");
     return fails != 0;
 }
