@@ -10,7 +10,9 @@ struct output;
 #define STORE(p, v) __atomic_store_n(&(p), (v), __ATOMIC_RELEASE)
 
 bool local_find(struct output *o, char *path, size_t n);
-int local_play(struct output *o, const char *path, uint64_t *switch_seen, NDIlib_find_instance_t find,
-                      bool audio_on, int stats_ms);
+
+/* local_play.c */
+int local_play(struct output *o, const char *path, uint64_t *switch_seen, NDIlib_find_instance_t find, bool audio_on,
+               int stats_ms);
 
 #endif
