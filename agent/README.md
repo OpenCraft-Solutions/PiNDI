@@ -257,7 +257,8 @@ with cuts only. Set it up on the dashboard's **Mixer** tab:
   program on output 1 and multiview on output 2.
 - **Overlay** (optional): a stream with an alpha channel (lower thirds, a
   logo), shown over the program when switched on, like an output's own
-  overlay. The multiview shows it over its preview and program views too.
+  overlay. The multiview's program view shows it too (its preview view, like
+  NDI PREVIEW, doesn't).
 - **Crossfade**: how long **AUTO** takes (0.5-3 s, 1 s by default).
 - **Frame rates**: the preview (its screens and NDI PREVIEW) at 30 pictures a
   second by default, 15, or as received; the multiview's small views at 15 by
@@ -289,8 +290,13 @@ browsers can control the mixer at once, and each follows what the others do.
   full all the time, so a cut swaps them without connecting to anything (one
   frame). Changing the preview connects to the new source, which takes a
   moment.
-- **The multiview costs little.** It uses the low-bandwidth stream every NDI
-  sender offers (typically 640×360).
+- **The multiview's program and preview views are NDI PROGRAM and PREVIEW.**
+  They are the very pictures those outputs send (with the overlay, a fade,
+  FREEZE, BLANK), made smaller, so they can't differ from what goes out. With
+  no one receiving an NDI output, or with the NDI outputs off, the picture is
+  still made the same way, just not sent.
+- **The multiview's small views cost little.** They use the low-bandwidth
+  stream every NDI sender offers (typically 640×360).
 - **Tally:** senders that show tally (cameras, NDI Tools, OBS) light red for
   program and green for preview. The overlay's sender is on program while the
   overlay is on, and if it is also one of the sources, its multiview tile is

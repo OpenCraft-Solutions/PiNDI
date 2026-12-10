@@ -150,7 +150,7 @@ static void f_perf(NDIlib_recv_instance_t p, NDIlib_recv_performance_t *t, NDIli
 }
 
 /* NDI outputs: what each sent last (luma at (100, 100) and (100, 540)), and how many. */
-struct fsend { char name[32]; int y_top, y_mid, frames, w, h, audio; };
+struct fsend { char name[32]; int y_top, y_mid, frames, w, h, audio; uint8_t *last; /* its last picture */ };
 static struct fsend fsends[4];
 static int nfsend;
 static NDIlib_send_instance_t f_send_create(const NDIlib_send_create_t *c)
@@ -183,6 +183,8 @@ static void f_send_video(NDIlib_send_instance_t p, const NDIlib_video_frame_v2_t
     f->y_top = v->p_data[(size_t)100 * v->line_stride_in_bytes + 100 * 2 + 1];
     f->y_mid = v->p_data[(size_t)540 * v->line_stride_in_bytes + 100 * 2 + 1];
     f->frames++;
+    if (v->xres == 1920 && v->yres == 1080 && v->line_stride_in_bytes == 3840 && (f->last || (f->last = malloc(NDI_OUT_SZ))))
+        memcpy(f->last, v->p_data, NDI_OUT_SZ);
     pthread_mutex_unlock(&flock);
 }
 static void f_send_audio(NDIlib_send_instance_t p, const NDIlib_audio_frame_v3_t *a)
@@ -384,8 +386,8 @@ int main(void)
     int t = wait_for(P, 1, 3000);
     CHECK(t >= 0, "program output shows source 1 (after %d ms)", t);
     usleep(2500000);
-    CHECK(ovl_receivers() == 0 && fsend_get("PROGRAM").frames == 0,
-          "no one receives NDI PROGRAM: the overlay not received for it, nothing sent");
+    CHECK(ovl_receivers() == 1 && fsend_get("PROGRAM").frames == 0, /* the multiview shows PROGRAM: its overlay */
+          "no one receives NDI PROGRAM: nothing sent (the overlay received for the multiview, %d)", ovl_receivers());
     fsend_conns = 1;
     uint64_t o0 = now_ms();
     while (!ovl_receivers() && now_ms() - o0 < 4000)
@@ -535,12 +537,36 @@ int main(void)
     CHECK(abs(got - want) <= 2, "overlay over the program view (Y %d, %d expected; %d without)", got, want, bg);
     bx = 480;
     bg = mv[(size_t)100 * 3840 + (size_t)bx * 2 + 1];
-    want = (bg * 55 + gY * 200 + 127) / 255;
     got = mv[(size_t)270 * 3840 + (size_t)bx * 2 + 1];
-    CHECK(abs(got - want) <= 2, "overlay over the preview view (Y %d, %d expected)", got, want);
+    CHECK(got == bg, "no overlay over the preview view, as on NDI PREVIEW (Y %d, %d above)", got, bg);
+    /* The large views are NDI PROGRAM's and PREVIEW's very pictures, made smaller: pixel for pixel (inside the
+     * border and above the label bar). */
+    static uint8_t half[960 * 540 * 2];
+    for (int b = 0; b < 2; b++) {
+        const char *nm = b ? "PROGRAM" : "PREVIEW";
+        uint8_t *sent = malloc(NDI_OUT_SZ);
+        pthread_mutex_lock(&flock);
+        bool have = false;
+        for (int i = 0; i < nfsend; i++)
+            if (!strcmp(fsends[i].name, nm) && fsends[i].last) {
+                memcpy(sent, fsends[i].last, NDI_OUT_SZ);
+                have = true;
+            }
+        pthread_mutex_unlock(&flock);
+        int diff = -1;
+        if (have) {
+            uyvy_scale(sent, 1920, 1080, 3840, half, 960, 540, 1920);
+            diff = 0;
+            for (int y = 8; y < 540 - 46; y++)
+                diff += memcmp(mv + (size_t)y * 3840 + (size_t)(b * 960 + 8) * 2, half + (size_t)y * 1920 + 16,
+                               (960 - 16) * 2) != 0;
+        }
+        free(sent);
+        CHECK(diff == 0, "multiview %s view = NDI %s's picture (%d rows differ)", nm, nm, diff);
+    }
     p = mv + (size_t)542 * 3840 + (size_t)(1536 + 100) * 2;
     CHECK(p[1] == 63 && p[2] == 240, "the overlay's own source (5) framed red (Y %d V %d)", p[1], p[2]);
-    CHECK(tally_of(3, NDIlib_recv_bandwidth_lowest, true) >= 1, "program tally to the overlay's sender");
+    CHECK(tally_of(3, NDIlib_recv_bandwidth_highest, true) >= 1, "program tally to the overlay's sender");
     ctl("program=2\npreview=1\noverlay=0\n");
     usleep(300000);
     take_frame(M, 0, 0, NULL);
@@ -551,7 +577,8 @@ int main(void)
     CHECK(got == bg, "overlay off: none over the program view (Y %d, %d above)", got, bg);
     p = mv + (size_t)542 * 3840 + (size_t)(1536 + 100) * 2;
     CHECK(p[1] == 60, "overlay off: source 5 framed grey again (Y %d)", p[1]);
-    CHECK(tally_of(3, NDIlib_recv_bandwidth_lowest, true) == 0, "overlay off: no program tally to its sender");
+    CHECK(tally_of(3, NDIlib_recv_bandwidth_lowest, true) == 0 && tally_of(3, NDIlib_recv_bandwidth_highest, true) == 0,
+          "overlay off: no program tally to its sender");
 
     /* BLANK: program black (and silent), no program tally; and back. */
     CHECK(wait_for(P, 2, 1000) >= 0, "program 2 before BLANK");
