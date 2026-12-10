@@ -6905,6 +6905,7 @@ static struct {
     uint64_t ctl_mtime, ctl_ino; /* CTL_DIR/mixer as last read (written by rename: a new inode each time) */
     int lvl_av[MIX_SRC], lvl_mv[MIX_SRC]; /* MS_*: what each thread sees of each source */
     bool visible[MIX_SRC];
+    bool fields[MIX_SRC]; /* sources that sent fields (interlaced): received as whole frames (atomic) */
     char vid[MIX_SRC][48];
     char published[1024];
 } mix = { .lock = PTHREAD_MUTEX_INITIALIZER };
@@ -7137,6 +7138,28 @@ struct mix_rx {
     bool held;                    /* send one only now and then) */
 };
 
+/* The colour format of the mixer's receivers of source k (1-based), where UYVY is shown: as the sender's codec
+ * gives it (UYVY, or UYVA with alpha: a plane after the picture, ignored), not converted. A source with alpha in
+ * UYVY_BGRA would come as BGRA, made RGB by the NDI library, then YUV again here: twice the work, each frame. That
+ * format gives fields of interlaced sources apart, though: those, once seen (mix_fields), as whole frames. */
+static NDIlib_recv_color_format_e mix_color(int k)
+{
+    return k >= 1 && k <= MIX_SRC && __atomic_load_n(&mix.fields[k - 1], __ATOMIC_RELAXED)
+               ? NDIlib_recv_color_format_UYVY_BGRA
+               : NDIlib_recv_color_format_fastest;
+}
+
+/* Frame v from source k is a field: noted, the receiver to be made again (frames). */
+static bool mix_fields(const NDIlib_video_frame_v2_t *v, int k)
+{
+    if (v->frame_format_type != NDIlib_frame_format_type_field_0 &&
+        v->frame_format_type != NDIlib_frame_format_type_field_1)
+        return false;
+    if (k >= 1 && k <= MIX_SRC && !__atomic_exchange_n(&mix.fields[k - 1], true, __ATOMIC_RELAXED))
+        LOG("mixer: source %d (%s): interlaced, received again as whole frames", k, mix_label(k));
+    return true;
+}
+
 static void mix_rx_close(struct mix_rx *r)
 {
     if (r->held)
@@ -7236,8 +7259,6 @@ static void *mix_av_thread(void *arg)
     /* The plane decides the pixel format, as in receiver(); BGRA (a source with alpha) can go on any plane. Only
      * NDI outputs: UYVY, what they send. */
     bool uniform = !na || A[0]->has_uyvy || A[0]->has_nv16;
-    NDIlib_recv_color_format_e color = uniform ? NDIlib_recv_color_format_UYVY_BGRA
-                                               : NDIlib_recv_color_format_BGRX_BGRA;
     uint8_t *ubuf = uniform ? malloc((size_t)1920 * 1080 * 2) : NULL;
     /* The crossfade (only where frames are made uniform): the old and the new program as UYVY, and their mix. */
     const size_t FSZ = (size_t)1920 * 1080 * 2;
@@ -7502,7 +7523,9 @@ static void *mix_av_thread(void *arg)
                 last_found = now;
                 char name[128];
                 snprintf(name, sizeof name, "PiNDI %s mixer %s", serial, s ? "B" : "A");
-                NDIlib_recv_create_v3_t rc = { .source_to_connect_to = *pick, .color_format = color,
+                NDIlib_recv_create_v3_t rc = { .source_to_connect_to = *pick,
+                                               .color_format = uniform ? mix_color(r->k)
+                                                                       : NDIlib_recv_color_format_BGRX_BGRA,
                                                .bandwidth = NDIlib_recv_bandwidth_highest,
                                                .allow_video_fields = false, .p_ndi_recv_name = name };
                 snprintf(r->src, sizeof r->src, "%s", pick->p_ndi_name);
@@ -7560,6 +7583,11 @@ static void *mix_av_thread(void *arg)
                 NDIlib_frame_type_e t = ndi->recv_capture_v3(r->recv, &v, prog ? &a : NULL, NULL, (uint32_t)wait);
                 uint64_t recv_us = clock_us(CLOCK_MONOTONIC);
                 now = now_ms();
+                if (t == NDIlib_frame_type_video && uniform && mix_fields(&v, r->k)) {
+                    ndi->recv_free_video_v2(r->recv, &v);
+                    mix_rx_close(r);
+                    break;
+                }
                 if (t == NDIlib_frame_type_video) {
                     if (!r->got)
                         LOG("mixer: source %d (%s): first frame after %llu ms (%dx%d)", r->k, mix_label(r->k),
@@ -8262,8 +8290,7 @@ static void *mix_mv_thread(void *arg)
                 last_found = now;
                 char name[128];
                 snprintf(name, sizeof name, "PiNDI %s multiview %d", serial, k + 1);
-                NDIlib_recv_create_v3_t rc = { .source_to_connect_to = *pick,
-                                               .color_format = NDIlib_recv_color_format_UYVY_BGRA,
+                NDIlib_recv_create_v3_t rc = { .source_to_connect_to = *pick, .color_format = mix_color(k + 1),
                                                .bandwidth = NDIlib_recv_bandwidth_lowest,
                                                .allow_video_fields = false, .p_ndi_recv_name = name };
                 r->recv = ndi->recv_create_v3(&rc);
@@ -8352,6 +8379,11 @@ static void *mix_mv_thread(void *arg)
                     if (ft == NDIlib_frame_type_none)
                         break;
                     continue;
+                }
+                if (mix_fields(&v, k + 1)) {
+                    ndi->recv_free_video_v2(r->recv, &v);
+                    mv_rx_close(r);
+                    break;
                 }
                 if (!r->got)
                     LOG("mixer: multiview: source %d: first frame after %llu ms (%dx%d)", k + 1,
