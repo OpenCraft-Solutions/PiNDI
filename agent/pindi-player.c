@@ -6485,11 +6485,18 @@ static void *ov_thread(void *arg)
     NDIlib_recv_instance_t recv = NULL;
     uint64_t find_created = 0, last_match = 0, last_alive = 0, recv_start = 0;
     bool got = false;
+    /* While the mixer's overlay is off (ov_mute), its pictures are not put on the plane: the newest is held,
+     * and put up as it goes on. */
+    NDIlib_video_frame_v2_t held;
+    bool holding = false;
     while (running) {
         uint64_t now = now_ms();
         if (__atomic_load_n(&o->ov_broken, __ATOMIC_RELAXED)) {
             ov_status(o, "off: this display cannot show it", "", "");
             if (recv) {
+                if (holding)
+                    ndi->recv_free_video_v2(recv, &held);
+                holding = false;
                 ndi->recv_destroy(recv);
                 recv = NULL;
             }
@@ -6548,14 +6555,23 @@ static void *ov_thread(void *arg)
             continue;
         }
         NDIlib_video_frame_v2_t v;
-        NDIlib_frame_type_e t = ndi->recv_capture_v3(recv, &v, NULL, NULL, 200);
+        NDIlib_frame_type_e t = ndi->recv_capture_v3(recv, &v, NULL, NULL, holding ? 20 : 200);
         now = now_ms();
+        bool mute = __atomic_load_n(&o->ov_mute, __ATOMIC_RELAXED);
+        if (holding && !mute) { /* on again: the newest picture up */
+            ov_post(o, &held);
+            ndi->recv_free_video_v2(recv, &held);
+            holding = false;
+        }
         if (t == NDIlib_frame_type_video) {
             if (!got)
                 LOG("overlay: output %d: first picture after %llu ms (%dx%d)", o->n,
                     (unsigned long long)(now - recv_start), v.xres, v.yres);
             got = true;
-            int r = ov_post(o, &v);
+            bool hold = mute && v.FourCC == NDIlib_FourCC_video_type_BGRA;
+            if (hold && holding)
+                ndi->recv_free_video_v2(recv, &held);
+            int r = hold ? OVP_SHOWN : ov_post(o, &v);
             char vid[64];
             snprintf(vid, sizeof vid, "%dx%d %.2f fps", v.xres, v.yres,
                      v.frame_rate_D ? (double)v.frame_rate_N / v.frame_rate_D : 0.0);
@@ -6565,19 +6581,30 @@ static void *ov_thread(void *arg)
             } else {
                 ov_status(o, "receiving", cur_src, vid);
             }
-            ndi->recv_free_video_v2(recv, &v);
+            if (hold) {
+                held = v;
+                holding = true;
+            } else {
+                ndi->recv_free_video_v2(recv, &v);
+            }
         }
         if (ndi->recv_get_no_connections(recv) > 0 && now > last_alive)
             last_alive = now;
         if (t == NDIlib_frame_type_error || (now > last_alive && now - last_alive > 3000)) {
             LOG("overlay: output %d: lost %s", o->n, cur_src);
+            if (holding)
+                ndi->recv_free_video_v2(recv, &held);
+            holding = false;
             ndi->recv_destroy(recv);
             recv = NULL;
             ov_lost(o);
         }
     }
-    if (recv)
+    if (recv) {
+        if (holding)
+            ndi->recv_free_video_v2(recv, &held);
         ndi->recv_destroy(recv);
+    }
     if (find)
         ndi->find_destroy(find);
     ov_lost(o);
@@ -6873,9 +6900,12 @@ static struct {
     unsigned trans;       /* the web UI's transition number, as last read: a new one asks for a crossfade */
     bool fade_req;        /* the last change of program is to crossfade (taken by mix_av_thread) */
     int fade_ms;          /* the crossfade's length (PINDI_MIXER_FADE_MS) */
+    int preview_fps;      /* the preview outputs and NDI PREVIEW: at most this many pictures a second (0: all) */
+    int thumb_fps;        /* the multiview's small views: pictures a second (its large ones: MV_FPS) */
     uint64_t ctl_mtime, ctl_ino; /* CTL_DIR/mixer as last read (written by rename: a new inode each time) */
     int lvl_av[MIX_SRC], lvl_mv[MIX_SRC]; /* MS_*: what each thread sees of each source */
     bool visible[MIX_SRC];
+    bool fields[MIX_SRC]; /* sources that sent fields (interlaced): received as whole frames (atomic) */
     char vid[MIX_SRC][48];
     char published[1024];
 } mix = { .lock = PTHREAD_MUTEX_INITIALIZER };
@@ -7108,6 +7138,28 @@ struct mix_rx {
     bool held;                    /* send one only now and then) */
 };
 
+/* The colour format of the mixer's receivers of source k (1-based), where UYVY is shown: as the sender's codec
+ * gives it (UYVY, or UYVA with alpha: a plane after the picture, ignored), not converted. A source with alpha in
+ * UYVY_BGRA would come as BGRA, made RGB by the NDI library, then YUV again here: twice the work, each frame. That
+ * format gives fields of interlaced sources apart, though: those, once seen (mix_fields), as whole frames. */
+static NDIlib_recv_color_format_e mix_color(int k)
+{
+    return k >= 1 && k <= MIX_SRC && __atomic_load_n(&mix.fields[k - 1], __ATOMIC_RELAXED)
+               ? NDIlib_recv_color_format_UYVY_BGRA
+               : NDIlib_recv_color_format_fastest;
+}
+
+/* Frame v from source k is a field: noted, the receiver to be made again (frames). */
+static bool mix_fields(const NDIlib_video_frame_v2_t *v, int k)
+{
+    if (v->frame_format_type != NDIlib_frame_format_type_field_0 &&
+        v->frame_format_type != NDIlib_frame_format_type_field_1)
+        return false;
+    if (k >= 1 && k <= MIX_SRC && !__atomic_exchange_n(&mix.fields[k - 1], true, __ATOMIC_RELAXED))
+        LOG("mixer: source %d (%s): interlaced, received again as whole frames", k, mix_label(k));
+    return true;
+}
+
 static void mix_rx_close(struct mix_rx *r)
 {
     if (r->held)
@@ -7207,8 +7259,6 @@ static void *mix_av_thread(void *arg)
     /* The plane decides the pixel format, as in receiver(); BGRA (a source with alpha) can go on any plane. Only
      * NDI outputs: UYVY, what they send. */
     bool uniform = !na || A[0]->has_uyvy || A[0]->has_nv16;
-    NDIlib_recv_color_format_e color = uniform ? NDIlib_recv_color_format_UYVY_BGRA
-                                               : NDIlib_recv_color_format_BGRX_BGRA;
     uint8_t *ubuf = uniform ? malloc((size_t)1920 * 1080 * 2) : NULL;
     /* The crossfade (only where frames are made uniform): the old and the new program as UYVY, and their mix. */
     const size_t FSZ = (size_t)1920 * 1080 * 2;
@@ -7216,7 +7266,7 @@ static void *mix_av_thread(void *arg)
     bool can_fade = fa && fb && fo;
     bool fading = false;
     int fade_from = -1, fade_k = 0;   /* the old program's receiver and source while fading */
-    uint64_t fade_t0 = 0, fade_post = 0;
+    uint64_t fade_t0 = 0, fade_post = 0, prev_post = 0;
     /* Blank: a black frame on the program outputs, in their format (UYVY, else 32-bit). */
     NDIlib_video_frame_v2_t black = { .xres = 1920, .yres = 1080, .frame_rate_N = 30, .frame_rate_D = 1,
                                       .picture_aspect_ratio = 16.0f / 9.0f, .timestamp = INT64_MAX,
@@ -7473,7 +7523,9 @@ static void *mix_av_thread(void *arg)
                 last_found = now;
                 char name[128];
                 snprintf(name, sizeof name, "PiNDI %s mixer %s", serial, s ? "B" : "A");
-                NDIlib_recv_create_v3_t rc = { .source_to_connect_to = *pick, .color_format = color,
+                NDIlib_recv_create_v3_t rc = { .source_to_connect_to = *pick,
+                                               .color_format = uniform ? mix_color(r->k)
+                                                                       : NDIlib_recv_color_format_BGRX_BGRA,
                                                .bandwidth = NDIlib_recv_bandwidth_highest,
                                                .allow_video_fields = false, .p_ndi_recv_name = name };
                 snprintf(r->src, sizeof r->src, "%s", pick->p_ndi_name);
@@ -7531,6 +7583,11 @@ static void *mix_av_thread(void *arg)
                 NDIlib_frame_type_e t = ndi->recv_capture_v3(r->recv, &v, prog ? &a : NULL, NULL, (uint32_t)wait);
                 uint64_t recv_us = clock_us(CLOCK_MONOTONIC);
                 now = now_ms();
+                if (t == NDIlib_frame_type_video && uniform && mix_fields(&v, r->k)) {
+                    ndi->recv_free_video_v2(r->recv, &v);
+                    mix_rx_close(r);
+                    break;
+                }
                 if (t == NDIlib_frame_type_video) {
                     if (!r->got)
                         LOG("mixer: source %d (%s): first frame after %llu ms (%dx%d)", r->k, mix_label(r->k),
@@ -7541,9 +7598,10 @@ static void *mix_av_thread(void *arg)
                         mix_post(P, np, &v, ubuf, uniform, recv_us);
                         mix_ndi_video(NP, &v, NULL, noy, noa, false, now);
                     }
-                    if (r == vr) {
-                        mix_post(V, nv, &v, ubuf, uniform, recv_us);
+                    if (r == vr && (!mix.preview_fps || now - prev_post >= (uint64_t)(1000 / mix.preview_fps - 3))) {
+                        mix_post(V, nv, &v, ubuf, uniform, recv_us); /* 30 a second of 60p: every other one */
                         mix_ndi_video(NV, &v, NULL, NULL, NULL, false, now);
+                        prev_post = now;
                     }
                     if (r->held) /* kept: the newest only */
                         ndi->recv_free_video_v2(r->recv, &r->last);
@@ -8066,11 +8124,23 @@ static void mv_compose(uint8_t *cv, struct mv_view *vw, FT_Face f, bool big, con
 struct mv_rx {
     NDIlib_recv_instance_t recv;
     char src[256];
+    NDIlib_video_frame_v2_t last; /* the newest picture, held until the next (when held) */
+    bool held, new_tile, new_big; /* new_*: not yet in its small view / a large view */
     bool got;
     uint64_t start, alive, frame;
     int tally; /* -1: not told yet */
     int lvl;   /* MS_* as published */
 };
+
+/* The multiview's receiver r closed, with the picture it holds. */
+static void mv_rx_close(struct mv_rx *r)
+{
+    if (r->held)
+        ndi->recv_free_video_v2(r->recv, &r->last);
+    r->held = false;
+    ndi->recv_destroy(r->recv);
+    r->recv = NULL;
+}
 
 static void *mix_mv_thread(void *arg)
 {
@@ -8125,7 +8195,8 @@ static void *mix_mv_thread(void *arg)
     uint8_t *gy = *mix.ovl ? malloc((size_t)gw * gh * 2) : NULL, *ga = *mix.ovl ? malloc((size_t)gw * gh) : NULL;
     bool ghas = false, ovl_shown = false, g_noalpha_logged = false;
     NDIlib_find_instance_t find = NULL;
-    uint64_t find_created = 0, last_list = 0, last_sources = 0, next_tick = 0, last_post = 0, last_found = 0;
+    uint64_t find_created = 0, last_list = 0, last_sources = 0, next_tick = 0, next_tiles = 0, last_post = 0,
+             last_found = 0;
     bool was_usable = false;
 
     while (running && ok) {
@@ -8147,8 +8218,7 @@ static void *mix_mv_thread(void *arg)
         if (!usable) { /* no monitor: receive nothing (the sources' list is still kept for the web UI) */
             for (int k = 0; k < MIX_SRC; k++)
                 if (rx[k].recv) {
-                    ndi->recv_destroy(rx[k].recv);
-                    rx[k].recv = NULL;
+                    mv_rx_close(&rx[k]);
                     rx[k].lvl = MS_NOTFOUND;
                     mix_source_state(false, k + 1, MS_NOTFOUND, NULL);
                 }
@@ -8220,8 +8290,7 @@ static void *mix_mv_thread(void *arg)
                 last_found = now;
                 char name[128];
                 snprintf(name, sizeof name, "PiNDI %s multiview %d", serial, k + 1);
-                NDIlib_recv_create_v3_t rc = { .source_to_connect_to = *pick,
-                                               .color_format = NDIlib_recv_color_format_UYVY_BGRA,
+                NDIlib_recv_create_v3_t rc = { .source_to_connect_to = *pick, .color_format = mix_color(k + 1),
                                                .bandwidth = NDIlib_recv_bandwidth_lowest,
                                                .allow_video_fields = false, .p_ndi_recv_name = name };
                 r->recv = ndi->recv_create_v3(&rc);
@@ -8288,7 +8357,7 @@ static void *mix_mv_thread(void *arg)
                         ((rx[k].recv && grx.recv && !strcasecmp(rx[k].src, grx.src)) ||
                          (!strcasecmp(mix.src[k].stream, mix.ovl) && !strcmp(mix.src[k].ip, mix.ovl_ip)));
 
-        /* New pictures: each into its tile and large views. Tally to the senders. */
+        /* New pictures: the newest of each source kept, for the drawing below. Tally to the senders. */
         for (int k = 0; k < MIX_SRC; k++) {
             struct mv_rx *r = &rx[k];
             if (!r->recv)
@@ -8311,20 +8380,20 @@ static void *mix_mv_thread(void *arg)
                         break;
                     continue;
                 }
+                if (mix_fields(&v, k + 1)) {
+                    ndi->recv_free_video_v2(r->recv, &v);
+                    mv_rx_close(r);
+                    break;
+                }
                 if (!r->got)
                     LOG("mixer: multiview: source %d: first frame after %llu ms (%dx%d)", k + 1,
                         (unsigned long long)(now - r->start), v.xres, v.yres);
-                bool shown = mv_take(&vw[2 + k], &v);
-                for (int b = 0; b < 2; b++)
-                    if (vw[b].k == k + 1 && !(b == 1 && frozen))
-                        mv_take(&vw[b], &v);
-                ndi->recv_free_video_v2(r->recv, &v);
+                if (r->held)
+                    ndi->recv_free_video_v2(r->recv, &r->last);
+                r->last = v;
+                r->held = r->new_tile = r->new_big = true;
                 r->got = true;
                 r->frame = r->alive = now;
-                if (shown && r->lvl != MS_LIVE) {
-                    r->lvl = MS_LIVE;
-                    mix_source_state(false, k + 1, MS_LIVE, NULL);
-                }
             }
             int conns = ndi->recv_get_no_connections(r->recv);
             if (conns > 0 && now > r->alive)
@@ -8335,8 +8404,7 @@ static void *mix_mv_thread(void *arg)
             }
             if (now > r->alive && now - r->alive > 3000) {
                 LOG("mixer: multiview: source %d: lost %s", k + 1, r->src);
-                ndi->recv_destroy(r->recv);
-                r->recv = NULL;
+                mv_rx_close(r);
                 r->lvl = MS_NOTFOUND;
                 mix_source_state(false, k + 1, MS_NOTFOUND, NULL);
             }
@@ -8400,6 +8468,30 @@ static void *mix_mv_thread(void *arg)
         }
         next_tick = now + 1000 / MV_FPS;
 
+        /* The newest pictures into the views: the large ones at every tick, the small ones at thumb_fps (half a
+         * tick early, so 15 is every other tick). */
+        bool tiles_due = now >= next_tiles;
+        if (tiles_due)
+            next_tiles = now + 1000 / mix.thumb_fps - 1000 / MV_FPS / 2;
+        for (int k = 0; k < MIX_SRC; k++) {
+            struct mv_rx *r = &rx[k];
+            if (!r->held)
+                continue;
+            if (tiles_due && r->new_tile) {
+                r->new_tile = false;
+                if (mv_take(&vw[2 + k], &r->last) && r->lvl != MS_LIVE) {
+                    r->lvl = MS_LIVE;
+                    mix_source_state(false, k + 1, MS_LIVE, NULL);
+                }
+            }
+            if (r->new_big) {
+                r->new_big = false;
+                for (int b = 0; b < 2; b++)
+                    if (vw[b].k == k + 1 && !(b == 1 && frozen))
+                        mv_take(&vw[b], &r->last);
+            }
+        }
+
         /* Onto the canvas: the views whose picture or labels changed. */
         bool changed = false;
         pthread_mutex_lock(&mix.lock);
@@ -8460,7 +8552,7 @@ static void *mix_mv_thread(void *arg)
     }
     for (int k = 0; k < MIX_SRC; k++)
         if (rx[k].recv)
-            ndi->recv_destroy(rx[k].recv);
+            mv_rx_close(&rx[k]);
     if (grx.recv)
         ndi->recv_destroy(grx.recv);
     free(gy);
@@ -9217,7 +9309,7 @@ static void configure_mixer(void)
         snprintf(key, sizeof key, "PINDI_MIXER_NDI_%s", ndi_names[i]);
         snprintf(mix.ndi[i].name, sizeof mix.ndi[i].name, "%s", ndi_names[i]);
         mix.ndi[i].on = mix.on && strcmp(cfg(key, "1"), "0");
-        mix.ndi[i].max_fps = i == 1 ? 30 : 0; /* PREVIEW: a confidence picture, half the compression */
+        mix.ndi[i].max_fps = 0; /* PREVIEW: mix.preview_fps, below */
         nndi += mix.ndi[i].on;
     }
     if (mix.on && (!nsrc || (!roles && !nndi))) {
@@ -9239,6 +9331,14 @@ static void configure_mixer(void)
     mix.fade_ms = atoi(cfg("PINDI_MIXER_FADE_MS", "1000"));
     if (mix.fade_ms < 0 || mix.fade_ms > 5000)
         mix.fade_ms = 1000;
+    /* The preview and the multiview's small views are for the operator: fewer pictures a second, less work. */
+    mix.preview_fps = atoi(cfg("PINDI_MIXER_PREVIEW_FPS", "30"));
+    if (mix.preview_fps < 0 || mix.preview_fps > 60)
+        mix.preview_fps = 30;
+    mix.ndi[1].max_fps = mix.preview_fps;
+    mix.thumb_fps = atoi(cfg("PINDI_MIXER_THUMB_FPS", "15"));
+    if (mix.thumb_fps < 1 || mix.thumb_fps > MV_FPS)
+        mix.thumb_fps = 15;
     for (int i = 0; i < nout; i++) {
         struct output *o = &outs[i];
         if (o->mix_role == MIX_NONE)

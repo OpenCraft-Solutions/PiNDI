@@ -586,6 +586,15 @@ int main(void)
     usleep(1000000);
     int pv = fsend_get("PREVIEW").frames - pv0, pg = fsend_get("PROGRAM").frames - pg0;
     CHECK(pv >= 25 && pv <= 34 && pg >= 50, "NDI PREVIEW at most 30 fps (%d in 1 s), PROGRAM in full (%d)", pv, pg);
+    mix.preview_fps = mix.ndi[1].max_fps = 15; /* PINDI_MIXER_PREVIEW_FPS=15 */
+    pv0 = fsend_get("PREVIEW").frames;
+    int vf = 0;
+    for (uint64_t t0 = now_ms(); now_ms() - t0 < 1000; usleep(2000))
+        vf += take_frame(V, 10, 10, NULL) >= 0;
+    pv = fsend_get("PREVIEW").frames - pv0;
+    CHECK(vf >= 12 && vf <= 17 && pv >= 12 && pv <= 17, "preview at 15 fps: the preview output %d in 1 s, NDI PREVIEW %d",
+          vf, pv);
+    mix.preview_fps = mix.ndi[1].max_fps = 30;
 
     /* FREEZE: the program outputs keep their picture while the source goes on (sound too); a cut ends it. */
     ctl("program=2\npreview=1\noverlay=0\nblank=0\nfreeze=0\n");
