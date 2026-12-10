@@ -2138,7 +2138,8 @@ def mixer_settings_html(hidden, outs, srcs):
         'is the source a cut puts on air next; the multiview shows every source in a grid (from their '
         'low-bandwidth streams), the program framed in red and the preview in green. An output with a mixer role '
         'ignores its own stream settings; one without plays its own stream as usual. A cut is instant: program and '
-        'preview are both received in full all the time. Saving restarts the player.</p></details>'
+        'preview are both received in full all the time. Saving switches on the outputs given a role, and '
+        'restarts the player.</p></details>'
         '<button>Save mixer</button></form></section>' % (
             " on" if st["on"] else "", "on" if st["on"] else "off", status, hidden, " checked" if cfg["on"] else "",
             rows, "".join('<option value="%s">%s</option>' % (esc(x["stream"]), esc(x["name"])) for x in srcs),
@@ -3735,6 +3736,8 @@ def act_mixer(form):
             return ("err", "Invalid mixer role for output %d." % n)
         roles[n] = role
         updates["PINDI_OUT%d_MIXER" % n] = role
+        if on and role:  # a disabled output shows nothing, mixer or not: a role switches it on
+            updates["PINDI_OUT%d_ENABLED" % n] = ""
     if on and not used:
         return ("err", "Set up at least one source for the mixer (or switch mixer mode off).")
     if on and not any(roles.values()):
