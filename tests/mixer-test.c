@@ -8,6 +8,7 @@
 #include <assert.h>
 
 /* ---- fake NDI */
+static int src_of(int Y);
 #define NSRC 4
 static NDIlib_source_t fsrc[NSRC] = {
     { .p_ndi_name = "HOSTA (CAM 1)", .p_url_address = "10.0.0.1:5961" },
@@ -24,6 +25,7 @@ struct frecv {
     uint64_t next;
     NDIlib_tally_t tally;
     bool alive;
+    bool ovl; /* the overlay's receiver for NDI PROGRAM (not counted with the sources') */
     uint8_t *buf;
 };
 static pthread_mutex_t flock = PTHREAD_MUTEX_INITIALIZER;
@@ -44,12 +46,13 @@ static NDIlib_recv_instance_t f_recv_create(const NDIlib_recv_create_v3_t *c)
             r->src = i;
     r->bw = c->bandwidth;
     r->alive = true;
+    r->ovl = c->p_ndi_recv_name && strstr(c->p_ndi_recv_name, "overlay");
     pthread_mutex_lock(&flock);
     r->id = nfrecv;
     frecvs[nfrecv++] = r;
     if (r->bw == NDIlib_recv_bandwidth_lowest)
         n_created_low++;
-    else
+    else if (!r->ovl)
         n_created_full++;
     pthread_mutex_unlock(&flock);
     return (NDIlib_recv_instance_t)r;
@@ -86,7 +89,7 @@ static NDIlib_frame_type_e f_capture(NDIlib_recv_instance_t p, NDIlib_video_fram
     v->frame_rate_D = 1001;
     v->picture_aspect_ratio = 16.0f / 9;
     v->timestamp = INT64_MAX;
-    bool bgra = (low && r->src == 3) || still;
+    bool bgra = r->src == 3 || still; /* the lower thirds: BGRA with alpha, at any quality */
     v->FourCC = bgra ? NDIlib_FourCC_video_type_BGRA : NDIlib_FourCC_video_type_UYVY;
     v->line_stride_in_bytes = v->xres * (bgra ? 4 : 2);
     uint8_t *b = malloc((size_t)v->line_stride_in_bytes * v->yres);
@@ -132,6 +135,59 @@ static void f_perf(NDIlib_recv_instance_t p, NDIlib_recv_performance_t *t, NDIli
     (void)p;
     memset(t, 0, sizeof *t);
     memset(d, 0, sizeof *d);
+}
+
+/* NDI outputs: what each sent last (luma at (100, 100) and (100, 540)), and how many. */
+struct fsend { char name[32]; int y_top, y_mid, frames, w, h, audio; };
+static struct fsend fsends[4];
+static int nfsend;
+static NDIlib_send_instance_t f_send_create(const NDIlib_send_create_t *c)
+{
+    pthread_mutex_lock(&flock);
+    struct fsend *f = &fsends[nfsend++];
+    snprintf(f->name, sizeof f->name, "%s", c->p_ndi_name);
+    f->y_top = f->y_mid = -1;
+    pthread_mutex_unlock(&flock);
+    return (NDIlib_send_instance_t)f;
+}
+static void f_send_destroy(NDIlib_send_instance_t p) { (void)p; }
+static int f_send_conns(NDIlib_send_instance_t p, uint32_t ms) { (void)p; (void)ms; return 1; }
+static void f_send_video(NDIlib_send_instance_t p, const NDIlib_video_frame_v2_t *v)
+{
+    struct fsend *f = (struct fsend *)p;
+    pthread_mutex_lock(&flock);
+    f->w = v->xres;
+    f->h = v->yres;
+    f->y_top = v->p_data[(size_t)100 * v->line_stride_in_bytes + 100 * 2 + 1];
+    f->y_mid = v->p_data[(size_t)540 * v->line_stride_in_bytes + 100 * 2 + 1];
+    f->frames++;
+    pthread_mutex_unlock(&flock);
+}
+static void f_send_audio(NDIlib_send_instance_t p, const NDIlib_audio_frame_v3_t *a)
+{
+    (void)a;
+    ((struct fsend *)p)->audio++;
+}
+static struct fsend fsend_get(const char *name)
+{
+    struct fsend r = { .y_top = -1, .y_mid = -1 };
+    pthread_mutex_lock(&flock);
+    for (int i = 0; i < nfsend; i++)
+        if (!strcmp(fsends[i].name, name))
+            r = fsends[i];
+    pthread_mutex_unlock(&flock);
+    return r;
+}
+/* Wait (up to ms) for NDI output name to send a picture of source k: the time it took, or -1. */
+static int wait_send(const char *name, int k, int ms)
+{
+    uint64_t t0 = now_ms();
+    while (now_ms() - t0 < (uint64_t)ms) {
+        if (src_of(fsend_get(name).y_top) == k)
+            return (int)(now_ms() - t0);
+        usleep(2000);
+    }
+    return -1;
 }
 
 static NDIlib_v6 fake;
@@ -254,6 +310,11 @@ int main(void)
     fake.recv_set_tally = f_set_tally;
     fake.recv_get_no_connections = f_conns;
     fake.recv_get_performance = f_perf;
+    fake.send_create = f_send_create;
+    fake.send_destroy = f_send_destroy;
+    fake.send_get_no_connections = f_send_conns;
+    fake.send_send_video_v2 = f_send_video;
+    fake.send_send_audio_v3 = f_send_audio;
     ndi = &fake;
     snprintf(serial, sizeof serial, "TEST");
     mkdir(RUN_DIR, 0755);
@@ -295,9 +356,17 @@ int main(void)
 
     mix_start();
     CHECK(mix.av_started && mix.mv_started, "threads started");
+    CHECK(nfsend == 3 && mix.ndi[0].started && mix.ndi[1].started && mix.ndi[2].started,
+          "NDI outputs PROGRAM, PREVIEW, MULTIVIEW (%d)", nfsend);
 
     int t = wait_for(P, 1, 3000);
     CHECK(t >= 0, "program output shows source 1 (after %d ms)", t);
+    t = wait_send("PROGRAM", 1, 2000);
+    CHECK(t >= 0, "NDI PROGRAM sends source 1 (after %d ms)", t);
+    t = wait_send("PREVIEW", 2, 2000);
+    CHECK(t >= 0, "NDI PREVIEW sends source 2 (after %d ms)", t);
+    struct fsend fs = fsend_get("PROGRAM");
+    CHECK(fs.w == 1920 && fs.h == 1080, "NDI PROGRAM: 1920x1080 (%dx%d)", fs.w, fs.h);
     t = wait_for(V, 2, 3000);
     CHECK(t >= 0, "preview output shows source 2 (after %d ms)", t);
     usleep(300000);
@@ -315,6 +384,9 @@ int main(void)
     CHECK(t >= 0 && t <= 60, "cut: program shows source 2 after %d ms (<= 60: one pass plus a frame)", t);
     t = wait_for(V, 1, 2000);
     CHECK(t >= 0, "cut: preview shows source 1");
+    t = wait_send("PROGRAM", 2, 500);
+    CHECK(t >= 0 && t <= 60, "cut: NDI PROGRAM sends source 2 after %d ms", t);
+    CHECK(wait_send("PREVIEW", 1, 500) >= 0, "cut: NDI PREVIEW sends source 1");
     CHECK(n_created_full == full, "cut: no new receiver (%d made in all)", n_created_full);
     usleep(100000);
     CHECK(tally_of(1, NDIlib_recv_bandwidth_highest, true) == 1 && tally_of(0, NDIlib_recv_bandwidth_highest, false) == 1,
@@ -342,7 +414,7 @@ int main(void)
     int live = 0;
     pthread_mutex_lock(&flock);
     for (int i = 0; i < nfrecv; i++)
-        live += frecvs[i]->alive && frecvs[i]->bw != NDIlib_recv_bandwidth_lowest;
+        live += frecvs[i]->alive && frecvs[i]->bw != NDIlib_recv_bandwidth_lowest && !frecvs[i]->ovl;
     pthread_mutex_unlock(&flock);
     CHECK(live == 1, "program = preview: one full receiver (%d)", live);
 
@@ -459,6 +531,11 @@ int main(void)
             Yb = y;
     }
     CHECK(Yb == 16, "BLANK: program black (Y %d)", Yb);
+    CHECK(fsend_get("PROGRAM").y_top == 16, "BLANK: NDI PROGRAM black (Y %d)", fsend_get("PROGRAM").y_top);
+    int fr0 = fsend_get("PROGRAM").frames;
+    usleep(500000);
+    CHECK(fsend_get("PROGRAM").frames - fr0 >= 2, "BLANK: NDI PROGRAM sends black again while still (%d in 0.5 s)",
+          fsend_get("PROGRAM").frames - fr0);
     CHECK(__atomic_load_n(&P->ov_mute, __ATOMIC_RELAXED), "BLANK: overlay off with it");
     CHECK(tally_of(1, NDIlib_recv_bandwidth_highest, true) == 0, "BLANK: no program tally");
     st[0] = 0;
@@ -471,6 +548,21 @@ int main(void)
     t = wait_for(P, 2, 500);
     CHECK(t >= 0 && t <= 60, "BLANK off: program 2 again after %d ms", t);
     CHECK(tally_of(1, NDIlib_recv_bandwidth_highest, true) == 1, "BLANK off: program tally again");
+
+    /* The overlay over NDI PROGRAM (the displays have it on a plane of their own). */
+    ctl("program=2\npreview=1\noverlay=1\nblank=0\n");
+    usleep(400000);
+    fs = fsend_get("PROGRAM");
+    CHECK(src_of(fs.y_top) == 2 && fs.y_mid != fs.y_top && fs.y_mid > 0,
+          "overlay on: over NDI PROGRAM's middle third (Y %d, %d above)", fs.y_mid, fs.y_top);
+    fs = fsend_get("PREVIEW");
+    CHECK(fs.y_mid == fs.y_top, "overlay on: not over NDI PREVIEW (Y %d, %d)", fs.y_mid, fs.y_top);
+    ctl("program=2\npreview=1\noverlay=0\nblank=0\n");
+    usleep(300000);
+    fs = fsend_get("PROGRAM");
+    CHECK(fs.y_mid == fs.y_top, "overlay off: none over NDI PROGRAM (Y %d, %d)", fs.y_mid, fs.y_top);
+    fs = fsend_get("MULTIVIEW");
+    CHECK(fs.frames > 10 && fs.w == 1920, "NDI MULTIVIEW sends (%d pictures)", fs.frames);
 
     /* AUTO: a new transition number crossfades to the new program over PINDI_MIXER_FADE_MS (1 s). */
     ctl("program=1\npreview=2\noverlay=0\nblank=0\ntrans=1\n");

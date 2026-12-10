@@ -259,6 +259,13 @@ with cuts only. Set it up on the dashboard's **Mixer** tab:
   logo), shown over the program when switched on, like an output's own
   overlay. The multiview shows it over its preview and program views too.
 - **Crossfade**: how long **AUTO** takes (0.5-3 s, 1 s by default).
+- **NDI outputs** (all on by default): the mixer sends **PROGRAM** (with the
+  overlay and the sound), **PREVIEW** and **MULTIVIEW** on the network as NDI
+  sources named `<device> (PROGRAM)` and so on, for a recorder, a stream (OBS,
+  vMix) or another PiNDI. Each is 1920×1080. It is compressed only while
+  something receives it, which costs CPU: on a Pi 5, receive one or two of them
+  at a time. With the NDI outputs on, the mixer runs even without a display
+  role, as a switcher with no screens.
 
 Saving restarts the player. Then open **Open the mixer**, or go to
 `https://<device>/mixer`. Signing in there returns to the mixer. Click a
@@ -281,7 +288,7 @@ browsers can control the mixer at once, and each follows what the others do.
   framed red.
 - **Sound** follows the program.
 - Program and preview together cost about as much as two full streams, plus
-  the multiview's small ones. On a Pi 3 or 4, send the sources at 1080p30 or
+  the multiview's small ones, plus the NDI outputs that are received. On a Pi 3 or 4, send the sources at 1080p30 or
   less, or use a Pi 5.
 
 **A Stream Deck-style keypad.** A 15-key Mirabox "StreamDock" keypad (sold as
