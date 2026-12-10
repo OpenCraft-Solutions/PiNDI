@@ -6602,6 +6602,13 @@ static void *ov_thread(void *arg)
                 ov_status(o, "receiving", cur_src, vid);
             }
         }
+        if (holding && posted && !mute) { /* taken off the plane (the overlay was off, a splash, new buffers) */
+            pthread_mutex_lock(&o->lock);
+            bool none = o->ov_ready < 0 && o->ov_queued < 0 && o->ov_scanout < 0;
+            pthread_mutex_unlock(&o->lock);
+            if (none) /* up again: a sender of still graphics may send nothing new */
+                posted = false;
+        }
         if (holding && !posted && !mute) /* again later if the plane wasn't ready */
             posted = ov_post(o, &held) != OVP_DROP;
         if (holding && wanted && !shared && now - last_share >= (uint64_t)mix_ovl_ms()) { /* NDI PROGRAM: 30 a second at most */
