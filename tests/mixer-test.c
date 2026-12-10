@@ -591,6 +591,31 @@ int main(void)
     usleep(300000);
     fs = fsend_get("PROGRAM");
     CHECK(fs.y_mid == fs.y_top, "overlay off: none over NDI PROGRAM (Y %d, %d)", fs.y_mid, fs.y_top);
+
+    /* With a program display that receives the overlay (its overlay thread, played here), NDI PROGRAM takes its
+     * pictures: no receiver of its own. */
+    CHECK(mix_ovl_out == P, "the program display's overlay receiver feeds NDI PROGRAM");
+    P->ov_thr_started = true;
+    ctl("program=2\npreview=1\noverlay=1\nblank=0\n");
+    int ovr = -1;
+    for (uint64_t t0 = now_ms(); now_ms() - t0 < 1000 && !__atomic_load_n(&mix.ovl_want, __ATOMIC_RELAXED);)
+        usleep(10000);
+    usleep(100000);
+    ovr = ovl_receivers();
+    struct frecv lt = { .src = 3, .bw = NDIlib_recv_bandwidth_highest };
+    NDIlib_video_frame_v2_t lv;
+    f_capture((NDIlib_recv_instance_t)&lt, &lv, NULL, NULL, 0); /* a lower third, 1920x1080 BGRA */
+    mix_ovl_put(&lv);
+    f_free_video(NULL, &lv);
+    usleep(300000);
+    fs = fsend_get("PROGRAM");
+    CHECK(__atomic_load_n(&mix.ovl_want, __ATOMIC_RELAXED) && ovr == 0 && src_of(fs.y_top) == 2 &&
+              fs.y_mid != fs.y_top,
+          "shared overlay: over NDI PROGRAM (Y %d, %d above), %d receivers of its own", fs.y_mid, fs.y_top, ovr);
+    ctl("program=2\npreview=1\noverlay=0\nblank=0\n");
+    usleep(200000);
+    CHECK(!__atomic_load_n(&mix.ovl_want, __ATOMIC_RELAXED), "shared overlay: not wanted while off");
+    P->ov_thr_started = false;
     fs = fsend_get("MULTIVIEW");
     CHECK(fs.frames > 10 && fs.w == 1920, "NDI MULTIVIEW sends (%d pictures)", fs.frames);
     int pv0 = fsend_get("PREVIEW").frames, pg0 = fsend_get("PROGRAM").frames;

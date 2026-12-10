@@ -6474,6 +6474,10 @@ static void ov_status(struct output *o, const char *state, const char *src, cons
     write_file_atomic(path, buf);
 }
 
+static struct output *mix_ovl_out; /* the program display whose overlay receiver feeds NDI PROGRAM, if any */
+static bool mix_ovl_wanted(const struct output *o);
+static void mix_ovl_put(const NDIlib_video_frame_v2_t *v);
+
 static void *ov_thread(void *arg)
 {
     struct output *o = arg;
@@ -6485,10 +6489,12 @@ static void *ov_thread(void *arg)
     NDIlib_recv_instance_t recv = NULL;
     uint64_t find_created = 0, last_match = 0, last_alive = 0, recv_start = 0;
     bool got = false;
-    /* While the mixer's overlay is off (ov_mute), its pictures are not put on the plane: the newest is held,
-     * and put up as it goes on. */
+    /* The newest picture is held: put on the plane at once, or while the mixer's overlay is off (ov_mute) as
+     * it goes on. The mixer's NDI PROGRAM takes it from here too (mix_ovl_put), so the stream is received in
+     * full once. */
     NDIlib_video_frame_v2_t held;
-    bool holding = false;
+    bool holding = false, posted = false, shared = false, was_wanted = false;
+    uint64_t last_share = 0;
     while (running) {
         uint64_t now = now_ms();
         if (__atomic_load_n(&o->ov_broken, __ATOMIC_RELAXED)) {
@@ -6555,38 +6561,44 @@ static void *ov_thread(void *arg)
             continue;
         }
         NDIlib_video_frame_v2_t v;
-        NDIlib_frame_type_e t = ndi->recv_capture_v3(recv, &v, NULL, NULL, holding ? 20 : 200);
+        bool pending = holding && !posted && !__atomic_load_n(&o->ov_mute, __ATOMIC_RELAXED);
+        NDIlib_frame_type_e t = ndi->recv_capture_v3(recv, &v, NULL, NULL, pending || o == mix_ovl_out ? 30 : 200);
         now = now_ms();
         bool mute = __atomic_load_n(&o->ov_mute, __ATOMIC_RELAXED);
-        if (holding && !mute) { /* on again: the newest picture up */
-            ov_post(o, &held);
-            ndi->recv_free_video_v2(recv, &held);
-            holding = false;
-        }
+        bool wanted = mix_ovl_wanted(o);
+        if (wanted && !was_wanted) /* NDI PROGRAM wants it again: the picture held, at once */
+            shared = false;
+        was_wanted = wanted;
         if (t == NDIlib_frame_type_video) {
             if (!got)
                 LOG("overlay: output %d: first picture after %llu ms (%dx%d)", o->n,
                     (unsigned long long)(now - recv_start), v.xres, v.yres);
             got = true;
-            bool hold = mute && v.FourCC == NDIlib_FourCC_video_type_BGRA;
-            if (hold && holding)
-                ndi->recv_free_video_v2(recv, &held);
-            int r = hold ? OVP_SHOWN : ov_post(o, &v);
             char vid[64];
             snprintf(vid, sizeof vid, "%dx%d %.2f fps", v.xres, v.yres,
                      v.frame_rate_D ? (double)v.frame_rate_N / v.frame_rate_D : 0.0);
-            if (r == OVP_NOALPHA) {
+            if (holding)
+                ndi->recv_free_video_v2(recv, &held);
+            holding = false;
+            if (v.FourCC != NDIlib_FourCC_video_type_BGRA) { /* UYVY / BGRX: the sender sends no transparency */
+                ndi->recv_free_video_v2(recv, &v);
                 ov_lost(o);
+                if (o == mix_ovl_out)
+                    mix_ovl_put(NULL);
                 ov_status(o, "not shown: no transparency (alpha) in this stream", cur_src, vid);
             } else {
-                ov_status(o, "receiving", cur_src, vid);
-            }
-            if (hold) {
                 held = v;
                 holding = true;
-            } else {
-                ndi->recv_free_video_v2(recv, &v);
+                posted = shared = false;
+                ov_status(o, "receiving", cur_src, vid);
             }
+        }
+        if (holding && !posted && !mute) /* again later if the plane wasn't ready */
+            posted = ov_post(o, &held) != OVP_DROP;
+        if (holding && wanted && !shared && now - last_share >= 33) { /* NDI PROGRAM: at most 30 a second */
+            mix_ovl_put(&held);
+            shared = true;
+            last_share = now;
         }
         if (ndi->recv_get_no_connections(recv) > 0 && now > last_alive)
             last_alive = now;
@@ -6598,6 +6610,8 @@ static void *ov_thread(void *arg)
             ndi->recv_destroy(recv);
             recv = NULL;
             ov_lost(o);
+            if (o == mix_ovl_out)
+                mix_ovl_put(NULL);
         }
     }
     if (recv) {
@@ -6908,7 +6922,14 @@ static struct {
     bool fields[MIX_SRC]; /* sources that sent fields (interlaced): received as whole frames (atomic) */
     char vid[MIX_SRC][48];
     char published[1024];
-} mix = { .lock = PTHREAD_MUTEX_INITIALIZER };
+    /* The overlay for NDI PROGRAM from the program display's overlay receiver (mix_ovl_out), where there is one:
+     * the stream received in full once, not twice. ovl_lock: */
+    pthread_mutex_t ovl_lock;
+    uint8_t *ovl_y, *ovl_a; /* its newest picture, as mv_ovl_take makes it */
+    bool ovl_has;           /* there is one (with alpha) */
+    unsigned ovl_seq;       /* a new one in them (atomic) */
+    bool ovl_want;          /* NDI PROGRAM wants it: received, the overlay on (atomic) */
+} mix = { .lock = PTHREAD_MUTEX_INITIALIZER, .ovl_lock = PTHREAD_MUTEX_INITIALIZER };
 
 static void mix_publish(void);
 static bool mix_read(const char *path, int *p, int *v, int *g, int *b, int *z, unsigned *trans);
@@ -7160,6 +7181,23 @@ static bool mix_fields(const NDIlib_video_frame_v2_t *v, int k)
     return true;
 }
 
+/* Overlay thread of output o: NDI PROGRAM wants its pictures. */
+static bool mix_ovl_wanted(const struct output *o)
+{
+    return o == mix_ovl_out && __atomic_load_n(&mix.ovl_want, __ATOMIC_RELAXED);
+}
+
+static bool mv_ovl_take(const NDIlib_video_frame_v2_t *v, uint8_t *gy, uint8_t *ga, int gw, int gh);
+
+/* Overlay thread: picture v (NULL: none) for NDI PROGRAM. */
+static void mix_ovl_put(const NDIlib_video_frame_v2_t *v)
+{
+    pthread_mutex_lock(&mix.ovl_lock);
+    mix.ovl_has = v && mix.ovl_y && mix.ovl_a && mv_ovl_take(v, mix.ovl_y, mix.ovl_a, 1920, 1080);
+    __atomic_add_fetch(&mix.ovl_seq, 1, __ATOMIC_RELEASE);
+    pthread_mutex_unlock(&mix.ovl_lock);
+}
+
 static void mix_rx_close(struct mix_rx *r)
 {
     if (r->held)
@@ -7311,6 +7349,7 @@ static void *mix_av_thread(void *arg)
         want_orx = false;
     bool ohas = false, o_noalpha_logged = false, ndi_ovl = false;
     uint64_t np_seen = 0, o_conv = 0; /* PROGRAM last had a receiver; the overlay last converted */
+    unsigned o_seq = 0;               /* mix.ovl_seq as last taken */
 
     while (running) {
         uint64_t now = now_ms();
@@ -7328,6 +7367,10 @@ static void *mix_av_thread(void *arg)
         if (np_live)
             np_seen = now;
         bool orx_need = want_orx && np_seen && now - np_seen < 10000;
+        /* From the program display's overlay receiver while it has one (and the display can show it). */
+        bool shared = want_orx && mix_ovl_out && mix_ovl_out->ov_thr_started &&
+                      !__atomic_load_n(&mix_ovl_out->ov_broken, __ATOMIC_RELAXED);
+        __atomic_store_n(&mix.ovl_want, shared && orx_need && ovl_on, __ATOMIC_RELAXED);
         bool show_ovl = ovl_on && ohas; /* the overlay over PROGRAM's NDI pictures */
         const uint8_t *noy = show_ovl ? oy : NULL, *noa = show_ovl ? oa : NULL;
 
@@ -7562,7 +7605,7 @@ static void *mix_av_thread(void *arg)
                 r->tally = -1;
                 mix_source_state(true, r->k, MS_CONNECTING, NULL);
             }
-            const NDIlib_source_t *opick = orx_need && !orx.recv ? mix_find_stream(srcs, count, mix.ovl, mix.ovl_ip)
+            const NDIlib_source_t *opick = orx_need && !shared && !orx.recv ? mix_find_stream(srcs, count, mix.ovl, mix.ovl_ip)
                                                                  : NULL;
             if (opick) {
                 char name[128];
@@ -7691,14 +7734,29 @@ static void *mix_av_thread(void *arg)
 
         /* The overlay for PROGRAM's NDI output: its newest picture; PROGRAM again when it changes, or when the
          * overlay goes on or off. */
-        if (orx.recv && !orx_need) {
-            LOG("mixer: NDI output PROGRAM: no one receives it, disconnecting the overlay %s", orx.src);
+        if (orx.recv && (!orx_need || shared)) {
+            LOG("mixer: NDI output PROGRAM: %s, disconnecting the overlay %s",
+                shared ? "the overlay from the program display" : "no one receives it", orx.src);
             ndi->recv_destroy(orx.recv);
             orx.recv = NULL;
             ohas = ndi_ovl = false;
         }
+        bool fresh = false;
+        if (shared && orx_need) { /* the display's newest picture, when it has a new one (never waited for) */
+            unsigned seq = __atomic_load_n(&mix.ovl_seq, __ATOMIC_ACQUIRE);
+            if (seq != o_seq && !pthread_mutex_trylock(&mix.ovl_lock)) {
+                o_seq = mix.ovl_seq;
+                if (mix.ovl_has) {
+                    memcpy(oy, mix.ovl_y, NDI_OUT_SZ);
+                    memcpy(oa, mix.ovl_a, (size_t)1920 * 1080);
+                }
+                ohas = fresh = mix.ovl_has;
+                pthread_mutex_unlock(&mix.ovl_lock);
+            }
+        } else if (shared) {
+            ohas = ndi_ovl = false;
+        }
         if (orx.recv) {
-            bool fresh = false;
             for (int n = 0; n < 4; n++) {
                 NDIlib_frame_type_e t = ndi->recv_capture_v3(orx.recv, &v, NULL, NULL, 0);
                 if (t == NDIlib_frame_type_video) {
@@ -7724,8 +7782,6 @@ static void *mix_av_thread(void *arg)
                     break;
                 }
             }
-            if (!ovl_on)
-                ohas = false; /* stale once it goes on again: wait for a new picture */
             int t = ovl_on ? MIX_PROGRAM : 0;
             if (orx.tally != t) {
                 NDIlib_tally_t tl = { .on_program = t == MIX_PROGRAM };
@@ -7740,6 +7796,10 @@ static void *mix_av_thread(void *arg)
                 orx.recv = NULL;
                 ohas = false;
             }
+        }
+        if (orx.recv || (shared && orx_need)) {
+            if (!ovl_on)
+                ohas = false; /* stale once it goes on again: wait for a new picture */
             bool shown = ovl_on && ohas;
             if ((fresh || shown != ndi_ovl) && !blank && !fading && frozen && fz_ok)
                 mix_ndi_video(NP, NULL, fz, shown ? oy : NULL, shown ? oa : NULL, shown != ndi_ovl, now);
@@ -9378,6 +9438,12 @@ static void configure_mixer(void)
         if (o->mix_role == MIX_PROGRAM && *mix.ovl) {
             snprintf(o->ov_target, sizeof o->ov_target, "%s", mix.ovl);
             snprintf(o->ov_ip, sizeof o->ov_ip, "%s", mix.ovl_ip);
+            if (!mix_ovl_out && !o->disabled && mix.ndi[0].on) {
+                mix.ovl_y = malloc(NDI_OUT_SZ);
+                mix.ovl_a = malloc((size_t)1920 * 1080);
+                if (mix.ovl_y && mix.ovl_a)
+                    mix_ovl_out = o;
+            }
         } else if (o->mix_role != MIX_PROGRAM) {
             o->ov_target[0] = 0; /* the overlay goes on program only */
         }
