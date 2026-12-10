@@ -29,15 +29,19 @@ fi
 VERSION=$(tr -d '\r\n' < VERSION)
 OUT="pindi-update-$VERSION.tar.gz"
 FILES=(VERSION README.md install.sh uninstall.sh pindi.conf Splash.jpg update-key.pub
-       pindi-player.c pindi-sender.c pindi-recorder.c pindi-web.py pindi-usb.sh 90-pindi-usb.rules 90-pindi-deck.rules
-       pindi.service pindi-sender.service pindi-web.service pindi-webd.service pindi-guard.service
-       pindi-netlog.service pindi-recorder.service pindi-usb@.service)
+       player/*.[ch] player/Makefile pindi-sender.c pindi-recorder.c pindi-web.py pindi-usb.sh 90-pindi-usb.rules
+       90-pindi-deck.rules pindi.service pindi-sender.service pindi-web.service pindi-webd.service
+       pindi-guard.service pindi-netlog.service pindi-recorder.service pindi-usb@.service)
 TMP=$(mktemp -d)
 trap 'rm -rf "$TMP"' EXIT
 PKG="$TMP/pindi-$VERSION"
 mkdir "$PKG"
-cp "${FILES[@]}" "$PKG/"
-sed -i 's/\r$//' "$PKG/"*.{sh,c,py,service,conf,pub,rules} "$PKG/VERSION"
+cp --parents "${FILES[@]}" "$PKG/"
+# PiNDI 1.9 and earlier refuse a package without pindi-player.c (the player was one file then).
+echo "/* The player is built from player/. This file only lets PiNDI 1.9 and earlier accept the package. */" \
+    > "$PKG/pindi-player.c"
+FILES+=(pindi-player.c)
+sed -i 's/\r$//' "$PKG/"*.{sh,c,py,service,conf,pub,rules} "$PKG"/player/* "$PKG/VERSION"
 # Every file's hash, signed: the device checks both before it runs anything from the package.
 (cd "$PKG" && sha256sum "${FILES[@]}" > SHA256SUMS)
 openssl pkeyutl -sign -inkey "$KEY" -rawin -in "$PKG/SHA256SUMS" -out "$PKG/SHA256SUMS.sig"

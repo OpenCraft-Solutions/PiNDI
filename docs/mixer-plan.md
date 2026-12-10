@@ -108,7 +108,7 @@ state. The player's program thread `stat()`s the file on every loop pass (about 
 the mtime, as `switch_poll` does for `out<n>.source`. The player writes the state it reached to
 `/run/pindi/mixer` (program, preview, graphics, each source's state) for the web UI and API.
 
-### Player (`agent/pindi-player.c`)
+### Player (`agent/player/`)
 
 Both mixer outputs get their own thread functions instead of `receiver()`. Start them in `start_receivers()`
 when `mix.on`. The overlay thread `ov_thread` stays as it is: it already runs for any output with
@@ -224,9 +224,8 @@ when `mix.on`. The overlay thread `ov_thread` stays as it is: it already runs fo
 - **Python helpers:** Python isn't installed on the Windows host, and WSL's only distro may be Docker Desktop's
   (no Python). Use a container: `docker run --rm -v <repo>:/src:ro python:3.12-slim python -I ...`. The web UI
   can be rendered with stubbed `read_env()`, `outputs()` and `inputs()` for checks without a Pi.
-- **Splitting large files:** `pindi-player.c` (about 7.5k lines) and `pindi-web.py` are due to be split, on
-  their own refactor branch after these features merge. The mixer threads are a natural first file of their
-  own (`mixer.c`), if the build in `install.sh` is extended to more than one translation unit.
+- **Splitting large files:** the player is split into single-purpose files in `agent/player/` (see its
+  README). `pindi-web.py` and `pindi-sender.c` are next.
 
 ## Answers to the open questions (December 2026)
 

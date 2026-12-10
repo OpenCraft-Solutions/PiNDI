@@ -1,4 +1,4 @@
 # PiNDI: Stream Deck-style keypads run the mixer: their HID interfaces are open to the player (pindi-media). One
-# line per model supported by pindi-player.c (deck_drivers[]). See the mixer in README.md.
+# line per model supported by the player (deck_drivers[] in player/deck.c). See the mixer in README.md.
 # Mirabox "StreamDock" 15 keys (Streonor, Ajazz AKP153E, ...)
 KERNEL=="hidraw*", SUBSYSTEM=="hidraw", ATTRS{idVendor}=="1500", ATTRS{idProduct}=="3005", GROUP="pindi-media", MODE="0660"

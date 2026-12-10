@@ -5,7 +5,7 @@ if grep -q $'\r' "$0"; then sed -i 's/\r$//' "$0"; exec bash "$0" "$@"; fi #
 #
 #   cd /home/pindi && bash install.sh [--accept-ndi-license] [--skip-upgrade] [--offline] [--no-reboot]
 #
-# Safe to run again (e.g. after changing Splash.jpg or pindi-player.c).
+# Safe to run again (e.g. after changing Splash.jpg or the player in player/).
 # --offline: no apt at all (the packages must already be installed); used by the web
 # interface's software update. Without Install_NDI_SDK_v6_Linux.tar.gz next to this
 # script, the NDI SDK that is already installed is kept.
@@ -70,7 +70,7 @@ rollback() {
 trap rollback ERR
 
 # Files edited on Windows get CRLF line endings; normalise the ones we use.
-sed -i 's/\r$//' "$SRC/pindi-player.c" "$SRC/pindi.service" "$SRC/pindi.conf" \
+sed -i 's/\r$//' "$SRC"/player/*.[ch] "$SRC/pindi.service" "$SRC/pindi.conf" \
     "$SRC/pindi-web.py" "$SRC/pindi-web.service" "$SRC/pindi-webd.service" "$SRC/pindi-sender.c" \
     "$SRC/pindi-sender.service" "$SRC/pindi-guard.service" "$SRC/pindi-recorder.c" "$SRC/pindi-recorder.service" \
     "$SRC/pindi-netlog.service" "$SRC/pindi-usb@.service" "$SRC/pindi-usb.sh" "$SRC/90-pindi-usb.rules" \
@@ -229,7 +229,7 @@ case "$NDI_ARCH" in
 esac
 # Both handle data from the network and from USB devices: buffer overflows abort instead of running on.
 HARDEN="-D_FORTIFY_SOURCE=2 -fstack-protector-strong -Wformat -Werror=format-security -Wl,-z,relro,-z,now"
-gcc -O2 -Wall $HARDEN $CPU_FLAGS -pthread -o "$TMP/pindi-player" "$SRC/pindi-player.c" \
+gcc -O2 -Wall $HARDEN $CPU_FLAGS -pthread -o "$TMP/pindi-player" "$SRC"/player/*.c \
     -I/usr/local/include/ndi $(pkg-config --cflags libdrm freetype2) \
     $(pkg-config --libs libdrm freetype2) -ljpeg -lasound -lm -ldl
 gcc -O2 -Wall $HARDEN $CPU_FLAGS -pthread -o "$TMP/pindi-sender" "$SRC/pindi-sender.c" \

@@ -643,8 +643,20 @@ class Scanner:
 
 # What install.sh needs (the same files make-update.sh packages), plus the NDI SDK the user downloaded.
 AGENT_FILES = ["VERSION", "README.md", "install.sh", "uninstall.sh", "pindi.conf", "Splash.jpg", "update-key.pub",
-               "pindi-player.c", "pindi-sender.c", "pindi-web.py", "pindi.service", "pindi-sender.service",
-               "pindi-web.service", "pindi-webd.service", "pindi-guard.service"]
+               "pindi-sender.c", "pindi-recorder.c", "pindi-web.py", "pindi-usb.sh", "90-pindi-usb.rules",
+               "90-pindi-deck.rules", "pindi.service", "pindi-sender.service", "pindi-web.service",
+               "pindi-webd.service", "pindi-guard.service", "pindi-netlog.service", "pindi-recorder.service",
+               "pindi-usb@.service"]
+AGENT_DIRS = ["player"]  # every file in them is uploaded too
+
+
+def agent_files(agent_dir):
+    """AGENT_FILES and the files in AGENT_DIRS, as paths relative to the agent folder."""
+    files = list(AGENT_FILES)
+    for d in AGENT_DIRS:
+        files += sorted(d + "/" + n for n in os.listdir(os.path.join(agent_dir, d))
+                        if n.endswith((".c", ".h")) or n == "Makefile")
+    return files
 INSTALL_TIMEOUT = 3600  # install.sh with apt full-upgrade on a slow SD card
 BOOT_WAIT = 300
 
@@ -697,7 +709,7 @@ class Installer:
         if not sdk:
             raise DeviceError("put the NDI SDK (Install_NDI_SDK_v6_Linux.tar.gz from ndi.video/sdk) in %s"
                               % self.agent_dir)
-        missing = [f for f in AGENT_FILES if not os.path.isfile(os.path.join(self.agent_dir, f))]
+        missing = [f for f in AGENT_FILES + AGENT_DIRS if not os.path.exists(os.path.join(self.agent_dir, f))]
         if missing:
             raise DeviceError("the agent folder %s lacks %s" % (self.agent_dir, ", ".join(missing)))
         for ip in ips:
@@ -763,9 +775,14 @@ class Installer:
                     sftp.mkdir("pindi")
                 except OSError:
                     pass  # already there (a reinstall)
-                for name in AGENT_FILES + [os.path.basename(sdk)]:
+                for d in AGENT_DIRS:
+                    try:
+                        sftp.mkdir("pindi/" + d)
+                    except OSError:
+                        pass
+                for name in agent_files(self.agent_dir) + [os.path.basename(sdk)]:
                     self._say(ip, "Uploading %s" % name)
-                    sftp.put(os.path.join(self.agent_dir, name), "pindi/" + name)
+                    sftp.put(os.path.join(self.agent_dir, *name.split("/")), "pindi/" + name)
             finally:
                 sftp.close()
 

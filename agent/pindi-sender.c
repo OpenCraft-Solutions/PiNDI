@@ -230,7 +230,7 @@ static void full_to_video(uint8_t *p, size_t n, bool chroma)
 
 /* ------------------------------------------------------------------ shared memory for pindi-player */
 
-/* Keep in sync with pindi-player.c. Frames: LOCAL_SLOTS slots of slot_size bytes from LOCAL_DATA,
+/* Keep in sync with player/local_input.c. Frames: LOCAL_SLOTS slots of slot_size bytes from LOCAL_DATA,
  * planar Y, U, V. A slot's slot_seq is 0 while it is being written. */
 #define LOCAL_MAGIC 0x4c444e50 /* "PNDL" */
 #define LOCAL_SLOTS 4
