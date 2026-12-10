@@ -745,6 +745,28 @@ int main(void)
     t = wait_for(P, 2, 500);
     CHECK(t >= 0, "program video again after %d ms", t);
 
+    /* The overlay's alpha: blended only between a row's first and last non-zero pixel. */
+    {
+        uint8_t row[40] = { 0 };
+        int x0, x1, ok = 0;
+        alpha_span(row, 40, &x0, &x1);
+        ok += x0 == 0 && x1 == 0;
+        row[0] = 1;
+        alpha_span(row, 40, &x0, &x1);
+        ok += x0 == 0 && x1 == 2;
+        row[0] = 0;
+        row[39] = 1;
+        alpha_span(row, 40, &x0, &x1);
+        ok += x0 == 38 && x1 == 40;
+        row[13] = 1;
+        alpha_span(row, 40, &x0, &x1);
+        ok += x0 == 12 && x1 == 40;
+        row[39] = 0;
+        alpha_span(row, 40, &x0, &x1);
+        ok += x0 == 12 && x1 == 14;
+        CHECK(ok == 5, "overlay alpha spans (%d of 5)", ok);
+    }
+
     /* Keypads. The Mirabox driver: its key numbers, its key reports, its HID interface. */
     CHECK(mb_key_id(0) == 13 && mb_key_id(4) == 1 && mb_key_id(10) == 15 && mb_key_id(14) == 3 &&
           mb_key_id(15) == 16 && mb_key_id(17) == 18, "deck: Mirabox key numbers");
