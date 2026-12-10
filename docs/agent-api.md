@@ -105,8 +105,8 @@ in 10 minutes). The token is the device's single API token, the same one shown i
  "mixer": {                            // mixer mode (API version 6; absent before)
   "on": true,                          // mixer mode on, with at least one source and one output role
   "program": 2, "preview": 4,          // source numbers (1-8)
-  "graphics": false,                   // the graphics stream shown over the program
-  "graphics_stream": "GFX",            // the setting: "" = none
+  "overlay": false,                    // the overlay stream shown over the program
+  "overlay_stream": "GFX",             // the setting: "" = none
   "sources": [{                        // the set-up sources only
    "source": 2, "stream": "CAM 2", "source_ip": "", "label": "Pulpit",  // label: the stream name if none set
    "state": "live",                    // "live", "no video", "connecting", "on the network", "not found",
@@ -159,13 +159,13 @@ request after a while may get a `404`.
 Changes what the mixer shows (API version 6). Any of:
 
 ```json
-{"preview": 3, "program": 1, "cut": true, "graphics": "toggle"}
+{"preview": 3, "program": 1, "cut": true, "overlay": "toggle"}
 ```
 
 They are applied in that order. `preview` and `program` are source numbers. `cut` swaps program and preview
-(instant: both are received in full all the time). `graphics` is `true`, `false` or `"toggle"`. So
+(instant: both are received in full all the time). `overlay` is `true`, `false` or `"toggle"`. So
 `{"preview": 3, "cut": true}` puts source 3 on air at once.
-→ `200 {"ok": true, "program": 3, "preview": 1, "graphics": false}`: what was asked for. The player applies it
+→ `200 {"ok": true, "program": 3, "preview": 1, "overlay": false}`: what was asked for. The player applies it
 within a few milliseconds, and the status then shows it. `400` for a source that isn't set up, or a value that
 isn't true or false. `409` while mixer mode is off. The sources, labels and the outputs' roles are set up in the
 web interface only.

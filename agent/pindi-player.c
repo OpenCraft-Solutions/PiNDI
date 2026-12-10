@@ -592,7 +592,7 @@ struct output {
     uint64_t ov_coverage, ov_zpos; /* blend mode for straight (not premultiplied) alpha; zpos above the video */
     bool ov_premult;     /* no such blend mode: premultiply the pictures instead */
     bool ov_broken;      /* the display refused the overlay plane: no overlay (atomic) */
-    bool ov_mute;        /* the mixer's graphics are off: the overlay stays received but not shown (atomic) */
+    bool ov_mute;        /* the mixer's overlay is off: it stays received but is not shown (atomic) */
     pthread_t ov_thr;
     bool ov_thr_started;
     char ov_st[448];     /* overlay receiver: its status as last written */
@@ -1102,10 +1102,10 @@ static void discover_outputs(void)
             o->ovstate[b] = B_NONE;
         LOG("display: output %d = %s (video as %s)", o->n, o->conn_name,
             o->has_uyvy ? "UYVY" : o->has_nv16 ? "NV16" : "RGB");
-        /* Its own overlay, or the mixer's graphics on a program output (configure_mixer sets that up later). */
-        bool mix_gfx = !strcmp(cfg("PINDI_MIXER", ""), "1") && *cfg("PINDI_MIXER_GRAPHICS", "") &&
+        /* Its own overlay, or the mixer's overlay on a program output (configure_mixer sets that up later). */
+        bool mix_ovl = !strcmp(cfg("PINDI_MIXER", ""), "1") && *cfg("PINDI_MIXER_OVERLAY", "") &&
                        !strcmp(ocfg(o->n, "MIXER", ""), "program");
-        if ((*ocfg(o->n, "OVERLAY", "") || mix_gfx) && strcmp(ocfg(o->n, "ENABLED", "1"), "0"))
+        if ((*ocfg(o->n, "OVERLAY", "") || mix_ovl) && strcmp(ocfg(o->n, "ENABLED", "1"), "0"))
             ov_discover(o, pr, &used_ov);
     }
 out:
@@ -6655,12 +6655,12 @@ static void configure_output(struct output *o)
  *
  * PINDI_MIXER=1: this device switches between up to MIX_SRC NDI sources (PINDI_MIXER_SRC<k>, _IP, _LABEL). Each
  * output has a role (PINDI_OUT<n>_MIXER): program (the source on air, full quality, with its sound and the
- * graphics PINDI_MIXER_GRAPHICS on the overlay plane), preview (the source that goes on air at the next cut) or
+ * overlay PINDI_MIXER_OVERLAY on the overlay plane), preview (the source that goes on air at the next cut) or
  * multiview (every source small, preview and program large, with tally borders). An output without a role plays
  * its own stream as usual.
  *
  * The web UI (or the API) writes the wanted state to CTL_DIR/mixer: "program=<k>", "preview=<k>",
- * "graphics=<0|1>". A cut is the web UI swapping program and preview: the player only applies states. It looks
+ * "overlay=<0|1>". A cut is the web UI swapping program and preview: the player only applies states. It looks
  * at the file on every pass of its loops and writes the state it reached to RUN_DIR/mixer.
  *
  * One thread (mix_av_thread) feeds every program and preview output from two full-quality receivers, the
@@ -6679,13 +6679,13 @@ static const char *const mix_state_names[] = { "not found", "on the network", "c
 static struct {
     bool on;      /* mixer mode, with at least one source and one output that has a role */
     struct { bool set; char stream[160], ip[64], label[64]; } src[MIX_SRC];
-    char gfx[160], gfx_ip[64];
+    char ovl[160], ovl_ip[64];
     pthread_t av_thr, mv_thr;
     bool av_started, mv_started;
     pthread_mutex_t lock;
     /* lock: */
     int program, preview; /* 1-based source numbers */
-    bool graphics;
+    bool overlay;
     uint64_t ctl_mtime, ctl_ino; /* CTL_DIR/mixer as last read (written by rename: a new inode each time) */
     int lvl_av[MIX_SRC], lvl_mv[MIX_SRC]; /* MS_*: what each thread sees of each source */
     bool visible[MIX_SRC];
@@ -6701,8 +6701,8 @@ static const char *mix_label(int k)
     return *mix.src[k - 1].label ? mix.src[k - 1].label : mix.src[k - 1].stream;
 }
 
-/* The graphics shown or not: the overlay of every program output. */
-static void mix_graphics_apply(bool on)
+/* The overlay shown or not: the overlay of every program output. */
+static void mix_overlay_apply(bool on)
 {
     for (int i = 0; i < nout; i++)
         if (outs[i].mix_role == MIX_PROGRAM)
@@ -6734,29 +6734,29 @@ static void mix_poll(void)
             p = atoi(line + 8);
         else if (!strncmp(line, "preview=", 8))
             v = atoi(line + 8);
-        else if (!strncmp(line, "graphics=", 9))
-            g = atoi(line + 9) != 0;
+        else if (!strncmp(line, "overlay=", 8))
+            g = atoi(line + 8) != 0;
     }
     fclose(f);
     pthread_mutex_lock(&mix.lock);
     int old_p = mix.program, old_v = mix.preview;
-    bool old_g = mix.graphics;
+    bool old_g = mix.overlay;
     if (p >= 1 && p <= MIX_SRC && mix.src[p - 1].set)
         mix.program = p;
     if (v >= 1 && v <= MIX_SRC && mix.src[v - 1].set)
         mix.preview = v;
     if (g >= 0)
-        mix.graphics = g;
-    bool changed = mix.program != old_p || mix.preview != old_v || mix.graphics != old_g;
-    bool gfx_changed = mix.graphics != old_g;
+        mix.overlay = g;
+    bool changed = mix.program != old_p || mix.preview != old_v || mix.overlay != old_g;
+    bool ovl_changed = mix.overlay != old_g;
     int np = mix.program, nv = mix.preview;
-    bool ng = mix.graphics;
+    bool ng = mix.overlay;
     pthread_mutex_unlock(&mix.lock);
     if (!changed)
         return;
-    if (gfx_changed)
-        mix_graphics_apply(ng);
-    LOG("mixer: program %d (%s), preview %d (%s), graphics %s", np, mix_label(np), nv, mix_label(nv),
+    if (ovl_changed)
+        mix_overlay_apply(ng);
+    LOG("mixer: program %d (%s), preview %d (%s), overlay %s", np, mix_label(np), nv, mix_label(nv),
         ng ? "on" : "off");
     mix_publish();
 }
@@ -6766,8 +6766,8 @@ static void mix_publish(void)
 {
     char buf[sizeof mix.published];
     pthread_mutex_lock(&mix.lock);
-    size_t len = (size_t)snprintf(buf, sizeof buf, "program=%d\npreview=%d\ngraphics=%d\n", mix.program, mix.preview,
-                                  mix.graphics);
+    size_t len = (size_t)snprintf(buf, sizeof buf, "program=%d\npreview=%d\noverlay=%d\n", mix.program, mix.preview,
+                                  mix.overlay);
     for (int k = 1; k <= MIX_SRC && len < sizeof buf; k++) {
         if (!mix.src[k - 1].set)
             continue;
@@ -7467,10 +7467,10 @@ static void mv_text_draw(uint8_t *cv, const struct mv_text *t, int x, int y, int
 /* Video range YUV of the tally colours (BT.709). */
 static const uint8_t mv_red[3] = { 63, 102, 240 }, mv_green[3] = { 173, 42, 26 }, mv_grey[3] = { 60, 128, 128 };
 
-/* The graphics for the large views: a picture with alpha, gw x gh (a large view's size), as UYVY (gy) and an
+/* The overlay for the large views: a picture with alpha, gw x gh (a large view's size), as UYVY (gy) and an
  * alpha per pixel (ga). From a 32-bit RGB frame, scaled in its aspect ratio (the rest clear); false: the frame
  * has no alpha (a UYVY frame), nothing to put over the views. */
-static bool mv_gfx_take(const NDIlib_video_frame_v2_t *v, uint8_t *gy, uint8_t *ga, int gw, int gh)
+static bool mv_ovl_take(const NDIlib_video_frame_v2_t *v, uint8_t *gy, uint8_t *ga, int gw, int gh)
 {
     uint32_t cc = (uint32_t)v->FourCC;
     bool bgr = cc == NDIlib_FourCC_video_type_BGRA, rgb = cc == NDIlib_FourCC_video_type_RGBA;
@@ -7502,8 +7502,8 @@ static bool mv_gfx_take(const NDIlib_video_frame_v2_t *v, uint8_t *gy, uint8_t *
     return true;
 }
 
-/* The graphics (gw x gh = the view's size) over a view on the canvas, by their alpha (straight, as NDI sends it). */
-static void mv_gfx_blend(uint8_t *cv, const struct mv_view *vw, const uint8_t *gy, const uint8_t *ga)
+/* The overlay (gw x gh = the view's size) over a view on the canvas, by their alpha (straight, as NDI sends it). */
+static void mv_ovl_blend(uint8_t *cv, const struct mv_view *vw, const uint8_t *gy, const uint8_t *ga)
 {
     for (int y = 0; y < vw->h; y++) {
         uint8_t *d = cv + (size_t)(vw->y + y) * MV_W * 2 + (size_t)vw->x * 2;
@@ -7520,7 +7520,7 @@ static void mv_gfx_blend(uint8_t *cv, const struct mv_view *vw, const uint8_t *g
     }
 }
 
-/* View vw onto the canvas: its picture (with the graphics over it, if gy), label bar, a note when it has no
+/* View vw onto the canvas: its picture (with the overlay over it, if gy), label bar, a note when it has no
  * picture, its border. */
 static void mv_compose(uint8_t *cv, struct mv_view *vw, FT_Face f, bool big, const char *label, const char *note,
                        const uint8_t *border, const uint8_t *gy, const uint8_t *ga)
@@ -7529,7 +7529,7 @@ static void mv_compose(uint8_t *cv, struct mv_view *vw, FT_Face f, bool big, con
         memcpy(cv + (size_t)(vw->y + r) * MV_W * 2 + (size_t)vw->x * 2, vw->px + (size_t)r * vw->w * 2,
                (size_t)vw->w * 2);
     if (gy && ga)
-        mv_gfx_blend(cv, vw, gy, ga);
+        mv_ovl_blend(cv, vw, gy, ga);
     int bar = big ? 44 : 32, pad = big ? 14 : 10, bw = big ? 6 : 4;
     uyvy_shade(cv, MV_W * 2, vw->x, vw->y + vw->h - bar, vw->w, bar);
     mv_text_make(f, &vw->label, label, big ? 26 : 20, vw->w - 2 * pad - 2 * bw);
@@ -7600,11 +7600,11 @@ static void *mix_mv_thread(void *arg)
     memset(rx, 0, sizeof rx);
     for (int k = 0; k < MIX_SRC; k++)
         rx[k].tally = -1;
-    /* The graphics, low bandwidth too, for the large views: shown over them while the graphics are on air. */
+    /* The overlay, low bandwidth too, for the large views: shown over them while the overlay is on air. */
     struct mv_rx grx = { .tally = -1 };
     int gw = MV_W / 2, gh = MV_H / 2;
-    uint8_t *gy = *mix.gfx ? malloc((size_t)gw * gh * 2) : NULL, *ga = *mix.gfx ? malloc((size_t)gw * gh) : NULL;
-    bool ghas = false, gfx_shown = false, g_noalpha_logged = false;
+    uint8_t *gy = *mix.ovl ? malloc((size_t)gw * gh * 2) : NULL, *ga = *mix.ovl ? malloc((size_t)gw * gh) : NULL;
+    bool ghas = false, ovl_shown = false, g_noalpha_logged = false;
     NDIlib_find_instance_t find = NULL;
     uint64_t find_created = 0, last_list = 0, last_sources = 0, next_tick = 0, last_post = 0, last_found = 0;
     bool was_usable = false;
@@ -7614,7 +7614,7 @@ static void *mix_mv_thread(void *arg)
         mix_poll();
         pthread_mutex_lock(&mix.lock);
         int prog = mix.program, prev = mix.preview;
-        bool gfx = mix.graphics;
+        bool ovl = mix.overlay;
         pthread_mutex_unlock(&mix.lock);
 
         bool usable = false;
@@ -7717,12 +7717,12 @@ static void *mix_mv_thread(void *arg)
                 r->lvl = MS_CONNECTING;
                 mix_source_state(false, k + 1, MS_CONNECTING, NULL);
             }
-            const NDIlib_source_t *gpick = gy && ga && !grx.recv ? mix_find_stream(srcs, count, mix.gfx, mix.gfx_ip)
+            const NDIlib_source_t *gpick = gy && ga && !grx.recv ? mix_find_stream(srcs, count, mix.ovl, mix.ovl_ip)
                                                                  : NULL;
             if (gpick) {
                 last_found = now;
                 char name[128];
-                snprintf(name, sizeof name, "PiNDI %s multiview graphics", serial);
+                snprintf(name, sizeof name, "PiNDI %s multiview overlay", serial);
                 NDIlib_recv_create_v3_t rc = { .source_to_connect_to = *gpick,
                                                .color_format = NDIlib_recv_color_format_UYVY_BGRA,
                                                .bandwidth = NDIlib_recv_bandwidth_lowest,
@@ -7730,7 +7730,7 @@ static void *mix_mv_thread(void *arg)
                 grx.recv = ndi->recv_create_v3(&rc);
                 if (grx.recv) {
                     snprintf(grx.src, sizeof grx.src, "%s", gpick->p_ndi_name);
-                    LOG("mixer: multiview: graphics: connecting to %s", grx.src);
+                    LOG("mixer: multiview: overlay: connecting to %s", grx.src);
                     grx.start = now;
                     grx.alive = now + 5000;
                     grx.got = false;
@@ -7762,19 +7762,19 @@ static void *mix_mv_thread(void *arg)
             vw[b].dirty = true;
         }
 
-        /* Sources on air as the graphics (the same stream also set up as a source): program tally while they are. */
-        bool on_gfx[MIX_SRC] = { false };
-        for (int k = 0; k < MIX_SRC && gfx && *mix.gfx; k++)
-            on_gfx[k] = mix.src[k].set &&
+        /* Sources on air as the overlay (the same stream also set up as a source): program tally while they are. */
+        bool on_ovl[MIX_SRC] = { false };
+        for (int k = 0; k < MIX_SRC && ovl && *mix.ovl; k++)
+            on_ovl[k] = mix.src[k].set &&
                         ((rx[k].recv && grx.recv && !strcasecmp(rx[k].src, grx.src)) ||
-                         (!strcasecmp(mix.src[k].stream, mix.gfx) && !strcmp(mix.src[k].ip, mix.gfx_ip)));
+                         (!strcasecmp(mix.src[k].stream, mix.ovl) && !strcmp(mix.src[k].ip, mix.ovl_ip)));
 
         /* New pictures: each into its tile and large views. Tally to the senders. */
         for (int k = 0; k < MIX_SRC; k++) {
             struct mv_rx *r = &rx[k];
             if (!r->recv)
                 continue;
-            int t = k + 1 == prog || on_gfx[k] ? MIX_PROGRAM : k + 1 == prev ? MIX_PREVIEW : 0;
+            int t = k + 1 == prog || on_ovl[k] ? MIX_PROGRAM : k + 1 == prev ? MIX_PREVIEW : 0;
             if (r->tally != t) {
                 NDIlib_tally_t tl = { .on_program = t == MIX_PROGRAM, .on_preview = t == MIX_PREVIEW };
                 ndi->recv_set_tally(r->recv, &tl);
@@ -7823,10 +7823,10 @@ static void *mix_mv_thread(void *arg)
             }
         }
 
-        /* The graphics: the newest picture kept (senders of graphics often send one only when it changes), program
+        /* The overlay: the newest picture kept (senders of overlays often send one only when it changes), program
          * tally to its sender while on air. */
         if (grx.recv) {
-            int t = gfx ? MIX_PROGRAM : 0;
+            int t = ovl ? MIX_PROGRAM : 0;
             if (grx.tally != t) {
                 NDIlib_tally_t tl = { .on_program = t == MIX_PROGRAM, .on_preview = false };
                 ndi->recv_set_tally(grx.recv, &tl);
@@ -7845,11 +7845,11 @@ static void *mix_mv_thread(void *arg)
                     continue;
                 }
                 if (!grx.got)
-                    LOG("mixer: multiview: graphics: first picture after %llu ms (%dx%d)",
+                    LOG("mixer: multiview: overlay: first picture after %llu ms (%dx%d)",
                         (unsigned long long)(now - grx.start), v.xres, v.yres);
-                bool alpha = mv_gfx_take(&v, gy, ga, gw, gh);
+                bool alpha = mv_ovl_take(&v, gy, ga, gw, gh);
                 if (!alpha && !g_noalpha_logged) {
-                    LOG("mixer: multiview: graphics: no transparency (alpha) in %s's low-bandwidth stream: not "
+                    LOG("mixer: multiview: overlay: no transparency (alpha) in %s's low-bandwidth stream: not "
                         "shown on the multiview", grx.src);
                     g_noalpha_logged = true;
                 }
@@ -7857,21 +7857,21 @@ static void *mix_mv_thread(void *arg)
                 ghas = alpha;
                 grx.got = true;
                 grx.frame = grx.alive = now;
-                if (gfx)
+                if (ovl)
                     vw[0].dirty = vw[1].dirty = true;
             }
             if (ndi->recv_get_no_connections(grx.recv) > 0 && now > grx.alive)
                 grx.alive = now;
             if (now > grx.alive && now - grx.alive > 3000) {
-                LOG("mixer: multiview: graphics: lost %s", grx.src);
+                LOG("mixer: multiview: overlay: lost %s", grx.src);
                 ndi->recv_destroy(grx.recv);
                 grx.recv = NULL;
                 ghas = false;
             }
         }
-        bool gfx_now = gfx && ghas;
-        if (gfx_now != gfx_shown) { /* switched on or off: the large views again */
-            gfx_shown = gfx_now;
+        bool ovl_now = ovl && ghas;
+        if (ovl_now != ovl_shown) { /* switched on or off: the large views again */
+            ovl_shown = ovl_now;
             vw[0].dirty = vw[1].dirty = true;
         }
 
@@ -7902,23 +7902,23 @@ static void *mix_mv_thread(void *arg)
             }
             char label[200], num[16] = "";
             int tally = i == 0 ? MIX_PREVIEW : i == 1 ? MIX_PROGRAM :
-                        k == prog || (k && on_gfx[k - 1]) ? MIX_PROGRAM : k == prev ? MIX_PREVIEW : 0;
+                        k == prog || (k && on_ovl[k - 1]) ? MIX_PROGRAM : k == prev ? MIX_PREVIEW : 0;
             const uint8_t *border = tally == MIX_PROGRAM ? mv_red : tally == MIX_PREVIEW ? mv_green : mv_grey;
             if (k)
                 snprintf(num, sizeof num, "%d", k);
             const char *name = k && mix.src[k - 1].set ? mix_label(k) : "";
             if (i < 2)
                 snprintf(label, sizeof label, "%s   %s  %s%s", i ? "PROGRAM" : "PREVIEW", num, name,
-                         gfx ? "   +  GRAPHICS" : "");
+                         ovl ? "   +  OVERLAY" : "");
             else
-                snprintf(label, sizeof label, "%s  %s%s", num, name, k && on_gfx[k - 1] ? "   (graphics)" : "");
+                snprintf(label, sizeof label, "%s  %s%s", num, name, k && on_ovl[k - 1] ? "   (overlay)" : "");
             char sig[sizeof v->sig];
             snprintf(sig, sizeof sig, "%s|%s|%d", label, note, tally);
             if (!v->dirty && !strcmp(sig, v->sig))
                 continue;
             snprintf(v->sig, sizeof v->sig, "%s", sig);
             v->dirty = false;
-            bool over = i < 2 && gfx_shown && v->has;
+            bool over = i < 2 && ovl_shown && v->has;
             mv_compose(cv, v, face_mv, i < 2, label, note, border, over ? gy : NULL, over ? ga : NULL);
             changed = true;
         }
@@ -7980,8 +7980,8 @@ static void configure_mixer(void)
         else if (!second)
             second = k;
     }
-    snprintf(mix.gfx, sizeof mix.gfx, "%s", cfg("PINDI_MIXER_GRAPHICS", ""));
-    snprintf(mix.gfx_ip, sizeof mix.gfx_ip, "%s", cfg("PINDI_MIXER_GRAPHICS_IP", ""));
+    snprintf(mix.ovl, sizeof mix.ovl, "%s", cfg("PINDI_MIXER_OVERLAY", ""));
+    snprintf(mix.ovl_ip, sizeof mix.ovl_ip, "%s", cfg("PINDI_MIXER_OVERLAY_IP", ""));
     int roles = 0;
     for (int i = 0; i < nout; i++) {
         struct output *o = &outs[i];
@@ -8002,7 +8002,7 @@ static void configure_mixer(void)
         return;
     mix.program = first;
     mix.preview = second ? second : first;
-    mix.graphics = false;
+    mix.overlay = false;
     for (int i = 0; i < nout; i++) {
         struct output *o = &outs[i];
         if (o->mix_role == MIX_NONE)
@@ -8013,16 +8013,16 @@ static void configure_mixer(void)
         o->pacing = false;
         o->standby_min = 0;
         o->backup[0] = 0;
-        if (o->mix_role == MIX_PROGRAM && *mix.gfx) {
-            snprintf(o->ov_target, sizeof o->ov_target, "%s", mix.gfx);
-            snprintf(o->ov_ip, sizeof o->ov_ip, "%s", mix.gfx_ip);
+        if (o->mix_role == MIX_PROGRAM && *mix.ovl) {
+            snprintf(o->ov_target, sizeof o->ov_target, "%s", mix.ovl);
+            snprintf(o->ov_ip, sizeof o->ov_ip, "%s", mix.ovl_ip);
         } else if (o->mix_role != MIX_PROGRAM) {
-            o->ov_target[0] = 0; /* graphics go on program only */
+            o->ov_target[0] = 0; /* the overlay goes on program only */
         }
         snprintf(o->target, sizeof o->target, "%s", o->mix_role == MIX_MULTIVIEW ? "Multiview" : mix.src[first - 1].stream);
         o->source_ip[0] = 0;
         LOG("output %d: mixer %s%s%s", o->n, mix_role_names[o->mix_role],
-            o->mix_role == MIX_PROGRAM && *mix.gfx ? ", graphics " : "", o->mix_role == MIX_PROGRAM ? mix.gfx : "");
+            o->mix_role == MIX_PROGRAM && *mix.ovl ? ", overlay " : "", o->mix_role == MIX_PROGRAM ? mix.ovl : "");
     }
     for (int k = 1; k <= MIX_SRC; k++)
         if (mix.src[k - 1].set)
@@ -8030,9 +8030,9 @@ static void configure_mixer(void)
                 mix.src[k - 1].ip, *mix.src[k - 1].label ? " - " : "", mix.src[k - 1].label);
     mix_poll(); /* the last state the web UI asked for (it outlives a restart of the player) */
     pthread_mutex_lock(&mix.lock);
-    bool g = mix.graphics;
+    bool g = mix.overlay;
     pthread_mutex_unlock(&mix.lock);
-    mix_graphics_apply(g);
+    mix_overlay_apply(g);
     mix_publish();
 }
 
