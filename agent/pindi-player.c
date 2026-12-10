@@ -6860,16 +6860,39 @@ struct mix_rx {
     bool got;                    /* a frame since it connected */
     uint64_t start, alive, frame; /* ms: connected, last seen connected, last frame */
     int tally;                   /* what the sender was told: 0 nothing, MIX_PROGRAM, MIX_PREVIEW; -1 not yet */
+    NDIlib_video_frame_v2_t last; /* its newest frame, kept: a cut shows it at once (senders of still pictures */
+    bool held;                    /* send one only now and then) */
 };
 
 static void mix_rx_close(struct mix_rx *r)
 {
+    if (r->held)
+        ndi->recv_free_video_v2(r->recv, &r->last);
+    r->held = false;
     if (r->recv)
         ndi->recv_destroy(r->recv);
     r->recv = NULL;
     r->got = false;
     r->vid[0] = 0;
     r->tally = -1;
+}
+
+/* Program and preview frames all go to their outputs as 1920x1080 UYVY (see mix_post). */
+static bool mix_uniform(const NDIlib_video_frame_v2_t *v, uint8_t *buf, NDIlib_video_frame_v2_t *out);
+
+/* A frame to outputs os (n of them). Where the plane takes UYVY, every frame is made 1920x1080 UYVY first if it
+ * isn't (scaled in its aspect ratio, RGB converted): a new size or pixel format makes an output put its splash up
+ * while it changes its buffers, and a cut between two sources must not do that. buf: 1920x1080x2 bytes. */
+static void mix_post(struct output **os, int n, const NDIlib_video_frame_v2_t *v, uint8_t *buf, bool uniform,
+                     uint64_t recv_us)
+{
+    if (!n)
+        return;
+    NDIlib_video_frame_v2_t u;
+    if (uniform && buf && mix_uniform(v, buf, &u))
+        v = &u;
+    for (int i = 0; i < n; i++)
+        post_frame(os[i], v, recv_us);
 }
 
 /* Status of the program or preview outputs (list os, n of them) for receiver r. */
@@ -6914,8 +6937,10 @@ static void *mix_av_thread(void *arg)
     if (!na)
         return NULL;
     /* The plane decides the pixel format, as in receiver(); BGRA (a source with alpha) can go on any plane. */
-    NDIlib_recv_color_format_e color = (A[0]->has_uyvy || A[0]->has_nv16) ? NDIlib_recv_color_format_UYVY_BGRA
-                                                                            : NDIlib_recv_color_format_BGRX_BGRA;
+    bool uniform = A[0]->has_uyvy || A[0]->has_nv16;
+    NDIlib_recv_color_format_e color = uniform ? NDIlib_recv_color_format_UYVY_BGRA
+                                               : NDIlib_recv_color_format_BGRX_BGRA;
+    uint8_t *ubuf = uniform ? malloc((size_t)1920 * 1080 * 2) : NULL;
     bool publish_sources = mix_sources_owner(MIX_PROGRAM) || mix_sources_owner(MIX_PREVIEW);
     int stats_ms = atoi(cfg("PINDI_STATS_SEC", "60")) * 1000;
     for (int i = 0; i < np; i++)
@@ -7026,6 +7051,10 @@ static void *mix_av_thread(void *arg)
             shown_slot = ip;
             shown_k = want_p;
             prog_since = now;
+            if (rx[ip].held && now - rx[ip].frame <= 3000) { /* a cut: the preview's picture is on air at once */
+                mix_post(P, np, &rx[ip].last, ubuf, uniform, clock_us(CLOCK_MONOTONIC));
+                prog_splash = false;
+            }
         }
         if (!prog_splash && (!rx[ip].got || now - rx[ip].frame > 3000) && now - prog_since > 3000) {
             for (int i = 0; i < np; i++)
@@ -7037,6 +7066,10 @@ static void *mix_av_thread(void *arg)
         if (vr->k != shown_vk) {
             shown_vk = vr->k;
             prev_since = now;
+            if (nv && vr->held && now - vr->frame <= 3000) { /* after a cut: the old program, at once */
+                mix_post(V, nv, &vr->last, ubuf, uniform, clock_us(CLOCK_MONOTONIC));
+                prev_splash = false;
+            }
         }
         if (nv && !prev_splash && (!vr->got || now - vr->frame > 3000) && now - prev_since > 3000) {
             for (int i = 0; i < nv; i++)
@@ -7125,12 +7158,13 @@ static void *mix_av_thread(void *arg)
                     snprintf(r->vid, sizeof r->vid, "%dx%d %.2f fps", v.xres, v.yres,
                              v.frame_rate_D ? (double)v.frame_rate_N / v.frame_rate_D : 0.0);
                     if (prog)
-                        for (int i = 0; i < np; i++)
-                            post_frame(P[i], &v, recv_us);
+                        mix_post(P, np, &v, ubuf, uniform, recv_us);
                     if (r == vr)
-                        for (int i = 0; i < nv; i++)
-                            post_frame(V[i], &v, recv_us);
-                    ndi->recv_free_video_v2(r->recv, &v);
+                        mix_post(V, nv, &v, ubuf, uniform, recv_us);
+                    if (r->held) /* kept: the newest only */
+                        ndi->recv_free_video_v2(r->recv, &r->last);
+                    r->last = v;
+                    r->held = true;
                     if (!r->got || now - r->frame > 3000)
                         mix_source_state(true, r->k, MS_LIVE, r->vid);
                     r->got = true;
@@ -7201,6 +7235,7 @@ static void *mix_av_thread(void *arg)
         audio_close(P[i]);
     if (find)
         ndi->find_destroy(find);
+    free(ubuf);
     return NULL;
 }
 
@@ -7330,6 +7365,28 @@ static bool mv_take(struct mv_view *vw, const NDIlib_video_frame_v2_t *v)
     else
         rgb_scale(v->p_data, v->xres, v->yres, v->line_stride_in_bytes, bgr, d, dw, dh, vw->w * 2);
     vw->has = vw->dirty = true;
+    return true;
+}
+
+/* For mix_post: v as a 1920x1080 UYVY frame in buf (*out), or false: it already is one (or can't be shown). */
+static bool mix_uniform(const NDIlib_video_frame_v2_t *v, uint8_t *buf, NDIlib_video_frame_v2_t *out)
+{
+    uint32_t cc = (uint32_t)v->FourCC;
+    if ((cc == NDIlib_FourCC_video_type_UYVY || cc == NDIlib_FourCC_video_type_UYVA) && v->xres == 1920 &&
+        v->yres == 1080)
+        return false;
+    struct mv_view vw = { .w = 1920, .h = 1080, .px = buf };
+    if (!mv_take(&vw, v))
+        return false;
+    *out = *v;
+    out->xres = 1920;
+    out->yres = 1080;
+    out->FourCC = NDIlib_FourCC_video_type_UYVY;
+    out->picture_aspect_ratio = 16.0f / 9.0f;
+    out->frame_format_type = NDIlib_frame_format_type_progressive;
+    out->p_data = buf;
+    out->line_stride_in_bytes = 1920 * 2;
+    out->p_metadata = NULL;
     return true;
 }
 
