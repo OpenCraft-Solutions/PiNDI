@@ -151,7 +151,17 @@ static NDIlib_send_instance_t f_send_create(const NDIlib_send_create_t *c)
     return (NDIlib_send_instance_t)f;
 }
 static void f_send_destroy(NDIlib_send_instance_t p) { (void)p; }
-static int f_send_conns(NDIlib_send_instance_t p, uint32_t ms) { (void)p; (void)ms; return 1; }
+static int fsend_conns; /* receivers of every NDI output */
+static int f_send_conns(NDIlib_send_instance_t p, uint32_t ms) { (void)p; (void)ms; return fsend_conns; }
+static int ovl_receivers(void)
+{
+    int n = 0;
+    pthread_mutex_lock(&flock);
+    for (int i = 0; i < nfrecv; i++)
+        n += frecvs[i]->alive && frecvs[i]->ovl && frecvs[i]->bw != NDIlib_recv_bandwidth_lowest;
+    pthread_mutex_unlock(&flock);
+    return n;
+}
 static void f_send_video(NDIlib_send_instance_t p, const NDIlib_video_frame_v2_t *v)
 {
     struct fsend *f = (struct fsend *)p;
@@ -361,6 +371,15 @@ int main(void)
 
     int t = wait_for(P, 1, 3000);
     CHECK(t >= 0, "program output shows source 1 (after %d ms)", t);
+    usleep(2500000);
+    CHECK(ovl_receivers() == 0 && fsend_get("PROGRAM").frames == 0,
+          "no one receives NDI PROGRAM: the overlay not received for it, nothing sent");
+    fsend_conns = 1;
+    uint64_t o0 = now_ms();
+    while (!ovl_receivers() && now_ms() - o0 < 4000)
+        usleep(10000);
+    CHECK(ovl_receivers() == 1, "a receiver of NDI PROGRAM: the overlay received for it (after %llu ms)",
+          (unsigned long long)(now_ms() - o0));
     t = wait_send("PROGRAM", 1, 2000);
     CHECK(t >= 0, "NDI PROGRAM sends source 1 (after %d ms)", t);
     t = wait_send("PREVIEW", 2, 2000);
@@ -563,6 +582,10 @@ int main(void)
     CHECK(fs.y_mid == fs.y_top, "overlay off: none over NDI PROGRAM (Y %d, %d)", fs.y_mid, fs.y_top);
     fs = fsend_get("MULTIVIEW");
     CHECK(fs.frames > 10 && fs.w == 1920, "NDI MULTIVIEW sends (%d pictures)", fs.frames);
+    int pv0 = fsend_get("PREVIEW").frames, pg0 = fsend_get("PROGRAM").frames;
+    usleep(1000000);
+    int pv = fsend_get("PREVIEW").frames - pv0, pg = fsend_get("PROGRAM").frames - pg0;
+    CHECK(pv >= 25 && pv <= 34 && pg >= 50, "NDI PREVIEW at most 30 fps (%d in 1 s), PROGRAM in full (%d)", pv, pg);
 
     /* AUTO: a new transition number crossfades to the new program over PINDI_MIXER_FADE_MS (1 s). */
     ctl("program=1\npreview=2\noverlay=0\nblank=0\ntrans=1\n");
