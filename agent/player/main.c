@@ -96,14 +96,20 @@ static void standby_service(struct output *o)
     }
 }
 
-/* Called about once a second: follows HDMI hotplug on every output. */
-static void hotplug_poll(void)
+/* Called about once a second: follows HDMI hotplug on every output. On a PC, a screen nobody has seen yet is also
+ * looked for every 5 s: some screens and adapters (DisplayPort to VGA) don't signal being plugged in. */
+static void hotplug_poll(bool pi)
 {
+    static uint64_t probe_at[MAX_OUT];
     for (int i = 0; i < nout; i++) {
         struct output *o = &outs[i];
         if (o->pending != P_NONE || o->disabled)
             continue;
-        drmModeConnector *c = drmModeGetConnectorCurrent(drm_fd, o->conn_id);
+        bool probe = !pi && !o->active && !o->standby && now_ms() >= probe_at[i];
+        if (probe)
+            probe_at[i] = now_ms() + 5000;
+        drmModeConnector *c = probe ? drmModeGetConnector(drm_fd, o->conn_id)
+                                    : drmModeGetConnectorCurrent(drm_fd, o->conn_id);
         bool connected = c && c->connection == DRM_MODE_CONNECTED;
         drmModeFreeConnector(c);
         if (connected && !o->active && !o->standby) {
@@ -220,7 +226,7 @@ int main(void)
         }
         if (drm_fd >= 0 && now - last_poll >= 1000) {
             last_poll = now;
-            hotplug_poll();
+            hotplug_poll(pi);
         }
         if (now - last_ip >= 1000) {
             last_ip = now;
