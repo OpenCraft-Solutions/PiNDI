@@ -551,6 +551,7 @@ static bool native_run;
 static int test_soft_rows(void)
 {
     int fails = 0, xm[4] = { 0, 0, 1, 1 };
+    tables_init();
     uint32_t d[4];
     /* UYVY: white then black at BT.709 (720 lines and up). */
     uint8_t uyvy[4] = { 128, 235, 128, 16 };
@@ -558,6 +559,8 @@ static int test_soft_rows(void)
     row(&b, 0, xm, 4, d);
     CHECK(d[0] == 0xffffff && d[1] == 0xffffff && d[2] == 0 && d[3] == 0, "software scanout: UYVY white, black (%06x %06x)",
           d[0], d[2]);
+    row(&b, 0, xm, 2, d); /* 1:1: two pixels per chroma pair */
+    CHECK(d[0] == 0xffffff && d[1] == 0, "software scanout: UYVY 1:1 (%06x %06x)", d[0], d[1]);
     /* NV12 red (BT.601: SD) and XBGR8888 blue. */
     uint8_t nv12[6] = { 81, 81, 81, 81, 90, 240 }; /* two luma rows, one chroma row */
     b = (struct buf){ .fmt = DRM_FORMAT_NV12, .w = 2, .h = 2, .pitch = 2, .uv_off = 4, .map = nv12 };
