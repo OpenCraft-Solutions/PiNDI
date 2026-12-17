@@ -74,6 +74,10 @@ loader is left as it is.
   (`OUT_<serial>`).
 - H.264 streams are decoded in software (libavcodec), and NDI|HX by the NDI
   SDK.
+- Graphics that can only show RGB pictures at the screen's size (a server's
+  onboard graphics, many AMD cards) get each picture converted and scaled on
+  the CPU. The log says "video as RGB, converted in software". The overlay
+  isn't shown on such screens; NDI PROGRAM still carries it.
 - The wired network moves to systemd-networkd when Debian set it up with
   DHCP in `/etc/network/interfaces`, so the web interface's network settings
   apply. Any other setup (netplan, a static address, `interfaces.d`) is left
