@@ -132,7 +132,7 @@ struct output *share_claim(struct output *o, const char *name, const char *url, 
     for (int i = 0; i < nout && !L; i++)
         if (&outs[i] != o && outs[i].share_bw == bw && !strcmp(outs[i].share_src, name) &&
             !strcmp(outs[i].share_ip, ip) && outs[i].has_uyvy == o->has_uyvy && outs[i].has_nv16 == o->has_nv16 &&
-            outs[i].has_nv12 == o->has_nv12)
+            outs[i].has_nv12 == o->has_nv12 && outs[i].sw == o->sw)
             L = &outs[i];
     if (L) {
         o->leader = L;

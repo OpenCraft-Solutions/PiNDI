@@ -18,7 +18,7 @@ int wake_pipe[2] = { -1, -1 };
  * NV12 is what the hardware H.264 decoder writes: its planes are 16 lines aligned. */
 int nv12_rows(int h) { return (h + 15) & ~15; }
 
-static bool buf_alloc(int w, int h, uint32_t fmt, bool scanout, struct buf *b)
+bool buf_create(int w, int h, uint32_t fmt, struct buf *b)
 {
     bool nv16 = fmt == DRM_FORMAT_NV16, nv12 = fmt == DRM_FORMAT_NV12;
     int bpp = nv16 || nv12 ? 8 : fmt == DRM_FORMAT_UYVY ? 16 : 32;
@@ -40,7 +40,7 @@ static bool buf_alloc(int w, int h, uint32_t fmt, bool scanout, struct buf *b)
     uint32_t handles[4] = { c.handle, nv16 || nv12 ? c.handle : 0 };
     uint32_t pitches[4] = { c.pitch, nv16 || nv12 ? c.pitch : 0 };
     uint32_t offsets[4] = { 0, (uint32_t)b->uv_off };
-    if (scanout && drmModeAddFB2(drm_fd, w, h, fmt, handles, pitches, offsets, &b->fb, 0))
+    if (drmModeAddFB2(drm_fd, w, h, fmt, handles, pitches, offsets, &b->fb, 0))
         goto fail;
     m.handle = c.handle;
     if (drmIoctl(drm_fd, DRM_IOCTL_MODE_MAP_DUMB, &m))
@@ -61,22 +61,36 @@ fail:
     return false;
 }
 
-/* A buffer the display can show. */
-bool buf_create(int w, int h, uint32_t fmt, struct buf *b)
-{
-    return buf_alloc(w, h, fmt, true, b);
-}
-
-/* The same memory layout, for the CPU only (software scanout): any format, the display needn't know it. */
+/* The same layout in ordinary memory, for the CPU only (software scanout): any format, and fast to read back,
+ * which a display buffer often isn't (graphics card memory, write-combined). */
 bool buf_create_cpu(int w, int h, uint32_t fmt, struct buf *b)
 {
-    return buf_alloc(w, h, fmt, false, b);
+    bool nv16 = fmt == DRM_FORMAT_NV16, nv12 = fmt == DRM_FORMAT_NV12;
+    int bpp = nv16 || nv12 ? 8 : fmt == DRM_FORMAT_UYVY ? 16 : 32;
+    int rows = nv16 ? h * 2 : nv12 ? nv12_rows(h) * 3 / 2 : h;
+    memset(b, 0, sizeof *b);
+    b->pitch = (uint32_t)(((size_t)w * bpp / 8 + 63) & ~(size_t)63);
+    b->size = (uint64_t)b->pitch * rows;
+    b->map = aligned_alloc(64, b->size);
+    if (!b->map) {
+        LOG("display: cannot allocate %dx%d buffer: %s", w, h, strerror(errno));
+        memset(b, 0, sizeof *b);
+        return false;
+    }
+    b->w = w;
+    b->h = h;
+    b->fmt = fmt;
+    b->uv_off = nv16 ? (uint64_t)b->pitch * h : nv12 ? (uint64_t)b->pitch * nv12_rows(h) : 0;
+    return true;
 }
 
 void buf_destroy(struct buf *b)
 {
-    if (!b->handle)
+    if (!b->handle) { /* ordinary memory (buf_create_cpu), or nothing */
+        free(b->map);
+        memset(b, 0, sizeof *b);
         return;
+    }
     if (b->map)
         munmap(b->map, b->size);
     if (b->fb)
