@@ -10,7 +10,7 @@
 static bool hx_wanted(struct output *o, struct rx *r)
 {
     bool to_hx = false;
-    if (!r->hx_mode && r->got_frame && *hw_dev && o->has_nv12 && strcmp(r->hw_failed, r->cur_src)) {
+    if (!r->hx_mode && r->got_frame && *hw_dev && o->has_nv12 && !o->sw && strcmp(r->hw_failed, r->cur_src)) {
         pthread_mutex_lock(&o->lock);
         to_hx = o->probe_codec && !strcmp(o->probe_codec, "NDI|HX (H.264)") && !strcmp(o->probe_src, r->cur_src);
         o->probe_codec = to_hx ? NULL : o->probe_codec;

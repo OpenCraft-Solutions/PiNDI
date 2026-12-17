@@ -18,7 +18,7 @@ int wake_pipe[2] = { -1, -1 };
  * NV12 is what the hardware H.264 decoder writes: its planes are 16 lines aligned. */
 int nv12_rows(int h) { return (h + 15) & ~15; }
 
-bool buf_create(int w, int h, uint32_t fmt, struct buf *b)
+static bool buf_alloc(int w, int h, uint32_t fmt, bool scanout, struct buf *b)
 {
     bool nv16 = fmt == DRM_FORMAT_NV16, nv12 = fmt == DRM_FORMAT_NV12;
     int bpp = nv16 || nv12 ? 8 : fmt == DRM_FORMAT_UYVY ? 16 : 32;
@@ -40,7 +40,7 @@ bool buf_create(int w, int h, uint32_t fmt, struct buf *b)
     uint32_t handles[4] = { c.handle, nv16 || nv12 ? c.handle : 0 };
     uint32_t pitches[4] = { c.pitch, nv16 || nv12 ? c.pitch : 0 };
     uint32_t offsets[4] = { 0, (uint32_t)b->uv_off };
-    if (drmModeAddFB2(drm_fd, w, h, fmt, handles, pitches, offsets, &b->fb, 0))
+    if (scanout && drmModeAddFB2(drm_fd, w, h, fmt, handles, pitches, offsets, &b->fb, 0))
         goto fail;
     m.handle = c.handle;
     if (drmIoctl(drm_fd, DRM_IOCTL_MODE_MAP_DUMB, &m))
@@ -59,6 +59,18 @@ fail:
     drmIoctl(drm_fd, DRM_IOCTL_MODE_DESTROY_DUMB, &d);
     memset(b, 0, sizeof *b);
     return false;
+}
+
+/* A buffer the display can show. */
+bool buf_create(int w, int h, uint32_t fmt, struct buf *b)
+{
+    return buf_alloc(w, h, fmt, true, b);
+}
+
+/* The same memory layout, for the CPU only (software scanout): any format, the display needn't know it. */
+bool buf_create_cpu(int w, int h, uint32_t fmt, struct buf *b)
+{
+    return buf_alloc(w, h, fmt, false, b);
 }
 
 void buf_destroy(struct buf *b)

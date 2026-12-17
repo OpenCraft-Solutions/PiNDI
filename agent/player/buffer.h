@@ -16,6 +16,7 @@ struct buf {
 
 int nv12_rows(int h);
 bool buf_create(int w, int h, uint32_t fmt, struct buf *b);
+bool buf_create_cpu(int w, int h, uint32_t fmt, struct buf *b);
 void buf_destroy(struct buf *b);
 void uyvy_to_nv16(const uint8_t *s, uint8_t *y, uint8_t *uv, int w);
 

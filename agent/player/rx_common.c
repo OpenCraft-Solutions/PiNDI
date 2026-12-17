@@ -25,7 +25,7 @@ void rx_init(struct output *o, struct rx *r)
                    : !strcasecmp(tr_s, "ndi") ? TR_NDI : !strcasecmp(tr_s, "srt") ? TR_SRT : TR_AUTO;
     /* SRT where the sender offers it: always when asked for, else with the hardware decoder (NDI's SpeedHQ is
      * the better picture where both are decoded in software). */
-    r->offer_ok = r->transport == TR_SRT || (r->transport == TR_AUTO && *hw_dev && o->has_nv12);
+    r->offer_ok = r->transport == TR_SRT || (r->transport == TR_AUTO && *hw_dev && o->has_nv12 && !o->sw);
 }
 
 void rx_cleanup(struct output *o, struct rx *r)

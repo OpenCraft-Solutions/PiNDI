@@ -3,6 +3,7 @@
 #include "buffer.h"
 #include "output.h"
 #include "overlay_plane.h"
+#include "soft_scanout.h"
 
 /* PINDI_OUT<n>_ROTATE (0/180) and _MIRROR (none/horizontal/vertical). The HVS can't do 90/270. */
 uint64_t rotation_value(struct output *o)
@@ -84,6 +85,19 @@ bool commit_buf(struct output *o, struct buf *b, double ar, int kind)
 {
     int dx, dy, dw, dh;
     fit_rect(o, ar, &dx, &dy, &dw, &dh);
+    bool soft = o->sw && b != &o->splash;
+    if (soft) { /* drawn into a screen buffer here, which fills the screen */
+        b = soft_frame(o, b, ar);
+        if (!b) {
+            if (!o->commit_logged)
+                LOG("display: output %d: no memory for %dx%d screen buffers", o->n, o->W, o->H);
+            o->commit_logged = true;
+            return false;
+        }
+        dx = dy = 0;
+        dw = o->W;
+        dh = o->H;
+    }
     bool ov = ov_pick(o, kind == P_VIDEO || kind == P_EXT), ov_failed = false;
     for (int attempt = 0; attempt < 3; attempt++) {
         drmModeAtomicReq *req = drmModeAtomicAlloc();
@@ -96,6 +110,8 @@ bool commit_buf(struct output *o, struct buf *b, double ar, int kind)
             o->pending = kind;
             if (ov_failed) /* fine without it: the overlay was what the display refused */
                 ov_refused(o);
+            if (soft)
+                soft_shown(o);
             return true;
         }
         if (errno == EINVAL && ov) { /* never let the overlay take the video down with it */
@@ -111,6 +127,15 @@ bool commit_buf(struct output *o, struct buf *b, double ar, int kind)
             o->rot_logged = true;
             o->rotation = DRM_MODE_ROTATE_0;
             continue;
+        }
+        if (errno == EINVAL && !o->sw && (kind == P_VIDEO || kind == P_EXT)) {
+            /* The display takes the format but not this picture (no scaling, say): software from now on. */
+            LOG("display: output %d: the display refused a %dx%d %.4s picture: converting in software",
+                o->n, b->w, b->h, (const char *)&b->fmt);
+            o->sw = true;
+            if (ov)
+                ov_unpick(o);
+            return commit_buf(o, b, ar, kind);
         }
         if (errno != EBUSY && !o->commit_logged) {
             LOG("display: output %d: commit failed: %s", o->n, strerror(errno));

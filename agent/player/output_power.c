@@ -7,6 +7,7 @@
 #include "output.h"
 #include "plane.h"
 #include "share.h"
+#include "soft_scanout.h"
 #include "splash.h"
 
 #include <drm_fourcc.h>
@@ -74,6 +75,7 @@ void output_disable(struct output *o)
     o->ov_touched = false;
     pthread_mutex_unlock(&o->lock);
     buf_destroy(&o->splash);
+    soft_free(o);
     free(o->base);
     free(o->comp);
     o->base = o->comp = NULL;

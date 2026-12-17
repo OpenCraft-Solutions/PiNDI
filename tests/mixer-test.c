@@ -85,6 +85,7 @@
 #include "../agent/player/rx_standby.c"
 #include "../agent/player/s302m.c"
 #include "../agent/player/share.c"
+#include "../agent/player/soft_scanout.c"
 #include "../agent/player/source_switch.c"
 #include "../agent/player/splash.c"
 #include "../agent/player/srt.c"
@@ -546,12 +547,35 @@ static bool native_run;
         }                                                                                                              \
     } while (0)
 
+/* Software scanout's conversion: 4 pixels of each video format to screen RGB (B, G, R, X), 2x scaled. */
+static int test_soft_rows(void)
+{
+    int fails = 0, xm[4] = { 0, 0, 1, 1 };
+    uint32_t d[4];
+    /* UYVY: white then black at BT.709 (720 lines and up). */
+    uint8_t uyvy[4] = { 128, 235, 128, 16 };
+    struct buf b = { .fmt = DRM_FORMAT_UYVY, .w = 2, .h = 720, .pitch = 4, .map = uyvy };
+    row(&b, 0, xm, 4, d);
+    CHECK(d[0] == 0xffffff && d[1] == 0xffffff && d[2] == 0 && d[3] == 0, "software scanout: UYVY white, black (%06x %06x)",
+          d[0], d[2]);
+    /* NV12 red (BT.601: SD) and XBGR8888 blue. */
+    uint8_t nv12[6] = { 81, 81, 81, 81, 90, 240 }; /* two luma rows, one chroma row */
+    b = (struct buf){ .fmt = DRM_FORMAT_NV12, .w = 2, .h = 2, .pitch = 2, .uv_off = 4, .map = nv12 };
+    row(&b, 1, xm, 4, d);
+    CHECK((d[0] >> 16) > 250 && (d[0] & 0xffff) < 0x0505 && d[3] == d[0], "software scanout: NV12 red (%06x)", d[0]);
+    uint8_t xbgr[8] = { 0, 0, 255, 0, 0, 0, 255, 0 };
+    b = (struct buf){ .fmt = DRM_FORMAT_XBGR8888, .w = 2, .h = 1, .pitch = 8, .map = xbgr };
+    row(&b, 0, xm, 4, d);
+    CHECK(d[0] == 0x0000ff && d[3] == 0x0000ff, "software scanout: XBGR8888 blue (%06x)", d[0]);
+    return fails;
+}
+
 int main(void)
 {
     setvbuf(stdout, NULL, _IOLBF, 0);
     const char *native = getenv("PINDI_TEST_NATIVE");
     native_run = native && *native;
-    int fails = 0;
+    int fails = test_soft_rows();
     fake.find_create_v2 = f_find_create;
     fake.find_destroy = f_find_destroy;
     fake.find_get_current_sources = f_find_sources;

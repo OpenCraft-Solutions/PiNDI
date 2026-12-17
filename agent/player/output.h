@@ -26,6 +26,11 @@ struct output {
     char conn_name[32];
     uint32_t conn_id, crtc_id, plane_id;
     bool has_uyvy, has_nv16, has_nv12;
+    /* Software scanout (soft_scanout.c): the display can't show video formats or scale, so pictures are
+     * drawn into screen-size RGB buffers (scr) on the CPU. Video buffers are then plain memory. */
+    bool sw;
+    struct buf scr[2];
+    int scr_next;
     struct { uint32_t fb, crtc, sx, sy, sw, sh, cx, cy, cw, ch, rot, enc; } pp;
     uint64_t enc_601, enc_709; /* COLOR_ENCODING values (pp.enc 0: not supported) */
     uint32_t p_mode, p_active, p_conn_crtc;

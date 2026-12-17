@@ -109,7 +109,7 @@ void output_service(struct output *o)
         o->want_realloc = false;
         int ok = 0;
         for (int b = 0; b < NBUF; b++)
-            if (buf_create(o->pw, o->ph, o->pfmt, &o->vid[b])) {
+            if ((o->sw ? buf_create_cpu : buf_create)(o->pw, o->ph, o->pfmt, &o->vid[b])) {
                 o->vstate[b] = B_FREE;
                 ok++;
             }

@@ -181,6 +181,10 @@ void discover_outputs(void)
         }
         if (!o->plane_id)
             continue;
+        /* RGB only (a server's onboard graphics): video in software, as UYVY or NV12 in memory. */
+        o->sw = !o->has_uyvy && !o->has_nv16 && !o->has_nv12;
+        if (o->sw)
+            o->has_uyvy = o->has_nv12 = true;
 
         used_crtcs |= 1u << crtc_idx;
         o->crtc_idx = crtc_idx;
@@ -218,7 +222,7 @@ void discover_outputs(void)
         for (int b = 0; b < OV_NBUF; b++)
             o->ovstate[b] = B_NONE;
         LOG("display: output %d = %s (video as %s)", o->n, o->conn_name,
-            o->has_uyvy ? "UYVY" : o->has_nv16 ? "NV16" : "RGB");
+            o->sw ? "RGB, converted in software" : o->has_uyvy ? "UYVY" : o->has_nv16 ? "NV16" : "RGB");
         /* Its own overlay, or the mixer's overlay on a program output (configure_mixer sets that up later). */
         bool mix_ovl = !strcmp(cfg("PINDI_MIXER", ""), "1") && *cfg("PINDI_MIXER_OVERLAY", "") &&
                        !strcmp(ocfg(o->n, "MIXER", ""), "program");

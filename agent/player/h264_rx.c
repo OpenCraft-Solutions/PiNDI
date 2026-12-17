@@ -44,7 +44,7 @@ bool h264_picture(struct output *o, struct h264_rx *r, const char *kind, const c
         r->chosen = true;
         if (!*r->dev)
             hwdec_scan(r->dev, sizeof r->dev); /* its driver may have loaded after the player started */
-        if (*r->dev && o->has_nv12 && !r->hw_failed)
+        if (*r->dev && o->has_nv12 && !o->sw && !r->hw_failed)
             r->hw_on = hwdec_open(o, &r->hw, r->dev, r->w, r->h);
         if (!r->hw_on)
             r->sw_on = swdec_open(o, &r->sw);
