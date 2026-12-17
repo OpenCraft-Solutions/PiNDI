@@ -135,6 +135,21 @@ void discover_outputs(void)
     if (!res || !pr)
         goto out;
 
+    /* The CRTC each connector is lit by now (the console's, at boot): it keeps it, and no other connector
+     * takes it. A CRTC left on without its connector is refused by some drivers (amdgpu). */
+    uint32_t lit[MAX_OUT * 4] = { 0 }, lit_crtcs = 0;
+    for (int i = 0; i < res->count_connectors && i < MAX_OUT * 4; i++) {
+        drmModeConnector *c = drmModeGetConnectorCurrent(drm_fd, res->connectors[i]);
+        drmModeEncoder *enc = c && c->encoder_id ? drmModeGetEncoder(drm_fd, c->encoder_id) : NULL;
+        for (int k = 0; enc && k < res->count_crtcs; k++)
+            if (res->crtcs[k] == enc->crtc_id) {
+                lit[i] = 1u << k;
+                lit_crtcs |= 1u << k;
+            }
+        drmModeFreeEncoder(enc);
+        drmModeFreeConnector(c);
+    }
+
     for (int i = 0; i < res->count_connectors && nout < MAX_OUT; i++) {
         drmModeConnector *c = drmModeGetConnectorCurrent(drm_fd, res->connectors[i]);
         if (!c)
@@ -158,7 +173,11 @@ void discover_outputs(void)
             drmModeFreeEncoder(enc);
         }
         int crtc_idx = -1;
+        uint32_t own = i < MAX_OUT * 4 ? lit[i] & possible & ~used_crtcs : 0;
         for (int k = 0; k < res->count_crtcs && crtc_idx < 0; k++)
+            if (own ? (own & (1u << k)) : (possible & (1u << k)) && !((used_crtcs | lit_crtcs) & (1u << k)))
+                crtc_idx = k;
+        for (int k = 0; k < res->count_crtcs && crtc_idx < 0; k++) /* all taken: any free one */
             if ((possible & (1u << k)) && !(used_crtcs & (1u << k)))
                 crtc_idx = k;
         drmModeFreeConnector(c);
