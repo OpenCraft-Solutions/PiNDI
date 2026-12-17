@@ -8,33 +8,52 @@
 #include <xf86drm.h>
 #include <xf86drmMode.h>
 
+/* Whether a screen is plugged into any of the device's connectors. */
+static bool any_connected(int fd, const drmModeRes *res)
+{
+    for (int i = 0; i < res->count_connectors; i++) {
+        drmModeConnector *c = drmModeGetConnector(fd, res->connectors[i]);
+        bool on = c && c->connection == DRM_MODE_CONNECTED;
+        if (c)
+            drmModeFreeConnector(c);
+        if (on)
+            return true;
+    }
+    return false;
+}
+
 /* Open the KMS device. Only vc4 for the first 10 s, then accept any KMS driver.
- * (Pi 4/5: card0 is the 3D GPU, the display controller is a separate card.) */
+ * (Pi 4/5: card0 is the 3D GPU, the display controller is a separate card.)
+ * With any driver (a PC), a device with a screen plugged in comes first, so a
+ * graphics card wins over unused onboard graphics. */
 bool display_open(bool any_driver)
 {
-    for (int i = 0; i < 8; i++) {
-        char path[32];
-        snprintf(path, sizeof path, "/dev/dri/card%d", i);
-        int fd = open(path, O_RDWR | O_CLOEXEC);
-        if (fd < 0)
-            continue;
-        drmVersion *v = drmGetVersion(fd);
-        bool want = v && (any_driver || strcmp(v->name, "vc4") == 0);
-        drmModeRes *res = want ? drmModeGetResources(fd) : NULL;
-        if (res && res->count_connectors > 0 && res->count_crtcs > 0 &&
-            !drmSetClientCap(fd, DRM_CLIENT_CAP_UNIVERSAL_PLANES, 1) &&
-            !drmSetClientCap(fd, DRM_CLIENT_CAP_ATOMIC, 1)) {
-            LOG("display: using %s (%s)", path, v->name);
-            drmModeFreeResources(res);
-            drmFreeVersion(v);
-            drm_fd = fd;
-            return true;
+    for (int pass = any_driver ? 0 : 1; pass < 2; pass++) {
+        for (int i = 0; i < 8; i++) {
+            char path[32];
+            snprintf(path, sizeof path, "/dev/dri/card%d", i);
+            int fd = open(path, O_RDWR | O_CLOEXEC);
+            if (fd < 0)
+                continue;
+            drmVersion *v = drmGetVersion(fd);
+            bool want = v && (any_driver || strcmp(v->name, "vc4") == 0);
+            drmModeRes *res = want ? drmModeGetResources(fd) : NULL;
+            if (res && res->count_connectors > 0 && res->count_crtcs > 0 &&
+                (pass == 1 || any_connected(fd, res)) &&
+                !drmSetClientCap(fd, DRM_CLIENT_CAP_UNIVERSAL_PLANES, 1) &&
+                !drmSetClientCap(fd, DRM_CLIENT_CAP_ATOMIC, 1)) {
+                LOG("display: using %s (%s)", path, v->name);
+                drmModeFreeResources(res);
+                drmFreeVersion(v);
+                drm_fd = fd;
+                return true;
+            }
+            if (res)
+                drmModeFreeResources(res);
+            if (v)
+                drmFreeVersion(v);
+            close(fd);
         }
-        if (res)
-            drmModeFreeResources(res);
-        if (v)
-            drmFreeVersion(v);
-        close(fd);
     }
     return false;
 }
