@@ -68,22 +68,37 @@ loader is left as it is.
 - With screens connected, the PC works like a Pi: splash, outputs and mixer
   roles on its screens. Without screens, it runs headless. After 10 s without
   a display the mixer starts with NDI in and out only (PROGRAM, PREVIEW,
-  MULTIVIEW). The overlay needs a program screen.
+  MULTIVIEW). The overlay needs a program screen. If a display turns up
+  later, the player restarts by itself to use it. Screens on ports that don't
+  signal being plugged in (a DisplayPort-to-VGA adapter) are found within
+  5 s.
 - A PC has no serial number like a Pi's. `install.sh` makes one from the
   machine ID and keeps it in `/etc/pindi/serial`. It names the PC's streams
-  (`OUT_<serial>`).
+  (`OUT_<serial>`). If you clone an installed disk to another PC, give the
+  clone its own ID first: delete `/etc/pindi/serial`, run
+  `systemd-machine-id-setup` after emptying `/etc/machine-id`, and run
+  `install.sh` again.
 - H.264 streams are decoded in software (libavcodec), and NDI|HX by the NDI
   SDK.
 - Graphics that can only show RGB pictures at the screen's size (a server's
   onboard graphics, many AMD cards) get each picture converted and scaled on
   the CPU. The log says "video as RGB, converted in software". The overlay
   isn't shown on such screens; NDI PROGRAM still carries it.
+- Sound plays on the HDMI or DisplayPort port of the screen, found by the
+  monitor's name. If no port reports a monitor (some cards and monitors
+  don't), the first port is used. The headphone setting plays on the PC's
+  default sound device.
 - The wired network moves to systemd-networkd when Debian set it up with
   DHCP in `/etc/network/interfaces`, so the web interface's network settings
-  apply. Any other setup (netplan, a static address, `interfaces.d`) is left
-  as it is, and the network settings in the web interface then don't apply.
-- Wi-Fi, Pi cameras and the headphone jack are Pi features. On a PC, set up
-  Wi-Fi in the operating system.
+  apply. Any other setup (NetworkManager, netplan, a static address, Wi-Fi,
+  `interfaces.d`) is left as it is. The web interface then says so in place
+  of its network settings. Name servers set only in `/etc/resolv.conf` keep
+  working.
+- Wi-Fi and Pi cameras are Pi features. On a PC, set up Wi-Fi in the
+  operating system. The console on the first screen stays: it shows when the
+  player isn't running.
+- The keypad and the Device card show the CPU temperature from the CPU's own
+  sensor (Intel `coretemp`, AMD `k10temp`).
 - `uninstall.sh` gives back the original `/etc/network/interfaces`.
 
 ## Updating
