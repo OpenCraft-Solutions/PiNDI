@@ -35,16 +35,34 @@ def throttled():
     return _throttle_cache["v"]
 
 
+CPU_HWMON = ("coretemp", "k10temp", "zenpower")
+
+
+def cpu_temp():
+    """The CPU temperature in degrees C, or None. A Pi has it as thermal zone 0; a PC may have no thermal zones,
+    and then it is the hottest sensor of the CPU's hwmon driver (Intel coretemp, AMD k10temp or zenpower)."""
+    temp = read_text("/sys/class/thermal/thermal_zone0/temp").strip()
+    if temp.isdigit():
+        return round(int(temp) / 1000, 1)
+    base = "/sys/class/hwmon"
+    for h in sorted(os.listdir(base)) if os.path.isdir(base) else []:
+        if read_text(os.path.join(base, h, "name")).strip() in CPU_HWMON:
+            vals = [read_text(os.path.join(base, h, f)).strip() for f in os.listdir(os.path.join(base, h))
+                    if re.fullmatch(r"temp\d+_input", f)]
+            vals = [int(v) for v in vals if v.isdigit()]
+            return round(max(vals) / 1000, 1) if vals else None
+    return None
+
+
 def metrics():
     """The numbers behind health() and the network traffic, for the API (the endpoint manager graphs them).
     None where unknown."""
-    temp = read_text("/sys/class/thermal/thermal_zone0/temp").strip()
     mem = {}
     for line in read_text("/proc/meminfo").splitlines():
         k, _, v = line.partition(":")
         mem[k] = int(v.split()[0]) if v.split() else 0
     st = os.statvfs("/")
-    return {"cpu_temp": round(int(temp) / 1000, 1) if temp.isdigit() else None,
+    return {"cpu_temp": cpu_temp(),
             "load": round(os.getloadavg()[0], 2), "cores": os.cpu_count() or 1,
             "memory_pct": round(100 - 100.0 * mem.get("MemAvailable", 0) / mem["MemTotal"], 1)
             if mem.get("MemTotal") else None,

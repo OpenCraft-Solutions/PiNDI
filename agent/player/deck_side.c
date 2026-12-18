@@ -3,6 +3,8 @@
 #include "deck_draw.h"
 #include "mix_rx.h"
 
+#include <dirent.h>
+
 /* How busy the network is, in percent: of the wired ports (those with a link speed), the busiest one, in its
  * busier direction (they are full duplex), against its link speed. Over the time since the last call; -1 the first
  * time, or without a wired link. */
@@ -64,6 +66,49 @@ static int deck_net_percent(uint64_t now)
     return pct;
 }
 
+/* The CPU temperature in whole degrees C, or -1. A Pi has it as thermal zone 0; a PC may have no thermal zones,
+ * and then it is the hottest sensor of the CPU's hwmon driver (Intel coretemp, AMD k10temp or zenpower). */
+static int cpu_temp(void)
+{
+    int t = -1;
+    FILE *f = fopen("/sys/class/thermal/thermal_zone0/temp", "r");
+    if (f) {
+        if (fscanf(f, "%d", &t) != 1)
+            t = -1;
+        fclose(f);
+        return t >= 0 ? (t + 500) / 1000 : -1;
+    }
+    DIR *d = opendir("/sys/class/hwmon");
+    struct dirent *e;
+    while (d && (e = readdir(d))) {
+        char path[300], name[32] = "";
+        if (e->d_name[0] == '.')
+            continue;
+        snprintf(path, sizeof path, "/sys/class/hwmon/%s/name", e->d_name);
+        if (!(f = fopen(path, "r")))
+            continue;
+        if (!fgets(name, sizeof name, f))
+            name[0] = 0;
+        fclose(f);
+        name[strcspn(name, "\n")] = 0;
+        if (strcmp(name, "coretemp") && strcmp(name, "k10temp") && strcmp(name, "zenpower"))
+            continue;
+        for (int i = 1; i <= 64; i++) {
+            int v;
+            snprintf(path, sizeof path, "/sys/class/hwmon/%s/temp%d_input", e->d_name, i);
+            if (!(f = fopen(path, "r")))
+                continue;
+            if (fscanf(f, "%d", &v) == 1 && v >= 0 && (v + 500) / 1000 > t)
+                t = (v + 500) / 1000;
+            fclose(f);
+        }
+        break;
+    }
+    if (d)
+        closedir(d);
+    return t;
+}
+
 /* side[0]: CPU; side[1]: temperature and memory; side[2]: the network (deck_net_percent). From /proc and /sys; CPU
  * and network are over the time since the last call. */
 void deck_side_stats(struct deck_side side[DECK_SIDE_STATS], uint64_t now)
@@ -84,14 +129,7 @@ void deck_side_stats(struct deck_side side[DECK_SIDE_STATS], uint64_t now)
     int cpu = all > c_all && c_all ? (int)((busy - c_busy) * 100 / (all - c_all)) : -1;
     c_busy = busy;
     c_all = all;
-    int temp = -1;
-    f = fopen("/sys/class/thermal/thermal_zone0/temp", "r");
-    if (f && fscanf(f, "%d", &temp) == 1)
-        temp = (temp + 500) / 1000;
-    else
-        temp = -1;
-    if (f)
-        fclose(f);
+    int temp = cpu_temp();
     /* Memory in use: all but what is available. */
     long total = 0, avail = 0;
     char line[256];
