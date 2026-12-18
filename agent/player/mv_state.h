@@ -33,6 +33,7 @@ struct mv {
     int nm;
     struct ndi_out *NM; /* the NDI output MULTIVIEW, if on */
     uint8_t *cv;        /* the canvas */
+    uint8_t *lk;        /* it, under a mask with a padlock (NULL: never locked) */
     struct mv_view vw[MV_VIEWS];
     FT_Library lib;
     FT_Face face;
@@ -48,6 +49,7 @@ struct mv {
 
     /* This pass of the loop. */
     int prog, prev;
+    bool locked; /* the controls are: shown under a mask (lk) */
     bool blank, ovl, frozen;
     bool on_ovl[MIX_SRC]; /* sources on air as the overlay (the same stream also set up as a source) */
 };

@@ -80,4 +80,5 @@ void mv_cleanup(struct mv *s)
     if (s->lib)
         FT_Done_FreeType(s->lib);
     free(s->cv);
+    free(s->lk);
 }

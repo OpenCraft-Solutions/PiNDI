@@ -32,7 +32,7 @@ void deck_layout(int rows, int cols, struct deck_look *l)
     static const int controls[] = { DK_OVERLAY, DK_CUT, DK_AUTO, DK_BLANK, DK_FREEZE };
     for (int c = 0; c < cols && c < (int)(sizeof controls / sizeof controls[0]); c++) {
         struct deck_look *s = &l[(rows - 1) * cols + c];
-        s->kind = mix_locked() && (controls[c] == DK_CUT || controls[c] == DK_AUTO) ? DK_LOCKED : controls[c];
+        s->kind = mix_locked() ? DK_LOCKED : controls[c];
         s->on = s->kind == DK_OVERLAY ? ovl : s->kind == DK_BLANK ? blank : s->kind == DK_FREEZE && frozen;
         s->dim = s->kind == DK_OVERLAY && !*mix.ovl;
         s->k = s->kind == DK_AUTO ? fade_ms : 0;

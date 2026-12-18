@@ -408,8 +408,8 @@ mixer too:
 | F | Freeze on or off |
 | Pause/Break | Lock the keyboard and the keypad, or unlock them |
 
-While they are locked, their other keys do nothing: the multiview's preview
-label says CONTROLS LOCKED, and the keypad's CUT and AUTO keys say LOCKED. The
+While they are locked, their other keys do nothing: the multiview goes
+dark grey, with a big padlock in its middle, and the keypad's bottom row says LOCKED. The
 web page and the API still work. The mixer unlocks itself when its last
 keyboard is unplugged, or the player restarts.
 

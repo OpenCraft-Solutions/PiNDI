@@ -1461,9 +1461,28 @@ int main(void)
               mix.program, mix.preview);
         struct deck_look ll[15];
         deck_layout(3, 5, ll);
-        CHECK(ll[11].kind == DK_LOCKED && ll[12].kind == DK_LOCKED && ll[13].kind == DK_BLANK,
-              "deck: locked, CUT and AUTO say so");
-        KEY(KEY_PAUSE, 1);
+        bool all = ll[0].kind == DK_SRC;
+        for (int i = 10; i < 15; i++)
+            all &= ll[i].kind == DK_LOCKED;
+        CHECK(all, "deck: locked, the bottom row says so");
+        /* The padlock in the multiview's middle: its body (amber), gone once unlocked. */
+        size_t at = (size_t)(540 + 10) * 3840 + (960 - 70) * 2;
+        static uint8_t mvp[NDI_OUT_SZ];
+        for (int lock = 1; lock >= 0; lock--) {
+            bool amber = !lock;
+            for (uint64_t q0 = now_ms(); amber != (lock == 1) && now_ms() - q0 < 3000; usleep(20000)) {
+                pthread_mutex_lock(&flock);
+                for (int i = 0; i < nfsend; i++)
+                    if (!strcmp(fsends[i].name, "MULTIVIEW") && fsends[i].last)
+                        memcpy(mvp, fsends[i].last, sizeof mvp);
+                pthread_mutex_unlock(&flock);
+                amber = mvp[at] == 58 && mvp[at + 1] == 170 && mvp[at + 2] == 162;
+            }
+            CHECK(amber == (lock == 1), "multiview: the padlock is %s (U %d, Y %d, V %d)", lock ? "shown" : "gone",
+                  mvp[at], mvp[at + 1], mvp[at + 2]);
+            if (lock)
+                KEY(KEY_PAUSE, 1);
+        }
         KEY(KEY_3, 1);
         deck_layout(3, 5, ll);
         CHECK(!mix_locked() && mix.preview == 3 && ll[11].kind == DK_CUT, "keyboard: Pause unlocks (preview %d)",
