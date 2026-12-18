@@ -49,6 +49,25 @@ bool url_reachable(const char *url)
     return own;
 }
 
+/* Source src, wanted from ip ("": any host). Itself if it is announced at ip (or any will do). Announced at an
+ * address this device can't reach (url_reachable: a sender's adapter without a network), but asked for at ip: the
+ * same stream at ip, on the announced port (a sender takes connections on all its addresses). Else NULL. The
+ * copy is the calling thread's own, until its next call. */
+const NDIlib_source_t *source_at_ip(const NDIlib_source_t *src, const char *ip)
+{
+    static __thread NDIlib_source_t at;
+    static __thread char url[96];
+    if (!*ip || url_has_ip(src->p_url_address, ip))
+        return src;
+    if (!src->p_url_address || url_reachable(src->p_url_address))
+        return NULL;
+    const char *port = strrchr(src->p_url_address, ':');
+    snprintf(url, sizeof url, "%s%s", ip, port ? port : "");
+    at = *src;
+    at.p_url_address = url;
+    return &at;
+}
+
 /* The host part of NDI URL "ip:port" into out (n bytes). */
 void url_host(const char *url, char *out, size_t n)
 {
@@ -138,19 +157,19 @@ static int switch_to(struct output *o, const char *stream, const char *ip, const
 const NDIlib_source_t *find_primary(struct output *o, const NDIlib_source_t *srcs, uint32_t count,
                                            const char *failed_src, const char *left_url)
 {
-    const NDIlib_source_t *pick = NULL;
-    int best = -1;
+    int best = -1, best_i = -1;
     for (uint32_t i = 0; i < count; i++) {
         if (!srcs[i].p_ndi_name || !name_matches(srcs[i].p_ndi_name, o->target, o->alt))
             continue;
-        if (*o->source_ip && !url_has_ip(srcs[i].p_url_address, o->source_ip))
+        const NDIlib_source_t *s = source_at_ip(&srcs[i], o->source_ip);
+        if (!s)
             continue;
-        int score = (url_reachable(srcs[i].p_url_address) ? 4 : 0) + (strcmp(srcs[i].p_ndi_name, failed_src) ? 2 : 0) +
-                    (!*left_url || !srcs[i].p_url_address || strcmp(srcs[i].p_url_address, left_url) ? 1 : 0);
+        int score = (url_reachable(s->p_url_address) ? 4 : 0) + (strcmp(s->p_ndi_name, failed_src) ? 2 : 0) +
+                    (!*left_url || !s->p_url_address || strcmp(s->p_url_address, left_url) ? 1 : 0);
         if (score > best) {
             best = score;
-            pick = &srcs[i];
+            best_i = (int)i;
         }
     }
-    return pick;
+    return best_i < 0 ? NULL : source_at_ip(&srcs[best_i], o->source_ip);
 }

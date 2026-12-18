@@ -48,18 +48,19 @@ bool mix_unreachable(int k, const char *src, const char *url)
 const NDIlib_source_t *mix_find_stream(const NDIlib_source_t *srcs, uint32_t count, const char *want,
                                               const char *ip)
 {
-    const NDIlib_source_t *other = NULL;
+    int other = -1;
     for (uint32_t i = 0; i < count; i++) {
         if (!srcs[i].p_ndi_name || (strcasecmp(srcs[i].p_ndi_name, want) && !name_matches(srcs[i].p_ndi_name, want, "")))
             continue;
-        if (*ip && !url_has_ip(srcs[i].p_url_address, ip))
+        const NDIlib_source_t *s = source_at_ip(&srcs[i], ip); /* from ip: there, even if announced elsewhere */
+        if (!s)
             continue;
-        if (url_reachable(srcs[i].p_url_address))
-            return &srcs[i];
-        if (!other)
-            other = &srcs[i];
+        if (url_reachable(s->p_url_address))
+            return s;
+        if (other < 0)
+            other = (int)i;
     }
-    return other;
+    return other < 0 ? NULL : source_at_ip(&srcs[other], ip);
 }
 
 /* Source k among the discovered sources. */

@@ -594,6 +594,15 @@ static int test_soft_rows(void)
     CHECK(pick == &two[1], "the reachable copy of a stream is picked");
     pick = mix_find_stream(two, 1, "CAM 9", "");
     CHECK(pick == &two[0], "an unreachable copy is still picked when it is the only one");
+    /* Asked for at an IP: an unreachable announcement is connected to there, on its port; a reachable one from
+     * another host is not this source. */
+    pick = mix_find_stream(two, 1, "CAM 9", "192.168.42.111");
+    CHECK(pick && !strcmp(pick->p_url_address, "192.168.42.111:5961") && !strcmp(pick->p_ndi_name, "PC (CAM 9)"),
+          "an unreachable announcement is reached at the source's IP (%s)", pick ? pick->p_url_address : "none");
+    pick = mix_find_stream(two + 1, 1, "CAM 9", "192.168.42.111");
+    CHECK(!pick, "a reachable stream from another host is not the source at that IP");
+    pick = mix_find_stream(two + 1, 1, "CAM 9", "192.168.1.9");
+    CHECK(pick == &two[1], "a stream announced at the source's IP is itself");
     char host[64];
     url_host("169.254.33.111:5962", host, sizeof host);
     CHECK(!strcmp(host, "169.254.33.111"), "the host part of a sender's address (%s)", host);

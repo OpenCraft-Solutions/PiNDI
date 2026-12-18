@@ -167,12 +167,16 @@ void *ov_thread(void *arg)
             ndi->find_wait_for_sources(find, 500);
             uint32_t count = 0;
             const NDIlib_source_t *srcs = ndi->find_get_current_sources(find, &count);
-            const NDIlib_source_t *pick = NULL; /* one at an address this device can reach first */
-            for (uint32_t i = 0; i < count && !(pick && url_reachable(pick->p_url_address)); i++)
-                if (srcs[i].p_ndi_name && name_matches(srcs[i].p_ndi_name, o->ov_target, "") &&
-                    (!*o->ov_ip || url_has_ip(srcs[i].p_url_address, o->ov_ip)) &&
-                    (!pick || url_reachable(srcs[i].p_url_address)))
-                    pick = &srcs[i];
+            int pi = -1; /* one at an address this device can reach first; from ov_ip: there (source_at_ip) */
+            for (uint32_t i = 0; i < count; i++) {
+                const NDIlib_source_t *s = srcs[i].p_ndi_name && name_matches(srcs[i].p_ndi_name, o->ov_target, "")
+                                               ? source_at_ip(&srcs[i], o->ov_ip) : NULL;
+                if (s && (pi < 0 || url_reachable(s->p_url_address)))
+                    pi = (int)i;
+                if (s && url_reachable(s->p_url_address))
+                    break;
+            }
+            const NDIlib_source_t *pick = pi < 0 ? NULL : source_at_ip(&srcs[pi], o->ov_ip);
             if (pick) {
                 NDIlib_recv_create_v3_t rc = {
                     .source_to_connect_to = *pick,

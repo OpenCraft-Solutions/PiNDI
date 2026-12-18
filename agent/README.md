@@ -967,7 +967,9 @@ PiNDI helps in two ways, under each input's **Settings**:
   169.254.x.x, which this device can't reach"). Turn the unused adapter off
   on the sender, or restart its NDI software after its network is up. If
   the same stream is also announced at a reachable address, that one is
-  used.
+  used. Or set the sender's real address as the source's IP (mixer
+  sources, the overlay, an output's source IP): PiNDI then connects to the
+  stream there, on the port it announces.
 - **Pictures stall for seconds, sound drifts later, sources reconnect:** a
   sender on Wi-Fi. Full NDI 1080p is 100 Mbit/s or more per stream; use a
   cable for every sender.
