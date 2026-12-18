@@ -4,6 +4,7 @@
 #include "deck_draw.h"
 #include "deck_layout.h"
 #include "deck_side.h"
+#include "mix_state.h"
 
 #include <ft2build.h>
 #include FT_FREETYPE_H
@@ -69,7 +70,7 @@ void *mix_deck_thread(void *arg)
             while ((n = read(d.fd, in, sizeof in)) > 0) {
                 bool down = false;
                 int slot = drv->key(&d, in, (size_t)n, &down);
-                if (slot >= 0 && slot < keys && down && known[slot])
+                if (slot >= 0 && slot < keys && down && known[slot] && !mix_locked())
                     deck_press(&shown[slot]); /* what the key showed when pressed */
             }
             if (n < 0 && errno != EAGAIN && errno != EINTR)

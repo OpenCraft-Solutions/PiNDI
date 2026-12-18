@@ -8,7 +8,7 @@
 #include FT_FREETYPE_H
 
 /* What a key does. */
-enum { DK_NONE, DK_SRC, DK_OVERLAY, DK_CUT, DK_AUTO, DK_BLANK, DK_FREEZE };
+enum { DK_NONE, DK_SRC, DK_OVERLAY, DK_CUT, DK_AUTO, DK_BLANK, DK_FREEZE, DK_LOCKED };
 
 /* What a key shows, and so what it does: drawn again only when this changes. */
 struct deck_look {

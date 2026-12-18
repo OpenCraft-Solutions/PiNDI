@@ -32,7 +32,7 @@ void deck_layout(int rows, int cols, struct deck_look *l)
     static const int controls[] = { DK_OVERLAY, DK_CUT, DK_AUTO, DK_BLANK, DK_FREEZE };
     for (int c = 0; c < cols && c < (int)(sizeof controls / sizeof controls[0]); c++) {
         struct deck_look *s = &l[(rows - 1) * cols + c];
-        s->kind = controls[c];
+        s->kind = mix_locked() && (controls[c] == DK_CUT || controls[c] == DK_AUTO) ? DK_LOCKED : controls[c];
         s->on = s->kind == DK_OVERLAY ? ovl : s->kind == DK_BLANK ? blank : s->kind == DK_FREEZE && frozen;
         s->dim = s->kind == DK_OVERLAY && !*mix.ovl;
         s->k = s->kind == DK_AUTO ? fade_ms : 0;
@@ -114,6 +114,11 @@ void deck_draw(FT_Face f, uint32_t *px, int n, const struct deck_look *l)
             deck_frame(px, n, DS(7), red);
         if (f)
             deck_label(f, px, n, "BLANK", DS(22), DS(8), n - DS(8), DS(47), l->on ? red : white);
+        break;
+    case DK_LOCKED:
+        deck_fill(px, n, 0, 0, n, n, 0x101418);
+        if (f)
+            deck_label(f, px, n, "LOCKED", DS(20), m, n - m, DS(47), 0xd0a020);
         break;
     case DK_FREEZE:
         deck_fill(px, n, 0, 0, n, n, l->on ? 0xe0c000 : 0x2a3644);

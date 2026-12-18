@@ -19,6 +19,12 @@ const char *mix_label(int k)
     return *mix.src[k - 1].label ? mix.src[k - 1].label : mix.src[k - 1].stream;
 }
 
+/* Whether the keyboard's lock key has switched the keyboard and the keypad off. */
+bool mix_locked(void)
+{
+    return __atomic_load_n(&mix.locked, __ATOMIC_RELAXED);
+}
+
 /* The overlay shown or not: the overlay of every program output. */
 void mix_overlay_apply(bool on)
 {

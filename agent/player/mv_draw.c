@@ -66,7 +66,8 @@ static bool mv_draw_view(struct mv *s, int i, const bool *vis, uint64_t now)
         snprintf(num, sizeof num, "%d", k);
     const char *name = k && mix.src[k - 1].set ? mix_label(k) : "";
     if (i < 2)
-        snprintf(label, sizeof label, "%s   %s  %s%s", i ? "PROGRAM" : "PREVIEW", num, name,
+        snprintf(label, sizeof label, "%s   %s  %s%s", i ? "PROGRAM" :
+                 mix_locked() ? "PREVIEW  (CONTROLS LOCKED)" : "PREVIEW", num, name,
                  i && s->blank ? "   BLANK" : i && s->frozen ? (s->ovl ? "   FROZEN  +  OVERLAY" : "   FROZEN")
                                                              : s->ovl ? "   +  OVERLAY" : "");
     else

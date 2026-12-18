@@ -39,13 +39,14 @@ MIXER_ROLES = [("", "Its own stream (not part of the mixer)"), ("program", "Mixe
 # A keyboard plugged into the device: the keys' names (player/mix_keys.c's; from the browser's key codes, see keyName
 # in static/), and each action's key unless set (PINDI_MIXER_KEY_<ACTION>; "none" = no key).
 MIXER_KEYS = tuple("abcdefghijklmnopqrstuvwxyz0123456789") + tuple("f%d" % n for n in range(1, 13)) + (
-    "space", "enter", "arrowup", "arrowdown", "arrowleft", "arrowright", "home", "end", "pageup", "pagedown", "insert",
+    "escape", "pause", "space", "enter", "arrowup", "arrowdown", "arrowleft", "arrowright", "home", "end", "pageup", "pagedown", "insert",
     "minus", "equal", "comma", "period", "slash", "semicolon", "quote", "bracketleft", "bracketright", "backslash",
     "backquote", "numpadadd", "numpadsubtract", "numpadmultiply", "numpaddivide", "numpaddecimal")
 
 
 MIXER_KEY_ACTIONS = (("cut", "Cut", "space"), ("auto", "Transition (AUTO)", "t"), ("overlay", "Overlay", "o"),
-                     ("blank", "Blank", "b"), ("freeze", "Freeze", "f")) + tuple(
+                     ("blank", "Blank", "b"), ("freeze", "Freeze", "f"),
+                     ("lock", "Lock keyboard and keypad", "pause")) + tuple(
                          ("src%d" % k, "Preview source %d" % k, str(k % 10)) for k in range(1, MIX_SRC + 1))
 
 

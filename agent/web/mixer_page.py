@@ -59,7 +59,8 @@ def mixer_settings_html(hidden, outs, srcs):
         'the CPU. Program at 30: a 60p source goes out as 1080p30 and costs half; the sound is unchanged.</p>'
         '<h3 class="group">Keyboard</h3><label class="check"><input type="checkbox" name="keyboard" value="1"%s> '
         'A keyboard plugged into the device runs the mixer</label><div class="mix-keys">%s</div>'
-        '<p class="hint">Click a field and press its key; Backspace or Delete leaves it without one. While the mixer '
+        '<p class="hint">Click a field and press its key; Backspace or Delete leaves it without one. The lock key '
+        'switches the keyboard and the keypad off until it is pressed again (the multiview shows it). While the mixer '
         'runs, the keyboard types nowhere else. The mixer page uses these keys too.</p>'
         '<h3 class="group">Outputs</h3><div class="row">%s</div>'
         '<h3 class="group">NDI outputs</h3>%s'
@@ -123,10 +124,10 @@ def mixer_page(session):
         '<button type="button" class="mix-freeze" id="mix-freeze">FREEZE</button></div>'
         '<p class="hint">Keys: %s. A source&#39;s key puts it on preview, with Shift on program. Blank: program '
         'black and silent; freeze: its picture held, the sound on.%s</p>'
-        '</div>' % (session["csrf"], esc(json.dumps({k: a for a, k in keys.items() if k})), bus("program"),
+        '</div>' % (session["csrf"], esc(json.dumps({k: a for a, k in keys.items() if k and a != "lock"})), bus("program"),
                     bus("preview"),
                     "" if st["overlay_stream"] else " disabled title=\"No overlay stream set up\"",
                     esc(", ".join("%s %s" % (keys[a].capitalize(), name.lower()) for a, name, _ in MIXER_KEY_ACTIONS
-                                  if keys[a] and (not a.startswith("src") or a == "src1"))),
+                                  if keys[a] and a != "lock" and (not a.startswith("src") or a == "src1"))),
                     "" if st["player"] else ' <span class="warn">The player is not running.</span>'))
     return page("Mixer", body, session["user"], session["csrf"], script="/mixer.js", wide=True)

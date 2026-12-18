@@ -45,6 +45,7 @@ struct mixer {
     bool ovl_has;           /* there is one (with alpha) */
     unsigned ovl_seq;       /* a new one in them (atomic) */
     bool ovl_want;          /* NDI PROGRAM wants it: received, the overlay on (atomic) */
+    bool locked;            /* the keyboard's lock key: the keyboard and the keypad do nothing (atomic; mix_keys.c) */
     bool behind;            /* the Pi can't keep up: the operator's pictures slowed down (atomic; mix_behind) */
     /* The multiview's large views, made from the very pictures of NDI PREVIEW (0) and PROGRAM (1) by mix_ndi_video
      * (made the same way while NDI doesn't send them): what the multiview shows is what those send. big_lock: */
@@ -60,6 +61,7 @@ struct mixer {
 extern struct mixer mix;
 
 const char *mix_label(int k);
+bool mix_locked(void);
 void mix_overlay_apply(bool on);
 void mix_set(int p, int v, int overlay, int blank, int freeze, bool fade);
 void mix_poll(void);

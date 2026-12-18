@@ -1,6 +1,10 @@
 /* A keyboard plugged into the device runs the mixer (PINDI_MIXER_KEYBOARD=0: left alone). Which key does what:
  * PINDI_MIXER_KEY_<action>, set on the web interface's Mixer tab. Any number of keyboards can come and go.
  *
+ * The lock key makes the keyboard's other keys and the keypad's do nothing until it is pressed again (the multiview
+ * and the keypad say so; the web page and the API still work). With no keyboard left to unlock it, the mixer unlocks
+ * itself, and a player that restarts starts unlocked.
+ *
  * They are read through /dev/input/event* (open to pindi-media by 90-pindi-keyboard.rules) and taken for the mixer
  * alone while it runs: nothing typed reaches the console, where Ctrl+Alt+Del would restart the device. */
 #include "mix_keys.h"
@@ -22,7 +26,7 @@ static const struct { const char *name; uint16_t code; } kb_names[] = {
     { "7", KEY_7 }, { "8", KEY_8 }, { "9", KEY_9 },
     { "f1", KEY_F1 }, { "f2", KEY_F2 }, { "f3", KEY_F3 }, { "f4", KEY_F4 }, { "f5", KEY_F5 }, { "f6", KEY_F6 },
     { "f7", KEY_F7 }, { "f8", KEY_F8 }, { "f9", KEY_F9 }, { "f10", KEY_F10 }, { "f11", KEY_F11 }, { "f12", KEY_F12 },
-    { "space", KEY_SPACE }, { "enter", KEY_ENTER }, { "arrowup", KEY_UP }, { "arrowdown", KEY_DOWN },
+    { "escape", KEY_ESC }, { "pause", KEY_PAUSE }, { "space", KEY_SPACE }, { "enter", KEY_ENTER }, { "arrowup", KEY_UP }, { "arrowdown", KEY_DOWN },
     { "arrowleft", KEY_LEFT }, { "arrowright", KEY_RIGHT }, { "home", KEY_HOME }, { "end", KEY_END },
     { "pageup", KEY_PAGEUP }, { "pagedown", KEY_PAGEDOWN }, { "insert", KEY_INSERT },
     { "minus", KEY_MINUS }, { "equal", KEY_EQUAL }, { "comma", KEY_COMMA }, { "period", KEY_DOT },
@@ -35,18 +39,27 @@ static const struct { const char *name; uint16_t code; } kb_names[] = {
 /* What each key does (kind DK_NONE: nothing), by its code. */
 static struct deck_look kb_does[KEY_MAX + 1];
 
-static void kb_bind(const char *action, const char *def, int kind, int k)
+static int kb_lock; /* the lock key's code (0: none) */
+
+/* The code of the key set for an action; 0: none. */
+static int kb_key(const char *action, const char *def)
 {
     char key[48];
     snprintf(key, sizeof key, "PINDI_MIXER_KEY_%s", action);
     const char *name = cfg(key, def);
     for (size_t i = 0; i < sizeof kb_names / sizeof kb_names[0]; i++)
-        if (!strcasecmp(name, kb_names[i].name)) {
-            kb_does[kb_names[i].code] = (struct deck_look){ .kind = kind, .k = k };
-            return;
-        }
+        if (!strcasecmp(name, kb_names[i].name))
+            return kb_names[i].code;
     if (strcasecmp(name, "none"))
         LOG("mixer: %s=%s: no such key", key, name);
+    return 0;
+}
+
+static void kb_bind(const char *action, const char *def, int kind, int k)
+{
+    int code = kb_key(action, def);
+    if (code)
+        kb_does[code] = (struct deck_look){ .kind = kind, .k = k };
 }
 
 static void kb_config(void)
@@ -63,6 +76,7 @@ static void kb_config(void)
     kb_bind("OVERLAY", "o", DK_OVERLAY, 0);
     kb_bind("BLANK", "b", DK_BLANK, 0);
     kb_bind("FREEZE", "f", DK_FREEZE, 0);
+    kb_lock = kb_key("LOCK", "pause");
 }
 
 static int kb_same(int code)
@@ -75,6 +89,23 @@ static int kb_same(int code)
     return code == KEY_KPENTER ? KEY_ENTER : code;
 }
 
+static void kb_set_lock(bool on)
+{
+    if (on == mix_locked())
+        return;
+    __atomic_store_n(&mix.locked, on, __ATOMIC_RELAXED);
+    LOG("mixer: keyboard and keypad %s", on ? "locked" : "unlocked");
+}
+
+static void kb_press(int code)
+{
+    code = kb_same(code);
+    if (kb_lock && code == kb_lock)
+        kb_set_lock(!mix_locked());
+    else if (!mix_locked())
+        deck_press(&kb_does[code]);
+}
+
 /* The key presses waiting on fd (a key held down counts once). False: the keyboard is gone. */
 static bool kb_read(int fd)
 {
@@ -83,7 +114,7 @@ static bool kb_read(int fd)
     while ((n = read(fd, ev, sizeof ev)) > 0)
         for (size_t i = 0; i < (size_t)n / sizeof ev[0]; i++)
             if (ev[i].type == EV_KEY && ev[i].value == 1 && ev[i].code <= KEY_MAX)
-                deck_press(&kb_does[kb_same(ev[i].code)]);
+                kb_press(ev[i].code);
     return n < 0 && (errno == EAGAIN || errno == EINTR);
 }
 
@@ -154,6 +185,11 @@ void *mix_keys_thread(void *arg)
                 LOG("mixer: keyboard on /dev/input/event%d gone", kb[i].node);
                 close(kb[i].fd);
                 kb[i].fd = -1;
+                bool any = false;
+                for (int j = 0; j < KB_MAX; j++)
+                    any |= kb[j].fd >= 0;
+                if (!any)
+                    kb_set_lock(false);
             }
     }
     for (int i = 0; i < KB_MAX; i++)

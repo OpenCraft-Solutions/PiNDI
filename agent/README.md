@@ -406,6 +406,12 @@ mixer too:
 | O | Overlay on or off |
 | B | Blank on or off |
 | F | Freeze on or off |
+| Pause/Break | Lock the keyboard and the keypad, or unlock them |
+
+While they are locked, their other keys do nothing: the multiview's preview
+label says CONTROLS LOCKED, and the keypad's CUT and AUTO keys say LOCKED. The
+web page and the API still work. The mixer unlocks itself when its last
+keyboard is unplugged, or the player restarts.
 
 Change the keys on the **Mixer** tab, under **Keyboard**: click a field and
 press the key. Keys go by their place on a US keyboard; the number pad's digits

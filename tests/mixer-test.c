@@ -1452,6 +1452,22 @@ int main(void)
         KEY(KEY_F5, 1);
         KEY(KEY_T, 1);
         CHECK(!mix.blank && mix.program == 1 && mix.preview == 10, "keyboard: T transitions (program %d)", mix.program);
+        KEY(KEY_PAUSE, 1);
+        KEY(KEY_PAUSE, 2);
+        KEY(KEY_PAUSE, 0);
+        KEY(KEY_3, 1);
+        KEY(KEY_SPACE, 1);
+        CHECK(mix_locked() && mix.program == 1 && mix.preview == 10, "keyboard: Pause locks, keys do nothing (%d, %d)",
+              mix.program, mix.preview);
+        struct deck_look ll[15];
+        deck_layout(3, 5, ll);
+        CHECK(ll[11].kind == DK_LOCKED && ll[12].kind == DK_LOCKED && ll[13].kind == DK_BLANK,
+              "deck: locked, CUT and AUTO say so");
+        KEY(KEY_PAUSE, 1);
+        KEY(KEY_3, 1);
+        deck_layout(3, 5, ll);
+        CHECK(!mix_locked() && mix.preview == 3 && ll[11].kind == DK_CUT, "keyboard: Pause unlocks (preview %d)",
+              mix.preview);
         close(kp[1]);
         CHECK(!kb_read(kp[0]), "keyboard: gone");
         close(kp[0]);

@@ -82,6 +82,6 @@ var r=new FileReader();r.onload=function(){document.getElementById('restore-data
 r.readAsText(f);});
 /* The mixer's keys: the key pressed in a field is its value (named as keyName in mixer.js does). */
 document.addEventListener('keydown',function(e){if(!e.target.matches||!e.target.matches('input[data-key]')||e.ctrlKey||e.altKey||e.metaKey||
-/^(Tab|Escape|Shift|Control|Alt|Meta|CapsLock|NumLock)/.test(e.code))return;e.preventDefault();
+/^(Tab|Shift|Control|Alt|Meta|CapsLock|NumLock)/.test(e.code))return;e.preventDefault();
 var k=e.code.replace(/^(Key|Digit)/,'').replace(/^Numpad(\d|Enter)$/,'$1').toLowerCase();
 e.target.value=k==='backspace'||k==='delete'?'':k.charAt(0).toUpperCase()+k.slice(1);});
