@@ -20,21 +20,46 @@ void mix_source_state(bool av, int k, int lvl, const char *vid)
         mix_publish();
 }
 
+/* Connecting to source k (1-based; 0: the overlay) named src at url: true if this device can't reach that address
+ * (url_reachable), said in the log once for each address. */
+bool mix_unreachable(int k, const char *src, const char *url)
+{
+    static char said[MIX_SRC + 1][64];
+    static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
+    if (url_reachable(url))
+        return false;
+    char host[64];
+    url_host(url, host, sizeof host);
+    pthread_mutex_lock(&lock);
+    bool news = k >= 0 && k <= MIX_SRC && strcmp(said[k], host);
+    if (news)
+        snprintf(said[k], sizeof said[k], "%s", host);
+    pthread_mutex_unlock(&lock);
+    if (news)
+        LOG("mixer: %s announces %s, which this device can't reach (a self-assigned address: an adapter on the "
+            "sender with no network); fix the sender's network or turn that adapter off", src, host);
+    return true;
+}
+
 /* The discovered sources: which configured ones are on the network. */
 
 /* A stream among the discovered sources: by its stream name (or the whole "HOST (STREAM)" name), from IP ip if
- * that isn't empty. */
+ * that isn't empty. One at an address this device can reach first (url_reachable). */
 const NDIlib_source_t *mix_find_stream(const NDIlib_source_t *srcs, uint32_t count, const char *want,
                                               const char *ip)
 {
+    const NDIlib_source_t *other = NULL;
     for (uint32_t i = 0; i < count; i++) {
         if (!srcs[i].p_ndi_name || (strcasecmp(srcs[i].p_ndi_name, want) && !name_matches(srcs[i].p_ndi_name, want, "")))
             continue;
         if (*ip && !url_has_ip(srcs[i].p_url_address, ip))
             continue;
-        return &srcs[i];
+        if (url_reachable(srcs[i].p_url_address))
+            return &srcs[i];
+        if (!other)
+            other = &srcs[i];
     }
-    return NULL;
+    return other;
 }
 
 /* Source k among the discovered sources. */

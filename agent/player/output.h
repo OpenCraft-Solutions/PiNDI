@@ -31,6 +31,11 @@ struct output {
     bool sw;
     struct buf scr[2];
     int scr_next;
+    /* No overlay plane on a software screen: the overlay is drawn into its screen buffers too (ov_soft), over the
+     * video picture last drawn (soft_vid, in aspect soft_ar; NULL on the splash), which is still on screen. */
+    bool ov_soft;
+    const struct buf *soft_vid;
+    double soft_ar;
     struct { uint32_t fb, crtc, sx, sy, sw, sh, cx, cy, cw, ch, rot, enc; } pp;
     uint64_t enc_601, enc_709; /* COLOR_ENCODING values (pp.enc 0: not supported) */
     uint32_t p_mode, p_active, p_conn_crtc;

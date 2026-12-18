@@ -7,6 +7,7 @@
 #include "swdec.h"
 
 void mix_source_state(bool av, int k, int lvl, const char *vid);
+bool mix_unreachable(int k, const char *src, const char *url);
 const NDIlib_source_t *mix_find_stream(const NDIlib_source_t *srcs, uint32_t count, const char *want,
                                               const char *ip);
 const NDIlib_source_t *mix_find(const NDIlib_source_t *srcs, uint32_t count, int k);

@@ -74,21 +74,26 @@ static bool mav_overlay_receive(struct mav *s, uint64_t now)
     return fresh;
 }
 
-/* PROGRAM (frozen or not) and PREVIEW again, with the overlay or without. */
+/* A source sending video: its next picture comes with the newest overlay anyway (mav_video), so a new overlay
+ * picture doesn't send its last one again; that would add pictures between its own, unevenly. */
+#define OVL_STILL_MS 66
+
+/* PROGRAM (frozen or not) and PREVIEW again, with the overlay or without: when it goes on or off, and for a new
+ * overlay picture over a picture that stands still (frozen, or a source that sends on change only). */
 static void mav_overlay_show(struct mav *s, uint64_t now, bool fresh)
 {
     struct mix_rx *p = &s->rx[s->ip], *vr = s->vr;
     if (!s->ovl_on)
         s->ohas = false; /* stale once it goes on again: wait for a new picture */
-    bool shown = s->ovl_on && s->ohas;
+    bool shown = s->ovl_on && s->ohas, toggled = shown != s->ndi_ovl;
     const uint8_t *y = shown ? s->oy : NULL, *a = shown ? s->oa : NULL;
-    bool redo = fresh || shown != s->ndi_ovl;
-    if (redo && !s->blank && !s->fading && s->frozen && s->fz_ok)
-        mix_ndi_video(s->NP, NULL, s->fz, y, a, shown != s->ndi_ovl, now);
-    else if (redo && !s->blank && !s->fading && !s->frozen && p->held && now - p->frame <= 3000)
-        mix_ndi_video(s->NP, &p->last, NULL, y, a, shown != s->ndi_ovl, now);
-    if (redo && vr->held && now - vr->frame <= 3000) /* PREVIEW has it too */
-        mix_ndi_video(s->NV, &vr->last, NULL, y, a, shown != s->ndi_ovl, now);
+    if ((fresh || toggled) && !s->blank && !s->fading && s->frozen && s->fz_ok)
+        mix_ndi_video(s->NP, NULL, s->fz, y, a, toggled, now);
+    else if (!s->blank && !s->fading && !s->frozen && p->held && now - p->frame <= 3000 &&
+             (toggled || (fresh && now - p->frame > OVL_STILL_MS)))
+        mix_ndi_video(s->NP, &p->last, NULL, y, a, toggled, now);
+    if (vr->held && now - vr->frame <= 3000 && (toggled || (fresh && now - vr->frame > OVL_STILL_MS)))
+        mix_ndi_video(s->NV, &vr->last, NULL, y, a, toggled, now); /* PREVIEW has it too */
     s->ndi_ovl = shown;
 }
 

@@ -28,6 +28,36 @@ bool name_matches(const char *ndi_name, const char *target, const char *alt)
            (alt[0] && strlen(alt) == len && !strncasecmp(s, alt, len));
 }
 
+/* Whether this device can reach the host of NDI URL "ip:port". Not a self-assigned address (169.254.x.x: a sender
+ * announcing a network adapter that got no address, e.g. a PC with Wi-Fi and a cable) unless this device has one too.
+ * Without a URL, or with any other address: yes. */
+bool url_reachable(const char *url)
+{
+    unsigned a, b;
+    if (!url || sscanf(url, "%u.%u.", &a, &b) != 2 || a != 169 || b != 254)
+        return true;
+    bool own = false;
+    struct ifaddrs *ifa, *p;
+    if (getifaddrs(&ifa))
+        return true;
+    for (p = ifa; p && !own; p = p->ifa_next)
+        if (p->ifa_addr && p->ifa_addr->sa_family == AF_INET) {
+            uint32_t ip = ntohl(((struct sockaddr_in *)p->ifa_addr)->sin_addr.s_addr);
+            own = (ip >> 16) == ((169u << 8) | 254u);
+        }
+    freeifaddrs(ifa);
+    return own;
+}
+
+/* The host part of NDI URL "ip:port" into out (n bytes). */
+void url_host(const char *url, char *out, size_t n)
+{
+    snprintf(out, n, "%s", url ? url : "");
+    char *c = strrchr(out, ':');
+    if (c && !strchr(c, ']'))
+        *c = 0;
+}
+
 /* "192.168.1.5:5961" -> true if the host part equals ip. */
 bool url_has_ip(const char *url, const char *ip)
 {
@@ -102,8 +132,9 @@ static int switch_to(struct output *o, const char *stream, const char *ip, const
     return strcmp(old_ip, o->source_ip) ? 2 : 1;
 }
 
-/* The output's main stream among the visible sources: first one that has not just failed, then an address
- * other than left_url (the one the stream was just found to have moved away from); else the first listed. */
+/* The output's main stream among the visible sources: first one at an address this device can reach, then one
+ * that has not just failed, then an address other than left_url (the one the stream was just found to have moved
+ * away from); else the first listed. */
 const NDIlib_source_t *find_primary(struct output *o, const NDIlib_source_t *srcs, uint32_t count,
                                            const char *failed_src, const char *left_url)
 {
@@ -114,7 +145,7 @@ const NDIlib_source_t *find_primary(struct output *o, const NDIlib_source_t *src
             continue;
         if (*o->source_ip && !url_has_ip(srcs[i].p_url_address, o->source_ip))
             continue;
-        int score = (strcmp(srcs[i].p_ndi_name, failed_src) ? 2 : 0) +
+        int score = (url_reachable(srcs[i].p_url_address) ? 4 : 0) + (strcmp(srcs[i].p_ndi_name, failed_src) ? 2 : 0) +
                     (!*left_url || !srcs[i].p_url_address || strcmp(srcs[i].p_url_address, left_url) ? 1 : 0);
         if (score > best) {
             best = score;

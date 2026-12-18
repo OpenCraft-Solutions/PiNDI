@@ -103,6 +103,12 @@ static void ov_discover(struct output *o, drmModePlaneRes *pr, struct ov_used *u
             o->ov_plane = pl->plane_id;
         drmModeFreePlane(pl);
     }
+    if (!o->ov_plane && o->sw) { /* drawn with the video instead (soft_scanout.c): straight alpha */
+        o->ov_soft = true;
+        o->ov_premult = false;
+        LOG("overlay: output %d: drawn in software with the video", o->n);
+        return;
+    }
     if (!o->ov_plane) {
         LOG("overlay: output %d: no free display plane for it", o->n);
         return;

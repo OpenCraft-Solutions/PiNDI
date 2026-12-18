@@ -25,6 +25,7 @@ struct mv_rx {
     uint64_t start, alive, frame;
     int tally; /* -1: not told yet */
     int lvl;   /* MS_* as published */
+    char unreach[64]; /* connecting to an address this device can't reach (mix_unreachable): that address */
 };
 
 struct mv {

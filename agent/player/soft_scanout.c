@@ -89,13 +89,39 @@ static void row(const struct buf *b, int sy, const int *xm, int dw, uint32_t *d)
     }
 }
 
-/* One picture to draw: source, screen buffer, where on it. */
+/* One picture to draw: source, screen buffer, where on it; the overlay (ARGB8888, straight alpha) over it, if
+ * any, and where. */
 struct job {
     const struct buf *b;
     struct buf *s;
     int W, H, dx, dy, dw, dh;
     int xm[MAX_W];
+    const struct buf *ov;
+    int ox, oy, ow, oh;
+    int oxm[MAX_W];
 };
+
+/* The overlay's row sy over screen row d (ow pixels from x ox), nearest neighbour. */
+static void blend_row(const struct job *j, int sy, uint32_t *d)
+{
+    const uint32_t *s = (const uint32_t *)(j->ov->map + (size_t)sy * j->ov->pitch);
+    for (int i = 0; i < j->ow; i++) {
+        uint32_t p = s[j->oxm[i]];
+        unsigned a = p >> 24;
+        if (!a)
+            continue;
+        if (a == 255) {
+            d[j->ox + i] = p & 0xffffff;
+            continue;
+        }
+        uint32_t q = d[j->ox + i];
+        unsigned na = 255 - a;
+        unsigned r = (((p >> 16) & 255) * a + ((q >> 16) & 255) * na + 127) / 255;
+        unsigned g = (((p >> 8) & 255) * a + ((q >> 8) & 255) * na + 127) / 255;
+        unsigned b = ((p & 255) * a + (q & 255) * na + 127) / 255;
+        d[j->ox + i] = r << 16 | g << 8 | b;
+    }
+}
 
 /* Rows [y0, y1) of the screen. Each row is drawn in ordinary memory and then copied over whole: display buffers
  * are often uncached for the CPU (graphics card memory), where pixel-by-pixel writes cost many times more. */
@@ -104,13 +130,20 @@ static void draw_rows(const struct job *j, int y0, int y1)
     uint32_t line[MAX_W];
     for (int y = y0; y < y1; y++) {
         uint8_t *d = j->s->map + (size_t)y * j->s->pitch;
-        if (y < j->dy || y >= j->dy + j->dh) {
+        bool in_ov = j->ov && y >= j->oy && y < j->oy + j->oh;
+        if ((y < j->dy || y >= j->dy + j->dh) && !in_ov) {
             memset(d, 0, (size_t)j->W * 4);
             continue;
         }
-        memset(line, 0, (size_t)j->dx * 4);
-        row(j->b, (int)((int64_t)(y - j->dy) * j->b->h / j->dh), j->xm, j->dw, line + j->dx);
-        memset(line + j->dx + j->dw, 0, (size_t)(j->W - j->dx - j->dw) * 4);
+        if (y < j->dy || y >= j->dy + j->dh) {
+            memset(line, 0, (size_t)j->W * 4);
+        } else {
+            memset(line, 0, (size_t)j->dx * 4);
+            row(j->b, (int)((int64_t)(y - j->dy) * j->b->h / j->dh), j->xm, j->dw, line + j->dx);
+            memset(line + j->dx + j->dw, 0, (size_t)(j->W - j->dx - j->dw) * 4);
+        }
+        if (in_ov)
+            blend_row(j, (int)((int64_t)(y - j->oy) * j->ov->h / j->oh), line);
         memcpy(d, line, (size_t)j->W * 4);
     }
 }
@@ -178,10 +211,10 @@ static void draw(const struct job *j)
     pthread_mutex_unlock(&pool.mu);
 }
 
-/* The screen buffer not on screen, b drawn into it in aspect ar (0 = fill), black around it; NULL if
- * there is no memory for screen buffers. Main thread, with no commit in flight: the other screen
- * buffer is the one on screen. */
-struct buf *soft_frame(struct output *o, const struct buf *b, double ar)
+/* The screen buffer not on screen, b drawn into it in aspect ar (0 = fill), black around it, and the overlay ov
+ * (NULL: none) over it in aspect ov_ar; NULL if there is no memory for screen buffers. Main thread, with no commit
+ * in flight: the other screen buffer is the one on screen. */
+struct buf *soft_frame(struct output *o, const struct buf *b, double ar, const struct buf *ov, double ov_ar)
 {
     static pthread_once_t once = PTHREAD_ONCE_INIT;
     static struct job j;
@@ -205,6 +238,12 @@ struct buf *soft_frame(struct output *o, const struct buf *b, double ar)
     fit_rect(o, ar, &j.dx, &j.dy, &j.dw, &j.dh);
     for (int i = 0; i < j.dw; i++)
         j.xm[i] = (int)((int64_t)i * b->w / j.dw);
+    j.ov = ov && ov->map && ov->w > 0 && ov->h > 0 && ov->fmt == DRM_FORMAT_ARGB8888 ? ov : NULL;
+    if (j.ov) {
+        fit_rect(o, ov_ar, &j.ox, &j.oy, &j.ow, &j.oh);
+        for (int i = 0; i < j.ow; i++)
+            j.oxm[i] = (int)((int64_t)i * ov->w / j.ow);
+    }
     draw(&j);
     return s;
 }

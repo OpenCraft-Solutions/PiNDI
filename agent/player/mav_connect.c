@@ -29,6 +29,7 @@ static void mav_connect_source(struct mav *s, int i, const NDIlib_source_t *srcs
         return;
     }
     LOG("mixer: source %d (%s): connecting to %s (%s)", r->k, mix_label(r->k), r->src, r->url);
+    mix_unreachable(r->k, r->src, r->url);
     r->start = now;
     r->alive = now + 5000; /* grace period for the first connection */
     r->got = false;
@@ -52,6 +53,7 @@ static void mav_connect_overlay(struct mav *s, const NDIlib_source_t *srcs, uint
     s->orx.recv = ndi->recv_create_v3(&rc);
     if (s->orx.recv) {
         LOG("mixer: NDI output PROGRAM: overlay: connecting to %s", s->orx.src);
+        mix_unreachable(0, s->orx.src, opick->p_url_address);
         s->orx.alive = now + 5000;
         s->orx.got = false;
         s->orx.tally = -1;

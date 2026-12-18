@@ -76,6 +76,7 @@ void output_disable(struct output *o)
     pthread_mutex_unlock(&o->lock);
     buf_destroy(&o->splash);
     soft_free(o);
+    o->soft_vid = NULL;
     free(o->base);
     free(o->comp);
     o->base = o->comp = NULL;

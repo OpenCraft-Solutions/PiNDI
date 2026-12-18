@@ -7,7 +7,7 @@
 struct buf;
 struct output;
 
-struct buf *soft_frame(struct output *o, const struct buf *b, double ar);
+struct buf *soft_frame(struct output *o, const struct buf *b, double ar, const struct buf *ov, double ov_ar);
 void soft_shown(struct output *o);
 void soft_free(struct output *o);
 

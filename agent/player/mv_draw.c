@@ -47,8 +47,11 @@ static bool mv_draw_view(struct mv *s, int i, const bool *vis, uint64_t now)
     int k = v->k;
     struct mv_rx *r = k ? &s->rx[k - 1] : NULL;
     bool live = r && r->recv && r->got && now - r->frame <= 3000;
+    char unreach[96] = "";
+    if (r && r->recv && !r->got && r->unreach[0])
+        snprintf(unreach, sizeof unreach, "unreachable at %s", r->unreach);
     const char *note = !k ? "" : !mix.src[k - 1].set ? "" : live ? "" :
-                       r->recv && r->got ? "no video" : r->recv ? "connecting" :
+                       r->recv && r->got ? "no video" : unreach[0] ? unreach : r->recv ? "connecting" :
                        vis[k - 1] ? "on the network" : "not found";
     if (i >= 2 && !live && v->has && k && mix.src[k - 1].set) { /* its last picture would look live: grey */
         uyvy_fill(v->px, v->w * 2, 0, 0, v->w, v->h, MV_Y_EMPTY, 128, 128);

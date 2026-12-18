@@ -83,7 +83,9 @@ loader is left as it is.
 - Graphics that can only show RGB pictures at the screen's size (a server's
   onboard graphics, many AMD cards) get each picture converted and scaled on
   the CPU. The log says "video as RGB, converted in software". The overlay
-  isn't shown on such screens; NDI PROGRAM still carries it.
+  is drawn over the video there too ("overlay: drawn in software with the
+  video"). This costs about a core for two 1080p screens on an older CPU;
+  graphics that show video themselves (Intel) don't need it.
 - Sound plays on the HDMI or DisplayPort port of the screen, found by the
   monitor's name. If no port reports a monitor (some cards and monitors
   don't), the first port is used. The headphone setting plays on the PC's
@@ -958,6 +960,17 @@ PiNDI helps in two ways, under each input's **Settings**:
 
 ## Troubleshooting
 
+- **A source stays at "connecting", or says "unreachable at 169.254...":** the
+  sender announces an address this device can't reach, typically a Windows
+  PC with a second network adapter that got no address (a Wi-Fi adapter
+  next to the cable, or a cable without DHCP). The log names it ("announces
+  169.254.x.x, which this device can't reach"). Turn the unused adapter off
+  on the sender, or restart its NDI software after its network is up. If
+  the same stream is also announced at a reachable address, that one is
+  used.
+- **Pictures stall for seconds, sound drifts later, sources reconnect:** a
+  sender on Wi-Fi. Full NDI 1080p is 100 Mbit/s or more per stream; use a
+  cable for every sender.
 - **"Power / cooling" warns about under-voltage:** use the official power
   supply (Pi 3: 2.5 A, Pi 4: 3 A, Pi 5: 5 A) and a short cable.
 - **The output says "cannot display (too big)":** the stream is larger than

@@ -54,7 +54,7 @@ static void start_receivers(void)
             o->thr_started = true;
         if (!*o->ov_target || o->disabled || o->ov_thr_started)
             continue;
-        if (!o->ov_plane)
+        if (!o->ov_plane && !o->ov_soft)
             ov_status(o, "off: no free display plane for it", "", "");
         else if (!pthread_create(&o->ov_thr, NULL, ov_thread, o))
             o->ov_thr_started = true;

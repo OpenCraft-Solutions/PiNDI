@@ -570,6 +570,33 @@ static int test_soft_rows(void)
     b = (struct buf){ .fmt = DRM_FORMAT_XBGR8888, .w = 2, .h = 1, .pitch = 8, .map = xbgr };
     row(&b, 0, xm, 4, d);
     CHECK(d[0] == 0x0000ff && d[3] == 0x0000ff, "software scanout: XBGR8888 blue (%06x)", d[0]);
+    /* The overlay over a blue row: clear, opaque red, half green; the pixel past it untouched. */
+    static struct job j;
+    uint32_t ovpx[3] = { 0x00ffffff, 0xffff0000, 0x8000ff00 };
+    struct buf ov = { .fmt = DRM_FORMAT_ARGB8888, .w = 3, .h = 1, .pitch = 12, .map = (uint8_t *)ovpx };
+    j.ov = &ov;
+    j.ox = 0;
+    j.ow = 3;
+    for (int i = 0; i < 3; i++)
+        j.oxm[i] = i;
+    for (int i = 0; i < 4; i++)
+        d[i] = 0x0000ff;
+    blend_row(&j, 0, d);
+    CHECK(d[0] == 0x0000ff && d[1] == 0xff0000 && d[2] == 0x00807f && d[3] == 0x0000ff,
+          "software scanout: overlay blended (%06x %06x %06x %06x)", d[0], d[1], d[2], d[3]);
+    /* Sender addresses: a self-assigned one is out of reach (this machine has none), others are fine; of two
+     * copies of a stream, the reachable one is picked. */
+    CHECK(!url_reachable("169.254.33.111:5962") && url_reachable("192.168.1.5:5961") && url_reachable(NULL),
+          "sender address reachability");
+    NDIlib_source_t two[2] = { { .p_ndi_name = "PC (CAM 9)", .p_url_address = "169.254.33.111:5961" },
+                               { .p_ndi_name = "PC (CAM 9)", .p_url_address = "192.168.1.9:5961" } };
+    const NDIlib_source_t *pick = mix_find_stream(two, 2, "CAM 9", "");
+    CHECK(pick == &two[1], "the reachable copy of a stream is picked");
+    pick = mix_find_stream(two, 1, "CAM 9", "");
+    CHECK(pick == &two[0], "an unreachable copy is still picked when it is the only one");
+    char host[64];
+    url_host("169.254.33.111:5962", host, sizeof host);
+    CHECK(!strcmp(host, "169.254.33.111"), "the host part of a sender's address (%s)", host);
     return fails;
 }
 

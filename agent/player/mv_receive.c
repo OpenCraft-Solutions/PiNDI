@@ -88,6 +88,9 @@ static void mv_connect_source(struct mv *s, int k, const NDIlib_source_t *srcs, 
         return;
     snprintf(r->src, sizeof r->src, "%s", pick->p_ndi_name);
     LOG("mixer: multiview: source %d (%s): connecting to %s", k + 1, mix_label(k + 1), r->src);
+    r->unreach[0] = 0;
+    if (mix_unreachable(k + 1, r->src, pick->p_url_address))
+        url_host(pick->p_url_address, r->unreach, sizeof r->unreach);
     r->start = now;
     r->alive = now + 5000;
     r->got = false;

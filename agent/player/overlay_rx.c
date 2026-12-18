@@ -167,10 +167,11 @@ void *ov_thread(void *arg)
             ndi->find_wait_for_sources(find, 500);
             uint32_t count = 0;
             const NDIlib_source_t *srcs = ndi->find_get_current_sources(find, &count);
-            const NDIlib_source_t *pick = NULL;
-            for (uint32_t i = 0; i < count && !pick; i++)
+            const NDIlib_source_t *pick = NULL; /* one at an address this device can reach first */
+            for (uint32_t i = 0; i < count && !(pick && url_reachable(pick->p_url_address)); i++)
                 if (srcs[i].p_ndi_name && name_matches(srcs[i].p_ndi_name, o->ov_target, "") &&
-                    (!*o->ov_ip || url_has_ip(srcs[i].p_url_address, o->ov_ip)))
+                    (!*o->ov_ip || url_has_ip(srcs[i].p_url_address, o->ov_ip)) &&
+                    (!pick || url_reachable(srcs[i].p_url_address)))
                     pick = &srcs[i];
             if (pick) {
                 NDIlib_recv_create_v3_t rc = {

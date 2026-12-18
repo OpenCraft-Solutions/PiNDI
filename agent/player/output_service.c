@@ -260,7 +260,7 @@ void output_service(struct output *o)
 
     /* The overlay on its own: a new picture over unchanged video (senders of graphics send on change only),
      * or off (its stream went, its size changed). A new pool once its pictures are off the screen. */
-    if (o->ov_plane) {
+    if (o->ov_plane || o->ov_soft) {
         if (o->ov_want_realloc && o->ov_scanout < 0 && o->ov_queued < 0)
             ov_realloc(o);
         bool want = !o->on_splash && o->ov_on && !o->ov_want_realloc && !o->ov_broken &&
@@ -291,7 +291,7 @@ static void ov_realloc(struct output *o)
         return;
     int ok = 0;
     for (int b = 0; b < OV_NBUF; b++)
-        if (buf_create(o->ov_ww, o->ov_wh, DRM_FORMAT_ARGB8888, &o->ov[b])) {
+        if ((o->ov_soft ? buf_create_cpu : buf_create)(o->ov_ww, o->ov_wh, DRM_FORMAT_ARGB8888, &o->ov[b])) {
             o->ovstate[b] = B_FREE;
             ok++;
         }

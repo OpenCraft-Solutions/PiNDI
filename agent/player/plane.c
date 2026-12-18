@@ -87,23 +87,28 @@ bool commit_buf(struct output *o, struct buf *b, double ar, int kind)
     int dx, dy, dw, dh;
     fit_rect(o, ar, &dx, &dy, &dw, &dh);
     bool soft = o->sw && b != &o->splash;
-    if (soft) { /* drawn into a screen buffer here, which fills the screen */
-        b = soft_frame(o, b, ar);
+    bool ov = ov_pick(o, kind == P_VIDEO || kind == P_EXT), ov_failed = false;
+    const struct buf *vid = b;
+    if (soft) { /* drawn into a screen buffer here, which fills the screen; the overlay too, without a plane */
+        double oar = 0;
+        const struct buf *ovb = o->ov_soft ? ov_soft_pic(o, ov, &oar) : NULL;
+        b = soft_frame(o, b, ar, ovb, oar);
         if (!b) {
             if (!o->commit_logged)
                 LOG("display: output %d: no memory for %dx%d screen buffers", o->n, o->W, o->H);
             o->commit_logged = true;
+            if (ov)
+                ov_unpick(o);
             return false;
         }
         dx = dy = 0;
         dw = o->W;
         dh = o->H;
     }
-    bool ov = ov_pick(o, kind == P_VIDEO || kind == P_EXT), ov_failed = false;
     for (int attempt = 0; attempt < 3; attempt++) {
         drmModeAtomicReq *req = drmModeAtomicAlloc();
         add_plane(req, o, b, dx, dy, dw, dh);
-        if (ov)
+        if (ov && !o->ov_soft)
             ov_add(req, o);
         int r = drmModeAtomicCommit(drm_fd, req, DRM_MODE_ATOMIC_NONBLOCK | DRM_MODE_PAGE_FLIP_EVENT, o);
         drmModeAtomicFree(req);
@@ -113,9 +118,11 @@ bool commit_buf(struct output *o, struct buf *b, double ar, int kind)
                 ov_refused(o);
             if (soft)
                 soft_shown(o);
+            o->soft_vid = soft ? vid : NULL;
+            o->soft_ar = ar;
             return true;
         }
-        if (errno == EINVAL && ov) { /* never let the overlay take the video down with it */
+        if (errno == EINVAL && ov && !o->ov_soft) { /* never let the overlay take the video down with it */
             ov_unpick(o);
             ov = false;
             ov_failed = true;

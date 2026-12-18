@@ -16,5 +16,6 @@ void ov_unpick(struct output *o);
 void ov_flipped(struct output *o);
 void ov_refused(struct output *o);
 bool ov_commit(struct output *o, bool show);
+const struct buf *ov_soft_pic(const struct output *o, bool picked, double *ar);
 
 #endif
