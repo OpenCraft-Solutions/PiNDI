@@ -330,9 +330,8 @@ Saving restarts the player. Then open **Open the mixer**, or go to
 source on the preview row, then **CUT**, or click the program row to put a
 source on air directly. **AUTO** does the same with a crossfade. **BLANK** makes
 the program black and silent (the overlay goes off with it); press it again to
-return. The keys are 1-9 and 0 (source 10) for preview, with Shift for program,
-Space or Enter for cut, A for auto, O for the overlay, B for blank and F for
-freeze. **FREEZE** holds the program picture (the sound goes on), for example
+return. The keys are the keyboard's, below; with Shift, a source's key puts it
+straight on program. **FREEZE** holds the program picture (the sound goes on), for example
 while a camera is moved; press it again to go live. A cut, AUTO or BLANK ends
 it. Several
 browsers can control the mixer at once, and each follows what the others do.
@@ -395,6 +394,25 @@ Other keypads can be added: each model is a driver in `player/` (like
 grid, picture sizes and protocol), and its USB ID goes in
 `90-pindi-deck.rules`. The layout follows the grid: the controls on the
 bottom row, the sources on the rows above.
+
+**A keyboard.** Plugged into the PiNDI, a USB keyboard or number pad runs the
+mixer too:
+
+| Key | Does |
+| --- | --- |
+| 1-9, 0 | Source 1-9, 10 on preview |
+| Space | Cut |
+| T | Transition: AUTO, the crossfade |
+| O | Overlay on or off |
+| B | Blank on or off |
+| F | Freeze on or off |
+
+Change the keys on the **Mixer** tab, under **Keyboard**: click a field and
+press the key. Keys go by their place on a US keyboard; the number pad's digits
+and Enter count as the main ones. While the mixer runs, the keyboard types
+nowhere else, so nothing reaches the console (Ctrl+Alt+Del there would restart
+the device). To log in at the console, untick the keyboard on the Mixer tab, or
+stop the player.
 
 The mixer can also be driven by the HTTP API (`POST /api/v1/mixer`, below),
 for example from Bitfocus Companion and an Elgato Stream Deck.

@@ -295,6 +295,8 @@ int main(void)
         pthread_join(mix.mv_thr, NULL);
     if (mix.deck_started)
         pthread_join(mix.deck_thr, NULL);
+    if (mix.keys_started)
+        pthread_join(mix.keys_thr, NULL);
     for (int i = 0; i < 3; i++)
         ndi_out_stop(&mix.ndi[i]);
     if (thumb_ok)

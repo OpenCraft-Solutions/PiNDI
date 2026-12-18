@@ -173,6 +173,17 @@ kind, text = flash(req("GET", "/")[2])
 expect("/output saves a change: %s" % text, kind == "ok" and "CAM 2" in text)
 st, _, _ = req("POST", "/output", {"csrf": csrf, "n": "1", "rotate": "45"})
 expect("/output refuses a wrong value", flash(req("GET", "/")[2]) == ("err", "Invalid display setting."))
+mixer = {"csrf": csrf, "on": "1", "src1": "CAM 1", "src2": "CAM 2", "ndi_program": "1", "keyboard": "1"}
+for keys, want in (({"key_cut": "Enter", "key_src2": ""}, ("ok", "Mixer saved")),
+                   ({"key_cut": "t"}, ("err", "set for both")), ({"key_cut": "blah"}, ("err", "Unknown key"))):
+    req("POST", "/mixer", dict(mixer, **keys))
+    kind, text = flash(req("GET", "/")[2])
+    expect("/mixer with %s: %s %s" % (keys, kind, text), kind == want[0] and want[1] in text)
+env = open("/etc/default/pindi").read()
+expect("the mixer's keys are saved", re.search(r'^PINDI_MIXER_KEY_CUT="?enter"?\s*$', env, re.M) and
+       re.search(r'^PINDI_MIXER_KEY_SRC2="?none"?\s*$', env, re.M))
+_, _, body = req("GET", "/mixer")
+expect("the mixer page has the keys", "&quot;enter&quot;: &quot;cut&quot;" in body and "Enter cut" in body)
 st, h, _ = req("POST", "/output", {"csrf": "wrong", "n": "1"})
 kind, text = flash(req("GET", "/")[2])
 expect("a form without the right CSRF token does nothing: %d %s %s %s" % (st, h.get("location"), kind, text),

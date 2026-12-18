@@ -84,7 +84,7 @@ sed -i 's/\r$//' "$SRC"/player/*.[ch] "$SRC/pindi.service" "$SRC/pindi.conf" \
     "$SRC"/sender/*.[ch] \
     "$SRC/pindi-sender.service" "$SRC/pindi-guard.service" "$SRC/pindi-recorder.c" "$SRC/pindi-recorder.service" \
     "$SRC/pindi-netlog.service" "$SRC/pindi-usb@.service" "$SRC/pindi-usb.sh" "$SRC/90-pindi-usb.rules" \
-    "$SRC/90-pindi-deck.rules"
+    "$SRC/90-pindi-deck.rules" "$SRC/90-pindi-keyboard.rules"
 
 # (A redirection from a missing file would set off the ERR trap even after ||: a PC has no device tree.)
 MODEL=""
@@ -449,8 +449,10 @@ put "$SRC/90-pindi-usb.rules" /etc/udev/rules.d/90-pindi-usb.rules 644
 install -d -m 755 /media/pindi
 # A Stream Deck-style keypad for the mixer: open to the player (pindi-media), also one plugged in already.
 put "$SRC/90-pindi-deck.rules" /etc/udev/rules.d/90-pindi-deck.rules 644
+# And a keyboard.
+put "$SRC/90-pindi-keyboard.rules" /etc/udev/rules.d/90-pindi-keyboard.rules 644
 udevadm control --reload >/dev/null 2>&1 || true
-udevadm trigger --subsystem-match=hidraw >/dev/null 2>&1 || true
+udevadm trigger --subsystem-match=hidraw --subsystem-match=input >/dev/null 2>&1 || true
 
 # The network as the device saw it (links, addresses, other devices and address conflicts, NDI sources), in the
 # journal: why a device could not be reached, found out afterwards.

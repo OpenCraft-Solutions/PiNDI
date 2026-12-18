@@ -7,6 +7,9 @@
 #include <ft2build.h>
 #include FT_FREETYPE_H
 
+/* What a key does. */
+enum { DK_NONE, DK_SRC, DK_OVERLAY, DK_CUT, DK_AUTO, DK_BLANK, DK_FREEZE };
+
 /* What a key shows, and so what it does: drawn again only when this changes. */
 struct deck_look {
     int kind, k;     /* k: DK_SRC: the source; DK_AUTO: the crossfade's length (ms) */

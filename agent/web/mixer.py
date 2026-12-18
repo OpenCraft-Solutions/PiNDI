@@ -36,6 +36,19 @@ MIXER_ROLES = [("", "Its own stream (not part of the mixer)"), ("program", "Mixe
                ("preview", "Mixer: preview"), ("multiview", "Mixer: multiview")]
 
 
+# A keyboard plugged into the device: the keys' names (player/mix_keys.c's; from the browser's key codes, see keyName
+# in static/), and each action's key unless set (PINDI_MIXER_KEY_<ACTION>; "none" = no key).
+MIXER_KEYS = tuple("abcdefghijklmnopqrstuvwxyz0123456789") + tuple("f%d" % n for n in range(1, 13)) + (
+    "space", "enter", "arrowup", "arrowdown", "arrowleft", "arrowright", "home", "end", "pageup", "pagedown", "insert",
+    "minus", "equal", "comma", "period", "slash", "semicolon", "quote", "bracketleft", "bracketright", "backslash",
+    "backquote", "numpadadd", "numpadsubtract", "numpadmultiply", "numpaddivide", "numpaddecimal")
+
+
+MIXER_KEY_ACTIONS = (("cut", "Cut", "space"), ("auto", "Transition (AUTO)", "t"), ("overlay", "Overlay", "o"),
+                     ("blank", "Blank", "b"), ("freeze", "Freeze", "f")) + tuple(
+                         ("src%d" % k, "Preview source %d" % k, str(k % 10)) for k in range(1, MIX_SRC + 1))
+
+
 MIXER_CTL = CTL_DIR + "/mixer"
 
 
@@ -70,10 +83,14 @@ def mixer_config(env=None):
         program_fps = 0
     if thumb_fps not in dict(MIXER_THUMB_FPS):
         thumb_fps = 15
+    keys = {}
+    for action, _, default in MIXER_KEY_ACTIONS:
+        key = (env.get("PINDI_MIXER_KEY_" + action.upper()) or default).lower()
+        keys[action] = key if key in MIXER_KEYS else ""
     return {"on": env.get("PINDI_MIXER") == "1", "sources": srcs, "overlay": env.get("PINDI_MIXER_OVERLAY", ""),
             "overlay_ip": env.get("PINDI_MIXER_OVERLAY_IP", "") if env.get("PINDI_MIXER_OVERLAY") else "",
             "fade_ms": fade_ms, "preview_fps": preview_fps, "thumb_fps": thumb_fps, "program_fps": program_fps,
-            "roles": roles,
+            "roles": roles, "keyboard": env.get("PINDI_MIXER_KEYBOARD", "") != "0", "keys": keys,
             "ndi": {k: env.get("PINDI_MIXER_NDI_" + name, "") != "0" for k, name in MIXER_NDI}}
 
 

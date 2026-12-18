@@ -3,6 +3,7 @@
 #include "deck_thread.h"
 #include "device.h"
 #include "mix_av.h"
+#include "mix_keys.h"
 #include "mix_state.h"
 #include "multiview.h"
 #include "ndi_out.h"
@@ -168,4 +169,7 @@ void mix_start(void)
     if (strcmp(cfg("PINDI_MIXER_DECK", "1"), "0") && !mix.deck_started &&
         !pthread_create(&mix.deck_thr, NULL, mix_deck_thread, NULL))
         mix.deck_started = true;
+    if (strcmp(cfg("PINDI_MIXER_KEYBOARD", "1"), "0") && !mix.keys_started &&
+        !pthread_create(&mix.keys_thr, NULL, mix_keys_thread, NULL))
+        mix.keys_started = true;
 }

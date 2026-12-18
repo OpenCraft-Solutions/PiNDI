@@ -6,8 +6,6 @@
 
 /* ---- the layout */
 
-enum { DK_NONE, DK_SRC, DK_OVERLAY, DK_CUT, DK_AUTO, DK_BLANK, DK_FREEZE };
-
 /* What every key of a rows x cols grid shows now, row by row (l: rows * cols of them). */
 void deck_layout(int rows, int cols, struct deck_look *l)
 {
@@ -50,7 +48,7 @@ static void mix_cut(bool fade)
     mix_set(v, p, -1, -1, -1, fade);
 }
 
-/* A key showing l was pressed. */
+/* A key showing l was pressed (a keypad's, or a keyboard's: mix_keys.c). */
 void deck_press(const struct deck_look *l)
 {
     pthread_mutex_lock(&mix.lock);

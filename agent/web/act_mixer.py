@@ -2,8 +2,8 @@
 import ipaddress
 
 from .env import read_env, write_env
-from .mixer import (MIX_SRC, mixer_bool, MIXER_FADES, MIXER_NDI, mixer_num, MIXER_PREVIEW_FPS, MIXER_PROGRAM_FPS,
-                    MIXER_ROLES, MIXER_THUMB_FPS)
+from .mixer import (MIX_SRC, mixer_bool, MIXER_FADES, MIXER_KEY_ACTIONS, MIXER_KEYS, MIXER_NDI, mixer_num,
+                    MIXER_PREVIEW_FPS, MIXER_PROGRAM_FPS, MIXER_ROLES, MIXER_THUMB_FPS)
 from .mixer_apply import check_mixer_source, mixer_apply
 from .outputs import outputs
 from .overlay import check_overlay
@@ -47,6 +47,17 @@ def act_mixer(form):
         return ("err", "Invalid frame rate.")
     updates["PINDI_MIXER_PROGRAM_FPS"] = "" if gfps == 0 else str(gfps)
     updates["PINDI_MIXER_NDI_PROGRAM_FPS"] = ""  # its first name
+    updates["PINDI_MIXER_KEYBOARD"] = "" if form.get("keyboard") == "1" else "0"
+    used_by = {}
+    for action, name, default in MIXER_KEY_ACTIONS:
+        key = form.get("key_" + action, default).strip().lower()
+        if key and key not in MIXER_KEYS:
+            return ("err", "Unknown key for %s: click its field and press the key." % name)
+        if key in used_by:
+            return ("err", "The key %s is set for both %s and %s." % (key.capitalize(), used_by[key], name))
+        if key:
+            used_by[key] = name
+        updates["PINDI_MIXER_KEY_" + action.upper()] = "" if key == default else key or "none"
     ndi_on = []
     for k, name in MIXER_NDI:
         updates["PINDI_MIXER_NDI_" + name] = "" if form.get("ndi_" + k) == "1" else "0"

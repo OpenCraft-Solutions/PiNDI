@@ -51,5 +51,6 @@ struct deck {
 
 unsigned char *deck_jpeg(const uint8_t *rgb, int w, int h, unsigned long *len);
 bool deck_open(struct deck *d, bool *denied);
+bool deck_known(uint16_t vid, uint16_t pid);
 
 #endif

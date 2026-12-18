@@ -36,6 +36,15 @@ static const struct deck_driver deck_drivers[] = {
       .image = mb_image, .commit = mb_commit, .keepalive = mb_keepalive, .key = mb_key, .close = mb_close },
 };
 
+/* Whether a USB ID is a supported keypad's. */
+bool deck_known(uint16_t vid, uint16_t pid)
+{
+    for (size_t k = 0; k < sizeof deck_drivers / sizeof deck_drivers[0]; k++)
+        if (deck_drivers[k].vid == vid && deck_drivers[k].pid == pid)
+            return true;
+    return false;
+}
+
 /* The first usage page in a HID report descriptor (0: none found). */
 static unsigned hid_usage_page(const uint8_t *rd, size_t n)
 {

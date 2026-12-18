@@ -31,6 +31,11 @@ gcc -O2 -Wall -Werror $H -pthread -o /tmp/pindi-player player/*.c -I/ndi $(pkg-c
 gcc -O2 -Wall -Werror $H -pthread -o /tmp/pindi-sender sender/*.c -I/ndi -lturbojpeg -lasound -lm -ldl
 gcc -O2 -Wall -Werror $H -pthread -o /tmp/pindi-recorder pindi-recorder.c
 python3 -m pyflakes pindi-web.py web
+python3 -c "
+import re
+from web.mixer import MIXER_KEYS
+c = re.findall(r\"\{ .([a-z0-9]+)., KEY_\", open(\"player/mix_keys.c\").read())
+assert sorted(c) == sorted(MIXER_KEYS), set(c) ^ set(MIXER_KEYS)"
 echo "build: ok"
 cd /src/tests
 gcc -O2 -g -Wall -Wno-unused-function -pthread -o /tmp/mixer-test mixer-test.c -I/ndi \

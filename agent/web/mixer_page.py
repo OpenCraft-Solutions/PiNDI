@@ -1,6 +1,8 @@
 """The mixer's control page and its settings card."""
+import json
+
 from .hostname import ndi_host_name
-from .mixer import (mixer_config, MIXER_FADES, MIXER_NDI, MIXER_PREVIEW_FPS, MIXER_PROGRAM_FPS, MIXER_ROLES,
+from .mixer import (mixer_config, MIXER_FADES, MIXER_KEY_ACTIONS, MIXER_NDI, MIXER_PREVIEW_FPS, MIXER_PROGRAM_FPS, MIXER_ROLES,
                     mixer_state, MIXER_THUMB_FPS)
 from .pages import page
 from .util import esc
@@ -55,6 +57,10 @@ def mixer_settings_html(hidden, outs, srcs):
         '<select name="thumb_fps">%s</select></div><div><label>Program (screens and NDI PROGRAM)</label>'
         '<select name="program_fps">%s</select></div></div><p class="hint">Fewer pictures a second take less of '
         'the CPU. Program at 30: a 60p source goes out as 1080p30 and costs half; the sound is unchanged.</p>'
+        '<h3 class="group">Keyboard</h3><label class="check"><input type="checkbox" name="keyboard" value="1"%s> '
+        'A keyboard plugged into the device runs the mixer</label><div class="mix-keys">%s</div>'
+        '<p class="hint">Click a field and press its key; Backspace or Delete leaves it without one. While the mixer '
+        'runs, the keyboard types nowhere else. The mixer page uses these keys too.</p>'
         '<h3 class="group">Outputs</h3><div class="row">%s</div>'
         '<h3 class="group">NDI outputs</h3>%s'
         '<p class="hint">Sent on the network as &ldquo;%s (PROGRAM)&rdquo; and so on, for a recorder, a stream or '
@@ -78,7 +84,10 @@ def mixer_settings_html(hidden, outs, srcs):
                 '<option value="%d"%s>%s</option>' % (v, " selected" if v == cfg["thumb_fps"] else "", t)
                 for v, t in MIXER_THUMB_FPS), "".join(
                 '<option value="%d"%s>%s</option>' % (v, " selected" if v == cfg["program_fps"] else "", t)
-                for v, t in MIXER_PROGRAM_FPS), role_fields, "".join(
+                for v, t in MIXER_PROGRAM_FPS), " checked" if cfg["keyboard"] else "", "".join(
+                '<div><label>%s</label><input type="text" name="key_%s" value="%s" placeholder="No key" maxlength="16" '
+                'autocomplete="off" data-key></div>' % (name, action, cfg["keys"][action].capitalize())
+                for action, name, _ in MIXER_KEY_ACTIONS), role_fields, "".join(
                 '<label class="check"><input type="checkbox" name="ndi_%s" value="1"%s> %s%s</label>' % (
                     k, " checked" if cfg["ndi"][k] else "", name,
                     "" if not st["on"] or st["ndi"].get(k) is None else
@@ -88,7 +97,8 @@ def mixer_settings_html(hidden, outs, srcs):
 
 def mixer_page(session):
     """The control page: program and preview buses, cut, overlay. Its script (static/mixer.js) keeps it up to date."""
-    st = mixer_state()
+    cfg = mixer_config()
+    st, keys = mixer_state(cfg), cfg["keys"]
     if not st["on"]:
         body = ('<section class="card"><h2>Mixer</h2><p>Mixer mode is off, or has no sources or outputs set up.</p>'
                 '<a class="button" href="/#mixer">Set up the mixer</a></section>')
@@ -101,7 +111,7 @@ def mixer_page(session):
                 name, s["source"], esc(s["stream"]), s["source"], esc(s["label"]), s["source"], esc(s["state"]))
             for s in st["sources"])
     body = (
-        '<div id="mixer" data-csrf="%s"><div class="mix-top"><h2>Mixer</h2><span class="mix-msg" id="mix-msg" '
+        '<div id="mixer" data-csrf="%s" data-keys="%s"><div class="mix-top"><h2>Mixer</h2><span class="mix-msg" id="mix-msg" '
         'role="status"></span><span class="mix-behind" id="mix-behind" hidden>The Pi is behind: preview and '
         'multiview slowed down</span><a href="/#mixer" class="mix-setup">Set up</a></div>'
         '<div class="mix-bus"><h3>Program</h3><div class="mix-row" data-row="program">%s</div></div>'
@@ -111,10 +121,12 @@ def mixer_page(session):
         '<button type="button" class="mix-ovl" id="mix-ovl"%s>Overlay</button>'
         '<button type="button" class="mix-blank" id="mix-blank">BLANK</button>'
         '<button type="button" class="mix-freeze" id="mix-freeze">FREEZE</button></div>'
-        '<p class="hint">Keys: 1&ndash;9 and 0 (10) preview, with Shift program; Space or Enter cut, A auto '
-        '(crossfade), O overlay, B blank (program black and silent), F freeze (program picture held, sound '
-        'on).%s</p>'
-        '</div>' % (session["csrf"], bus("program"), bus("preview"),
+        '<p class="hint">Keys: %s. A source&#39;s key puts it on preview, with Shift on program. Blank: program '
+        'black and silent; freeze: its picture held, the sound on.%s</p>'
+        '</div>' % (session["csrf"], esc(json.dumps({k: a for a, k in keys.items() if k})), bus("program"),
+                    bus("preview"),
                     "" if st["overlay_stream"] else " disabled title=\"No overlay stream set up\"",
+                    esc(", ".join("%s %s" % (keys[a].capitalize(), name.lower()) for a, name, _ in MIXER_KEY_ACTIONS
+                                  if keys[a] and (not a.startswith("src") or a == "src1"))),
                     "" if st["player"] else ' <span class="warn">The player is not running.</span>'))
     return page("Mixer", body, session["user"], session["csrf"], script="/mixer.js", wide=True)

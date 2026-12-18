@@ -17,9 +17,9 @@ struct mixer {
     bool on;      /* mixer mode, with at least one source and one output that has a role */
     struct { bool set; char stream[160], ip[64], label[64]; } src[MIX_SRC];
     char ovl[160], ovl_ip[64];
-    pthread_t av_thr, mv_thr, deck_thr;
+    pthread_t av_thr, mv_thr, deck_thr, keys_thr;
     struct ndi_out ndi[3]; /* the NDI outputs: PROGRAM, PREVIEW, MULTIVIEW */
-    bool av_started, mv_started, deck_started;
+    bool av_started, mv_started, deck_started, keys_started;
     pthread_mutex_t lock;
     /* lock: */
     int program, preview; /* 1-based source numbers */

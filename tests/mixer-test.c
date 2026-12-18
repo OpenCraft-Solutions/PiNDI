@@ -46,6 +46,7 @@
 #include "../agent/player/mix_av.c"
 #include "../agent/player/mix_compose.c"
 #include "../agent/player/mix_rx.c"
+#include "../agent/player/mix_keys.c"
 #include "../agent/player/mix_sources.c"
 #include "../agent/player/mix_state.c"
 #include "../agent/player/mixer_start.c"
@@ -1414,6 +1415,50 @@ int main(void)
         CHECK(bad == 0, "overlay blend: as the formula (%d bytes differ)", bad);
     }
 
+    /* A keyboard: its presses, as they come from the kernel; held keys and releases do nothing more. */
+    ctl("program=1\npreview=2\noverlay=0\nblank=0\nfreeze=0\ntrans=1\n");
+    usleep(200000);
+    {
+        int kp[2];
+        if (pipe2(kp, O_NONBLOCK))
+            return 1;
+#define KEY(c, v) do { struct input_event e_ = { .type = EV_KEY, .code = (c), .value = (v) };                            \
+        if (write(kp[1], &e_, sizeof e_) != sizeof e_ || !kb_read(kp[0])) fails++; } while (0)
+        setenv("PINDI_MIXER_KEY_BLANK", "F5", 1);
+        setenv("PINDI_MIXER_KEY_SRC2", "none", 1);
+        kb_config();
+        KEY(KEY_3, 1);
+        KEY(KEY_3, 2);
+        KEY(KEY_3, 0);
+        CHECK(mix.preview == 3 && mix.program == 1, "keyboard: 3 selects the preview (%d)", mix.preview);
+        KEY(KEY_KP5, 1);
+        CHECK(mix.preview == 5, "keyboard: the number pad's 5 (%d)", mix.preview);
+        KEY(KEY_2, 1);
+        KEY(KEY_4, 1); /* no source 4 */
+        CHECK(mix.preview == 5, "keyboard: a key taken away and one without a source do nothing (%d)", mix.preview);
+        KEY(KEY_0, 1);
+        CHECK(mix.preview == 10, "keyboard: 0 is source 10 (%d)", mix.preview);
+        KEY(KEY_SPACE, 1);
+        KEY(KEY_SPACE, 2); /* held: one cut */
+        KEY(KEY_SPACE, 0);
+        CHECK(mix.program == 10 && mix.preview == 1, "keyboard: Space cuts once (program %d)", mix.program);
+        KEY(KEY_O, 1);
+        KEY(KEY_F, 1);
+        CHECK(mix.overlay && mix.freeze, "keyboard: O overlay, F freeze");
+        KEY(KEY_B, 1);
+        CHECK(!mix.blank, "keyboard: B does nothing once blank is on F5");
+        KEY(KEY_F5, 1);
+        CHECK(mix.blank, "keyboard: F5 blanks");
+        KEY(KEY_F5, 1);
+        KEY(KEY_T, 1);
+        CHECK(!mix.blank && mix.program == 1 && mix.preview == 10, "keyboard: T transitions (program %d)", mix.program);
+        close(kp[1]);
+        CHECK(!kb_read(kp[0]), "keyboard: gone");
+        close(kp[0]);
+        CHECK(deck_known(0x1500, 0x3005) && !deck_known(0x413c, 0x2105), "keyboard: a keypad is not taken for one");
+        usleep(1500000); /* the crossfade */
+    }
+
     /* Keypads. The Mirabox driver: its key numbers, its key reports, its HID interface. */
     CHECK(mb_key_id(0) == 13 && mb_key_id(4) == 1 && mb_key_id(10) == 15 && mb_key_id(14) == 3 &&
           mb_key_id(15) == 16 && mb_key_id(17) == 18, "deck: Mirabox key numbers");
@@ -1648,6 +1693,8 @@ int main(void)
     pthread_join(rx_thr, NULL);
     if (mix.deck_started)
         pthread_join(mix.deck_thr, NULL);
+    if (mix.keys_started)
+        pthread_join(mix.keys_thr, NULL);
     for (int i = 0; i < 3; i++)
         ndi_out_stop(&mix.ndi[i]);
     printf("%s: %d failure%s\n", fails ? "FAILED" : "PASSED", fails, fails == 1 ? "" : "s");
