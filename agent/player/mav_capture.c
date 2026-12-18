@@ -2,7 +2,6 @@
  * sound to the program outputs. Up to 8 frames a pass, so a burst never queues. */
 #include "mav.h"
 #include "audio_play.h"
-#include "mix_compose.h"
 #include "mix_sources.h"
 #include "mix_state.h"
 #include "ndi_out.h"
@@ -18,14 +17,10 @@ static void mav_video(struct mav *s, struct mix_rx *r, bool prog, NDIlib_video_f
              v->frame_rate_D ? (double)v->frame_rate_N / v->frame_rate_D : 0.0);
     /* Limited by the sender's clock, not ours: pictures that come in a bunch (a busy CPU) are all still on time. */
     uint64_t ft = v->timestamp > 0 && v->timestamp != INT64_MAX ? (uint64_t)v->timestamp / 10000 : now;
-    if (prog && !s->blank && !s->fading && !s->frozen && rate_due(&s->prog_due, ft, mix.program_fps)) {
-        mix_post(s->P, s->np, v, s->ubuf, s->uniform, recv_us); /* 30 a second of 60p: every other one */
-        mix_ndi_video(s->NP, v, NULL, s->noy, s->noa, false, now);
-    }
-    if (r == s->vr && rate_due(&s->prev_due, ft, mix_preview_fps())) {
-        mix_post(s->V, s->nv, v, s->ubuf, s->uniform, recv_us); /* 30 a second of 60p: every other one */
-        mix_ndi_video(s->NV, v, NULL, s->noy, s->noa, false, now);
-    }
+    if (prog && !s->blank && !s->fading && !s->frozen && rate_due(&s->prog_due, ft, mix.program_fps))
+        mav_show(s, true, v, recv_us, false, now); /* 30 a second of 60p: every other one */
+    if (r == s->vr && rate_due(&s->prev_due, ft, mix_preview_fps()))
+        mav_show(s, false, v, recv_us, false, now);
     if (r->held) /* kept: the newest only */
         ndi->recv_free_video_v2(r->recv, &r->last);
     r->last = *v;

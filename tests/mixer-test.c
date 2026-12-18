@@ -757,6 +757,7 @@ int main(void)
     mkdir(RUN_DIR, 0755);
     mkdir(CTL_DIR, 0755);
     unlink(CTL_DIR "/mixer");
+    unlink(RUN_DIR "/mixer"); /* (the run before) */
     mkdir("/run/avahi-daemon", 0755);
     fclose(fopen("/run/avahi-daemon/socket", "w"));
     start_ms = now_ms();
@@ -787,7 +788,9 @@ int main(void)
     struct output *P = &outs[0], *V = &outs[1], *M = &outs[2];
     CHECK(mix.on && P->mix_role == MIX_PROGRAM && V->mix_role == MIX_PREVIEW && M->mix_role == MIX_MULTIVIEW &&
           outs[3].mix_role == MIX_NONE, "roles from PINDI_OUT<n>_MIXER (output 4 has none)");
-    CHECK(!strcmp(P->ov_target, "Lower thirds") && !*V->ov_target, "overlay on program only");
+    bool composed = strcmp(cfg("PINDI_MIXER_COMPOSE", "1"), "0") != 0;
+    CHECK(mix.composed == composed && !strcmp(P->ov_target, composed ? "" : "Lower thirds") && !*V->ov_target,
+          "%s", composed ? "the overlay is in the pictures" : "overlay on program only");
     CHECK(__atomic_load_n(&P->ov_mute, __ATOMIC_RELAXED), "the overlay starts off");
     CHECK(mix.program == 1 && mix.preview == 2, "start: program 1, preview 2");
 
@@ -1063,6 +1066,19 @@ int main(void)
     fs = fsend_get("PREVIEW");
     CHECK(src_of(fs.y_top) == 1 && fs.y_mid != fs.y_top && fs.y_mid > 0,
           "overlay on: over NDI PREVIEW's middle third too (Y %d, %d above)", fs.y_mid, fs.y_top);
+    if (composed) { /* the screens show the pictures NDI sends: compared whole, the sources' pictures being still */
+        static uint8_t scr[3840 * 1080];
+        for (int i = 0; i < 2; i++) {
+            struct output *o = i ? V : P;
+            const char *name = i ? "PREVIEW" : "PROGRAM";
+            int y = -1;
+            for (uint64_t t0 = now_ms(); y < 0 && now_ms() - t0 < 1000; usleep(2000))
+                y = take_frame(o, 100, 100, scr);
+            usleep(100000);
+            CHECK(y >= 0 && !memcmp(scr, fsend_get(name).last, sizeof scr),
+                  "composed: the %s screen's picture is NDI %s's, overlay and all", name, name);
+        }
+    }
     ctl("program=2\npreview=1\noverlay=0\nblank=0\n");
     usleep(300000);
     fs = fsend_get("PROGRAM");
@@ -1070,6 +1086,7 @@ int main(void)
 
     /* With a program display that receives the overlay (its overlay thread, played here), NDI PROGRAM takes its
      * pictures: no receiver of its own. */
+    if (!composed) {
     CHECK(mix_ovl_out == P, "the program display's overlay receiver feeds NDI PROGRAM");
     P->ov_thr_started = true;
     ctl("program=2\npreview=1\noverlay=1\nblank=0\n");
@@ -1099,6 +1116,7 @@ int main(void)
     usleep(200000);
     CHECK(!__atomic_load_n(&mix.ovl_want, __ATOMIC_RELAXED), "shared overlay: not wanted while off");
     P->ov_thr_started = false;
+    }
     fs = fsend_get("MULTIVIEW");
     CHECK(fs.frames > 10 && fs.w == 1920, "NDI MULTIVIEW sends (%d pictures)", fs.frames);
     int pv0 = fsend_get("PREVIEW").frames, pg0 = fsend_get("PROGRAM").frames;
@@ -1155,6 +1173,37 @@ int main(void)
     CHECK(t >= 0 && !mix.freeze, "FREEZE: a cut ends it (program 1 after %d ms)", t);
     ctl("program=2\npreview=1\noverlay=0\nblank=0\nfreeze=0\n");
     CHECK(wait_for(P, 2, 500) >= 0, "program 2 again");
+
+    /* FREEZE while BLANK: black stays, on the screens and over NDI; then BLANK off shows one held picture on both. */
+    ctl("program=2\npreview=1\noverlay=0\nblank=1\nfreeze=0\n");
+    usleep(300000);
+    take_frame(P, 100, 100, NULL);
+    ctl("program=2\npreview=1\noverlay=0\nblank=1\nfreeze=1\n");
+    usleep(300000);
+    fy = take_frame(P, 100, 100, NULL);
+    fs = fsend_get("PROGRAM");
+    CHECK(mix.blank && mix.freeze && fy < 0 && fs.y_top <= 20,
+          "FREEZE while BLANK: the program stays black (screen %d, NDI PROGRAM Y %d)", fy, fs.y_top);
+    ctl("program=2\npreview=1\noverlay=0\nblank=0\nfreeze=1\n");
+    CHECK(wait_for(P, 2, 1000) >= 0, "FREEZE, then BLANK off: the picture is back");
+    usleep(150000);
+    take_frame(P, 100, 100, NULL);
+    usleep(300000);
+    fy = take_frame(P, 100, 100, NULL);
+    fs = fsend_get("PROGRAM");
+    CHECK(fy < 0 && mix.freeze && src_of(fs.y_top) == 2, "... and held (screen %d, NDI PROGRAM Y %d)", fy, fs.y_top);
+    ctl("program=2\npreview=1\noverlay=0\nblank=0\nfreeze=0\n");
+    CHECK(wait_for(P, 2, 500) >= 0, "FREEZE off after BLANK: live again");
+
+    /* A preview source with no video: NDI PREVIEW (and the multiview's view of it) doesn't keep the one before. */
+    ctl("program=2\npreview=6\noverlay=0\nblank=0\nfreeze=0\n");
+    t = -1;
+    for (uint64_t t0 = now_ms(); t < 0 && now_ms() - t0 < 5000; usleep(20000))
+        if (fsend_get("PREVIEW").y_top == 16)
+            t = (int)(now_ms() - t0);
+    CHECK(t >= 0, "a preview source with no video: NDI PREVIEW black after %d ms", t);
+    ctl("program=2\npreview=1\noverlay=0\nblank=0\nfreeze=0\n");
+    CHECK(wait_send("PREVIEW", 1, 2000) >= 0, "preview 1 again over NDI");
 
     /* AUTO: a new transition number crossfades to the new program over PINDI_MIXER_FADE_MS (1 s). */
     ctl("program=1\npreview=2\noverlay=0\nblank=0\ntrans=1\n");
@@ -1597,6 +1646,10 @@ int main(void)
     pthread_join(mix.av_thr, NULL);
     pthread_join(mix.mv_thr, NULL);
     pthread_join(rx_thr, NULL);
+    if (mix.deck_started)
+        pthread_join(mix.deck_thr, NULL);
+    for (int i = 0; i < 3; i++)
+        ndi_out_stop(&mix.ndi[i]);
     printf("%s: %d failure%s\n", fails ? "FAILED" : "PASSED", fails, fails == 1 ? "" : "s");
     return fails != 0;
 }

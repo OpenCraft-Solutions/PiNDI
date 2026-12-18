@@ -1,6 +1,7 @@
 /* The mixer's settings, and starting it. */
 #include "mixer_start.h"
 #include "deck_thread.h"
+#include "device.h"
 #include "mix_av.h"
 #include "mix_state.h"
 #include "multiview.h"
@@ -90,6 +91,10 @@ void configure_mixer(void)
     bool mv_any = mix.ndi[2].on; /* a multiview: it shows NDI PROGRAM's picture, the overlay in it */
     for (int i = 0; i < nout; i++)
         mv_any |= !outs[i].disabled && outs[i].mix_role == MIX_MULTIVIEW;
+    mix.composed = strcmp(cfg("PINDI_MIXER_COMPOSE", on_pi() ? "0" : "1"), "0") != 0;
+    for (int i = 0; i < nout; i++) /* composed pictures are UYVY */
+        if (outs[i].mix_role == MIX_PROGRAM || outs[i].mix_role == MIX_PREVIEW)
+            mix.composed &= outs[i].has_uyvy || outs[i].has_nv16;
     for (int i = 0; i < nout; i++) {
         struct output *o = &outs[i];
         if (o->mix_role == MIX_NONE)
@@ -100,7 +105,7 @@ void configure_mixer(void)
         o->pacing = false;
         o->standby_min = 0;
         o->backup[0] = 0;
-        if (o->mix_role == MIX_PROGRAM && *mix.ovl) {
+        if (o->mix_role == MIX_PROGRAM && *mix.ovl && !mix.composed) {
             snprintf(o->ov_target, sizeof o->ov_target, "%s", mix.ovl);
             snprintf(o->ov_ip, sizeof o->ov_ip, "%s", mix.ovl_ip);
             if (!mix_ovl_out && !o->disabled && (mix.ndi[0].on || mv_any)) {
@@ -109,8 +114,8 @@ void configure_mixer(void)
                 if (mix.ovl_y && mix.ovl_a)
                     mix_ovl_out = o;
             }
-        } else if (o->mix_role != MIX_PROGRAM) {
-            o->ov_target[0] = 0; /* the overlay goes on program only */
+        } else if (o->mix_role != MIX_PROGRAM || mix.composed) {
+            o->ov_target[0] = 0; /* the overlay goes on program only, or is in the pictures */
         }
         snprintf(o->target, sizeof o->target, "%s", o->mix_role == MIX_MULTIVIEW ? "Multiview" : mix.src[first - 1].stream);
         o->source_ip[0] = 0;
@@ -143,10 +148,14 @@ void mix_start(void)
         ndi_out_start(&mix.ndi[i]);
     av |= mix.ndi[0].started || mix.ndi[1].started;
     mv |= mix.ndi[2].started;
+    for (int i = 0; i < 2 && mix.composed && av; i++)
+        if (!mix.ndi[i].mvb && !(mix.ndi[i].mvb = malloc(NDI_OUT_SZ)))
+            mix.composed = false;
     if (mv && !mix.big_on) { /* the large views come from the program and preview thread */
         for (int i = 0; i < 2; i++) {
             mix.big[i] = malloc((size_t)MIX_BIG_W * MIX_BIG_H * 2);
-            mix.ndi[i].mvb = malloc(NDI_OUT_SZ);
+            if (!mix.ndi[i].mvb)
+                mix.ndi[i].mvb = malloc(NDI_OUT_SZ);
         }
         mix.big_on = mix.big[0] && mix.big[1] && mix.ndi[0].mvb && mix.ndi[1].mvb;
         av |= mix.big_on;

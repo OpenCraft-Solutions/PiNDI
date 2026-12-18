@@ -57,8 +57,9 @@ bool mav_init(struct mav *s)
     s->fo = s->uniform ? malloc(MAV_FSZ) : NULL;
     s->can_fade = s->fa && s->fb && s->fo;
     mav_black(s);
-    s->fz = s->NP->started || s->mv_on ? malloc(MAV_FSZ) : NULL;
-    s->fzc = s->NP->started || s->mv_on ? malloc(MAV_FSZ) : NULL;
+    bool fz = s->NP->started || s->mv_on || mix.composed;
+    s->fz = fz ? malloc(MAV_FSZ) : NULL;
+    s->fzc = fz ? malloc(MAV_FSZ) : NULL;
     s->publish_sources = mix_sources_owner(MIX_PROGRAM) || mix_sources_owner(MIX_PREVIEW);
     s->stats_ms = atoi(cfg("PINDI_STATS_SEC", "60")) * 1000;
     for (int i = 0; i < s->np; i++)
@@ -66,7 +67,7 @@ bool mav_init(struct mav *s)
             audio_info(s->P[i], "");
     for (int i = 0; i < s->nv; i++)
         audio_info(s->V[i], "off (preview)");
-    s->want_orx = (s->nout_on || s->mv_on) && *mix.ovl;
+    s->want_orx = (s->nout_on || s->mv_on || mix.composed) && *mix.ovl;
     s->oy = s->want_orx ? malloc(NDI_OUT_SZ) : NULL;
     s->oa = s->want_orx ? malloc((size_t)1920 * 1080) : NULL;
     if (!s->oy || !s->oa)

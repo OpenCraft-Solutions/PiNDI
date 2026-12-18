@@ -1,5 +1,6 @@
 /* The mixer's pictures: composed for NDI and the multiview. */
 #include "mix_compose.h"
+#include "frame.h"
 #include "mix_rx.h"
 #include "mix_state.h"
 #include "multiview.h"
@@ -60,25 +61,26 @@ bool mix_uniform(const NDIlib_video_frame_v2_t *v, uint8_t *buf, NDIlib_video_fr
     return true;
 }
 
-/* The next picture of NDI output o (PROGRAM or PREVIEW): frame v (any format), or uyvy (1920x1080 UYVY), or black
- * (neither); with the overlay (oy, oa: 1920x1080, from mv_ovl_take) over it, if given. force: a change (a cut,
- * BLANK): handed over even while no one receives it. The multiview's large view of it is this picture made
- * smaller: the only way pictures get there, so it can't show anything else. */
-void mix_ndi_video(struct ndi_out *o, const NDIlib_video_frame_v2_t *v, const uint8_t *uyvy, const uint8_t *oy,
-                          const uint8_t *oa, bool force, uint64_t now)
+/* The next picture of PROGRAM or PREVIEW (NDI output o): frame v (any format), or uyvy (1920x1080 UYVY), or black
+ * (neither); with the overlay (oy, oa: 1920x1080, from mv_ovl_take) over it, if given. It is made once, in memory,
+ * and goes to the screens os (n_os of them; received at us), to NDI for other devices, and made smaller to the
+ * multiview's large view: the only way pictures get there, so it can't show anything else. force: a change (a cut,
+ * BLANK): handed to NDI even while no one receives it. */
+void mix_ndi_video(struct ndi_out *o, struct output **os, int n_os, const NDIlib_video_frame_v2_t *v, uint8_t *uyvy,
+                   const uint8_t *oy, const uint8_t *oa, uint64_t us, bool force, uint64_t now)
 {
     bool send = o->started && (force || ndi_out_wants(o, now));
     bool view = mix.big_on && o->mvb && (force || rate_ready(o->mv_due, now, MV_FPS));
-    if (!send && !view)
+    if (!send && !view && !n_os)
         return;
     uint8_t *b = send ? ndi_out_buf(o) : o->mvb;
-    const uint8_t *pic = b; /* the picture: in b, or (nothing over it, not sent) where it is */
+    uint8_t *pic = b; /* the picture: in b, or (nothing over it, not sent) where it is */
     bool ovl = oy && oa;
     /* Only for the multiview: only the rows its view takes (uyvy_scale's), each made as in full. */
-    bool rows = !send && ovl;
+    bool rows = !send && !n_os && ovl;
     int n = 30, d = 1;
     if (uyvy || v) {
-        const uint8_t *u = uyvy ? uyvy : mix_uyvy(v, b);
+        uint8_t *u = uyvy ? uyvy : (uint8_t *)mix_uyvy(v, b); /* (only read, unless it is b) */
         if (!u)
             return;
         if (u == b || (!ovl && !send)) {
@@ -107,6 +109,14 @@ void mix_ndi_video(struct ndi_out *o, const NDIlib_video_frame_v2_t *v, const ui
             struct mv_view row = { .x = 0, .y = r, .w = 1920, .h = 1 };
             mv_ovl_blend(b, &row, oy + (size_t)r * 3840, oa + (size_t)r * 1920);
         }
+    }
+    if (n_os) {
+        NDIlib_video_frame_v2_t f = { .xres = 1920, .yres = 1080, .FourCC = NDIlib_FourCC_video_type_UYVY,
+                                      .frame_rate_N = n, .frame_rate_D = d, .picture_aspect_ratio = 16.0f / 9.0f,
+                                      .frame_format_type = NDIlib_frame_format_type_progressive, .p_data = pic,
+                                      .line_stride_in_bytes = 3840, .timestamp = v ? v->timestamp : INT64_MAX };
+        for (int i = 0; i < n_os; i++)
+            post_frame(os[i], &f, us);
     }
     if (view) {
         int i = o == &mix.ndi[0] ? 1 : 0;

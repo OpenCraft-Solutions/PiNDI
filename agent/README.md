@@ -68,7 +68,7 @@ loader is left as it is.
 - With screens connected, the PC works like a Pi: splash, outputs and mixer
   roles on its screens. Without screens, it runs headless. After 10 s without
   a display the mixer starts with NDI in and out only (PROGRAM, PREVIEW,
-  MULTIVIEW). The overlay needs a program screen. If a display turns up
+  MULTIVIEW), the overlay included. If a display turns up
   later, the player restarts by itself to use it. Screens on ports that don't
   signal being plugged in (a DisplayPort-to-VGA adapter) are found within
   5 s.
@@ -346,6 +346,12 @@ browsers can control the mixer at once, and each follows what the others do.
   FREEZE, BLANK), made smaller, so they can't differ from what goes out. With
   no one receiving an NDI output, or with the NDI outputs off, the picture is
   still made the same way, just not sent.
+- **On a PC the program and preview screens show those pictures too.** Each
+  is made once in memory and handed to the screens, the multiview and NDI, so
+  all three match and the preview screen has the overlay as well. NDI is only
+  for other devices: the mixer never receives its own outputs. On a Pi the
+  program screen lays the overlay over the video in its display hardware,
+  which saves CPU (`PINDI_MIXER_COMPOSE=1` makes a Pi work like a PC).
 - **The multiview's small views cost little.** They use the low-bandwidth
   stream every NDI sender offers (typically 640×360).
 - **Tally:** senders that show tally (cameras, NDI Tools, OBS) light red for

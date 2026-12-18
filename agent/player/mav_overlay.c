@@ -4,6 +4,7 @@
 #include "mix_compose.h"
 #include "mix_state.h"
 #include "overlay_blend.h"
+#include "pacing.h"
 
 /* The program display's newest picture, when it has a new one (never waited for). True: a new one. */
 static bool mav_overlay_take(struct mav *s)
@@ -39,8 +40,8 @@ static bool mav_overlay_receive(struct mav *s, uint64_t now)
                 LOG("mixer: NDI output PROGRAM: overlay %s, first picture (%dx%d)", orx->src, v.xres, v.yres);
             orx->got = true;
             orx->frame = now;
-            /* Converted only while shown and received, at most 30 times a second. */
-            if (s->ovl_on && (s->np_live || s->mv_on) && (!s->ohas || now - s->o_conv >= (uint64_t)mix_ovl_ms())) {
+            /* Converted only while shown, at most 30 times a second. */
+            if (s->ovl_on && s->orx_need && (!s->ohas || now - s->o_conv >= (uint64_t)mix_ovl_ms())) {
                 if (mv_ovl_take(&v, s->oy, s->oa, 1920, 1080)) {
                     s->ohas = fresh = true;
                     s->o_conv = now;
@@ -87,13 +88,15 @@ static void mav_overlay_show(struct mav *s, uint64_t now, bool fresh)
         s->ohas = false; /* stale once it goes on again: wait for a new picture */
     bool shown = s->ovl_on && s->ohas, toggled = shown != s->ndi_ovl;
     const uint8_t *y = shown ? s->oy : NULL, *a = shown ? s->oa : NULL;
+    int np = mix.composed ? s->np : 0, nv = mix.composed && !s->prev_splash ? s->nv : 0; /* else on their planes */
+    uint64_t us = clock_us(CLOCK_MONOTONIC);
     if ((fresh || toggled) && !s->blank && !s->fading && s->frozen && s->fz_ok)
-        mix_ndi_video(s->NP, NULL, s->fz, y, a, toggled, now);
-    else if (!s->blank && !s->fading && !s->frozen && p->held && now - p->frame <= 3000 &&
+        mix_ndi_video(s->NP, s->P, np, NULL, s->fz, y, a, us, toggled, now);
+    else if (!s->blank && !s->fading && !s->frozen && p->held && s->prog_shown &&
              (toggled || (fresh && now - p->frame > OVL_STILL_MS)))
-        mix_ndi_video(s->NP, &p->last, NULL, y, a, toggled, now);
-    if (vr->held && now - vr->frame <= 3000 && (toggled || (fresh && now - vr->frame > OVL_STILL_MS)))
-        mix_ndi_video(s->NV, &vr->last, NULL, y, a, toggled, now); /* PREVIEW has it too */
+        mix_ndi_video(s->NP, s->P, np, &p->last, NULL, y, a, us, toggled, now);
+    if (vr->held && (toggled || (fresh && now - vr->frame > OVL_STILL_MS)))
+        mix_ndi_video(s->NV, s->V, nv, &vr->last, NULL, y, a, us, toggled, now); /* PREVIEW has it too */
     s->ndi_ovl = shown;
 }
 

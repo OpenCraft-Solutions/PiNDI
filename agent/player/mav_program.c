@@ -6,12 +6,27 @@
 #include "mix_state.h"
 #include "pacing.h"
 
-static void mav_post_black(struct mav *s)
+/* Picture v on the program outputs (prog) or the preview outputs: their screens, their NDI output and the
+ * multiview's large view of it, always together, so that none shows what the others don't. The only way a source's
+ * picture gets there. Composed, they are one picture; else the screens get v as it is (the program's lay the overlay
+ * over it themselves). NULL, or the program while blank: black. force: see mix_ndi_video. */
+void mav_show(struct mav *s, bool prog, const NDIlib_video_frame_v2_t *v, uint64_t us, bool force, uint64_t now)
 {
-    if (s->black.p_data)
-        for (int i = 0; i < s->np; i++)
-            post_frame(s->P[i], &s->black, clock_us(CLOCK_MONOTONIC));
+    struct output **os = prog ? s->P : s->V;
+    int n = prog ? s->np : s->nv;
+    if (prog && s->blank)
+        v = NULL;
+    if (mix.composed)
+        ;
+    else if (v)
+        mix_post(os, n, v, s->ubuf, s->uniform, us);
+    else if (s->black.p_data)
+        for (int i = 0; i < n; i++)
+            post_frame(os[i], &s->black, us);
+    mix_ndi_video(prog ? s->NP : s->NV, os, mix.composed ? n : 0, v, NULL, v ? s->noy : NULL, v ? s->noa : NULL, us,
+                  force, now);
 }
+
 
 /* A cut (or a new program): the sound starts afresh on the new source; the last picture stays up until
  * the new program's first frame, at most 3 s. A receiver that already delivers is shown at once. */
@@ -43,13 +58,11 @@ static void mav_cut(struct mav *s, uint64_t now)
     s->prog_since = now;
     s->prog_hold = false;
     if (!s->fading && !s->blank && rx[ip].held) { /* a cut: on air at once (its last picture, if it stopped) */
-        mix_post(s->P, s->np, &rx[ip].last, s->ubuf, s->uniform, clock_us(CLOCK_MONOTONIC));
-        mix_ndi_video(s->NP, &rx[ip].last, NULL, s->noy, s->noa, true, now);
+        mav_show(s, true, &rx[ip].last, clock_us(CLOCK_MONOTONIC), true, now);
         s->prog_splash = false;
         s->prog_shown = true;
     } else if (!s->fading && !s->blank && s->prog_shown) { /* to a source with no picture yet: black until one */
-        mav_post_black(s);
-        mix_ndi_video(s->NP, NULL, NULL, NULL, NULL, true, now);
+        mav_show(s, true, NULL, clock_us(CLOCK_MONOTONIC), true, now);
     }
 }
 
@@ -63,20 +76,17 @@ static void mav_blank(struct mav *s, uint64_t now)
     s->fading = false;
     for (int i = 0; i < s->np; i++)
         audio_close(s->P[i]);
-    if (s->blank)
-        mav_post_black(s);
-    else if (p->held)
-        mix_post(s->P, s->np, &p->last, s->ubuf, s->uniform, clock_us(CLOCK_MONOTONIC));
-    if (s->blank)
-        mix_ndi_video(s->NP, NULL, NULL, NULL, NULL, true, now); /* black */
-    else if (p->held)
-        mix_ndi_video(s->NP, &p->last, NULL, s->noy, s->noa, true, now);
+    if (s->blank || p->held)
+        mav_show(s, true, s->blank ? NULL : &p->last, clock_us(CLOCK_MONOTONIC), true, now);
     s->prog_shown = true;
     s->prog_since = now;
     s->prog_splash = false;
+    if (!s->blank)
+        s->shown_frozen = false; /* frozen while blank: the picture just shown is the one held (mav_freeze) */
 }
 
-/* Freeze: the program outputs keep their picture (nothing new is posted); back: the newest at once. */
+/* Freeze: the program outputs keep the newest picture (nothing new is posted); back: live at once. While blank they
+ * stay black, and freeze holds the picture shown when blank ends. */
 static void mav_freeze(struct mav *s, uint64_t now)
 {
     struct mix_rx *p = &s->rx[s->ip];
@@ -91,12 +101,10 @@ static void mav_freeze(struct mav *s, uint64_t now)
             s->fz_ok = true;
         }
     }
-    if (s->frozen && s->fz_ok) {
-        mix_ndi_video(s->NP, NULL, s->fz, s->noy, s->noa, true, now);
-    } else if (!s->blank && p->held) {
-        mix_post(s->P, s->np, &p->last, s->ubuf, s->uniform, clock_us(CLOCK_MONOTONIC));
-        mix_ndi_video(s->NP, &p->last, NULL, s->noy, s->noa, true, now);
-    }
+    if (s->blank)
+        return;
+    if (p->held)
+        mav_show(s, true, &p->last, clock_us(CLOCK_MONOTONIC), true, now);
     s->prog_since = now;
 }
 

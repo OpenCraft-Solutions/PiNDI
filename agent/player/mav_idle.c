@@ -22,12 +22,12 @@ void mav_read(struct mav *s, uint64_t now)
     if (s->want_v == s->want_p)
         s->want_v = 0;
     /* The overlay is received for PROGRAM and PREVIEW only while something receives one of them (and 10 s
-     * after), or a multiview shows them: it is a full stream to decode, and converting it costs as much again. */
+     * after), or a multiview or (composed) their screens show them: it is a full stream to decode, and converting it costs as much again. */
     s->np_live = (s->NP->started && __atomic_load_n(&s->NP->conns, __ATOMIC_RELAXED) > 0) ||
                  (s->NV->started && __atomic_load_n(&s->NV->conns, __ATOMIC_RELAXED) > 0);
     if (s->np_live)
         s->np_seen = now;
-    s->orx_need = s->want_orx && (s->mv_on || (s->np_seen && now - s->np_seen < 10000));
+    s->orx_need = s->want_orx && (s->mv_on || (mix.composed && s->na) || (s->np_seen && now - s->np_seen < 10000));
     /* From the program display's overlay receiver while it has one (and the display can show it). */
     s->shared = s->want_orx && mix_ovl_out && mix_ovl_out->ov_thr_started &&
                 !__atomic_load_n(&mix_ovl_out->ov_broken, __ATOMIC_RELAXED);

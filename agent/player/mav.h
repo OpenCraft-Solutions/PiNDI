@@ -84,6 +84,7 @@ void mav_preview(struct mav *s, uint64_t now);
 void mav_tally(struct mav *s);
 
 /* mav_program.c */
+void mav_show(struct mav *s, bool prog, const NDIlib_video_frame_v2_t *v, uint64_t us, bool force, uint64_t now);
 void mav_program(struct mav *s, uint64_t now);
 
 /* mav_connect.c */

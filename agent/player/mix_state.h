@@ -48,6 +48,10 @@ struct mixer {
     bool behind;            /* the Pi can't keep up: the operator's pictures slowed down (atomic; mix_behind) */
     /* The multiview's large views, made from the very pictures of NDI PREVIEW (0) and PROGRAM (1) by mix_ndi_video
      * (made the same way while NDI doesn't send them): what the multiview shows is what those send. big_lock: */
+    /* Each picture of the program and the preview is made once, the overlay in it, and that one goes to their
+     * screens, NDI and the multiview (PINDI_MIXER_COMPOSE; on a PC). Otherwise (a Pi) the screens get the source's
+     * picture and lay the overlay over it on a display plane, which costs the CPU nothing. */
+    bool composed;
     bool big_on;            /* there is a multiview (set before the threads start) */
     pthread_mutex_t big_lock;
     uint8_t *big[2];        /* MIX_BIG_W x MIX_BIG_H UYVY */

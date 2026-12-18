@@ -24,7 +24,7 @@ struct ndi_out {
     int conns;               /* receivers connected (atomic) */
     uint64_t last_put;       /* the mixer thread's: when it last handed one over */
     uint64_t sent;           /* pictures sent (atomic) */
-    uint8_t *mvb;            /* where its picture is made for the multiview while none is handed over (big_on) */
+    uint8_t *mvb;            /* where its picture is made while none is handed over (for the multiview and screens) */
     uint64_t mv_due;         /* the mixer thread's: when the multiview's next is due, at MV_FPS (rate_due) */
 };
 

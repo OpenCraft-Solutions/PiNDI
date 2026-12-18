@@ -43,15 +43,16 @@ void mav_preview(struct mav *s, uint64_t now)
     if (vr->k != s->shown_vk) {
         s->shown_vk = vr->k;
         s->prev_since = now;
-        if (vr->held && now - vr->frame <= 3000) { /* after a cut: the old program, at once */
-            mix_post(s->V, s->nv, &vr->last, s->ubuf, s->uniform, clock_us(CLOCK_MONOTONIC));
-            mix_ndi_video(s->NV, &vr->last, NULL, s->noy, s->noa, true, now);
+        if (vr->held) { /* after a cut: the old program, at once (its last picture, if it stopped) */
+            mav_show(s, false, &vr->last, clock_us(CLOCK_MONOTONIC), true, now);
             s->prev_splash = false;
         }
     }
-    if (s->nv && !s->prev_splash && (!vr->got || now - vr->frame > 3000) && now - s->prev_since > 3000) {
+    if (!s->prev_splash && (!vr->got || now - vr->frame > 3000) && now - s->prev_since > 3000) {
         for (int i = 0; i < s->nv; i++)
             request_splash(s->V[i]);
+        if (!vr->held) /* black, not the last picture of the source before */
+            mix_ndi_video(s->NV, NULL, 0, NULL, NULL, NULL, NULL, 0, true, now);
         s->prev_splash = true;
     }
 }

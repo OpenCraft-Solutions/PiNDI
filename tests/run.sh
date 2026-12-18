@@ -36,8 +36,11 @@ cd /src/tests
 gcc -O2 -g -Wall -Wno-unused-function -pthread -o /tmp/mixer-test mixer-test.c -I/ndi \
     $(pkg-config --cflags --libs libdrm freetype2) -ljpeg -lasound -lm -ldl
 rc=0
-OUT=/out/multiview.ppm /tmp/mixer-test >/tmp/mixer-test.log 2>&1 || rc=$?
-grep -v "^ndi:\|^audio:" /tmp/mixer-test.log
+for c in 0 1; do # as on a Pi, then as on a PC
+    echo "PINDI_MIXER_COMPOSE=$c"
+    OUT=/out/multiview.ppm PINDI_MIXER_COMPOSE=$c /tmp/mixer-test >/tmp/mixer-test.log 2>&1 || { rc=$?; echo "mixer test: exit code $rc" >>/tmp/mixer-test.log; }
+    grep -v "^ndi:\|^audio:" /tmp/mixer-test.log
+done
 python3 ppm2png.py /out/multiview.ppm /out/multiview.png && rm /out/multiview.ppm
 src=0
 gcc -O2 -g -Wall -Wno-unused-function -pthread -o /tmp/sender-test sender-test.c -I/ndi \
