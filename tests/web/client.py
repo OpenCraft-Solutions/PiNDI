@@ -184,6 +184,31 @@ expect("the mixer's keys are saved", re.search(r'^PINDI_MIXER_KEY_CUT="?enter"?\
        re.search(r'^PINDI_MIXER_KEY_SRC2="?none"?\s*$', env, re.M))
 _, _, body = req("GET", "/mixer")
 expect("the mixer page has the keys", "&quot;enter&quot;: &quot;cut&quot;" in body and "Enter cut" in body)
+DECK = "src1,src2,src3,src4,src5,src6,src7,src8,src9,src10,overlay,cut,auto,blank,freeze".split(",")
+
+
+def deck(keys, **more):
+    """Send the mixer form with these keypad keys: the message, and the layout then in the settings file."""
+    f = dict(mixer, **more)
+    f.update(("deck_1500_3005_%d" % i, k) for i, k in enumerate(keys))
+    req("POST", "/mixer", f)
+    kind, text = flash(req("GET", "/")[2])
+    m = re.search(r'^PINDI_MIXER_DECK_1500_3005="?([^"\n]*)"?\s*$', open("/etc/default/pindi").read(), re.M)
+    return kind, text, m.group(1) if m else ""
+
+
+page = req("GET", "/")[2]
+expect("the keypad's keys are on the page, the default layout chosen", "Keypad A" in page and "Keypad B" not in page and
+       [re.search(r'name="deck_1500_3005_%d".*?value="(\w+)" selected' % i, page).group(1) for i in range(15)] == DECK)
+mine = ["cut", "none"] + DECK[:13]
+got = deck(mine)
+expect("a keypad layout is saved: %s %s %s" % got, got[0] == "ok" and got[2] == ",".join(mine))
+got = deck([])
+expect("a form without the keypad leaves its layout: %s %s %s" % got, got[2] == ",".join(mine))
+got = deck(["blah"] + DECK[1:])
+expect("an unknown function is refused: %s %s %s" % got, got[0] == "err" and got[2] == ",".join(mine))
+got = deck(mine, deck_1500_3005_default="1")
+expect("back to the default layout: %s %s %s" % got, got[0] == "ok" and got[2] == "")
 st, h, _ = req("POST", "/output", {"csrf": "wrong", "n": "1"})
 kind, text = flash(req("GET", "/")[2])
 expect("a form without the right CSRF token does nothing: %d %s %s %s" % (st, h.get("location"), kind, text),

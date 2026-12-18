@@ -36,6 +36,12 @@ static const struct deck_driver deck_drivers[] = {
       .image = mb_image, .commit = mb_commit, .keepalive = mb_keepalive, .key = mb_key, .close = mb_close },
 };
 
+/* The supported models, one by one; NULL after the last. */
+const struct deck_driver *deck_driver_at(size_t i)
+{
+    return i < sizeof deck_drivers / sizeof deck_drivers[0] ? &deck_drivers[i] : NULL;
+}
+
 /* Whether a USB ID is a supported keypad's. */
 bool deck_known(uint16_t vid, uint16_t pid)
 {

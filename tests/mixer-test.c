@@ -729,6 +729,14 @@ static int test_gpu(void)
     return fails;
 }
 
+/* A grid's keys with the default layout. */
+static void deck_lay(int rows, int cols, struct deck_look *l)
+{
+    struct deck_key keys[DECK_MAX_SLOTS];
+    deck_keys_default(rows, cols, keys);
+    deck_layout(keys, rows * cols, l);
+}
+
 int main(void)
 {
     setvbuf(stdout, NULL, _IOLBF, 0);
@@ -1460,7 +1468,7 @@ int main(void)
         CHECK(mix_locked() && mix.program == 1 && mix.preview == 10, "keyboard: Pause locks, keys do nothing (%d, %d)",
               mix.program, mix.preview);
         struct deck_look ll[15];
-        deck_layout(3, 5, ll);
+        deck_lay(3, 5, ll);
         bool all = ll[0].kind == DK_SRC;
         for (int i = 10; i < 15; i++)
             all &= ll[i].kind == DK_LOCKED;
@@ -1484,7 +1492,7 @@ int main(void)
                 KEY(KEY_PAUSE, 1);
         }
         KEY(KEY_3, 1);
-        deck_layout(3, 5, ll);
+        deck_lay(3, 5, ll);
         CHECK(!mix_locked() && mix.preview == 3 && ll[11].kind == DK_CUT, "keyboard: Pause unlocks (preview %d)",
               mix.preview);
         close(kp[1]);
@@ -1514,7 +1522,7 @@ int main(void)
     ctl("program=2\npreview=1\noverlay=1\nblank=0\ntrans=1\n");
     usleep(200000);
     struct deck_look looks[DECK_MAX_SLOTS];
-    deck_layout(mb->rows, mb->cols, looks);
+    deck_lay(mb->rows, mb->cols, looks);
 #define LK(r, c) looks[(r) * mb->cols + (c)]
     CHECK(LK(0, 1).kind == DK_SRC && LK(0, 1).program && LK(0, 0).preview && !LK(0, 2).program &&
           LK(2, 0).kind == DK_OVERLAY && LK(2, 0).on && LK(2, 3).kind == DK_BLANK && !LK(2, 3).on,
@@ -1527,12 +1535,12 @@ int main(void)
     deck_press(&LK(2, 1)); /* CUT */
     CHECK(mix.program == 5 && mix.preview == 2, "deck: CUT (program %d, preview %d)", mix.program, mix.preview);
     deck_press(&LK(2, 3)); /* BLANK */
-    deck_layout(mb->rows, mb->cols, looks);
+    deck_lay(mb->rows, mb->cols, looks);
     CHECK(mix.blank && LK(2, 3).on && !LK(0, 4).program, "deck: BLANK on, no red frame");
     deck_press(&LK(2, 3));
     CHECK(!mix.blank, "deck: BLANK off");
     deck_press(&LK(2, 4)); /* FREEZE */
-    deck_layout(mb->rows, mb->cols, looks);
+    deck_lay(mb->rows, mb->cols, looks);
     CHECK(mix.freeze && LK(2, 4).kind == DK_FREEZE && LK(2, 4).on, "deck: FREEZE on, the key lit");
     deck_press(&LK(2, 1)); /* CUT */
     CHECK(!mix.freeze, "deck: CUT ends FREEZE");
@@ -1540,14 +1548,64 @@ int main(void)
     /* Any grid: a 4 x 8 keypad has the sources in its first rows, the controls in its last. */
     {
         struct deck_look big[32];
-        deck_layout(4, 8, big);
+        deck_lay(4, 8, big);
         CHECK(big[0].kind == DK_SRC && big[0].k == 1 && big[9].kind == DK_SRC && big[9].k == 10 &&
               big[10].kind == DK_NONE && big[24].kind == DK_OVERLAY && big[28].kind == DK_FREEZE &&
               big[29].kind == DK_NONE, "deck: a 4 x 8 grid");
         struct deck_look small[6];
-        deck_layout(2, 3, small); /* 3 sources, 3 controls */
+        deck_lay(2, 3, small); /* 3 sources, 3 controls */
         CHECK(small[0].k == 1 && small[2].k == 3 && small[3].kind == DK_OVERLAY && small[5].kind == DK_AUTO,
               "deck: a 2 x 3 grid");
+    }
+
+    /* A layout from the settings: for the model it is set for, the default one for any other or a wrong one. */
+    {
+        struct deck_key keys[15], def[15];
+        struct deck_look l[15];
+        char text[256];
+        const char *set = "cut,SRC10,none,src2,src2,blank,freeze,overlay,auto,src4,src1,none,none,none,cut";
+        struct deck_driver other = *mb;
+        other.pid = 0x3006;
+        deck_keys_default(3, 5, def);
+        deck_keys_text(def, 15, text, sizeof text);
+        CHECK(!strcmp(text, "src1,src2,src3,src4,src5,src6,src7,src8,src9,src10,overlay,cut,auto,blank,freeze"),
+              "deck: the default layout (%s)", text);
+        CHECK(deck_keys_parse(text, 15, keys) && !memcmp(keys, def, sizeof def), "deck: it reads back the same");
+        setenv("PINDI_MIXER_DECK_1500_3005", set, 1);
+        deck_keys_load(mb, keys);
+        deck_layout(keys, 15, l);
+        CHECK(l[0].kind == DK_CUT && l[1].k == 10 && l[2].kind == DK_NONE && l[3].k == 2 && l[4].k == 2 &&
+              l[5].kind == DK_BLANK && l[6].kind == DK_FREEZE && l[7].kind == DK_OVERLAY && l[8].kind == DK_AUTO &&
+              l[9].kind == DK_NONE && l[10].k == 1 && l[14].kind == DK_CUT, "deck: a layout from the settings");
+        int was = mix.preview;
+        deck_press(&l[1]);
+        CHECK(mix.preview == 10, "deck: its first row's source 10 (%d)", mix.preview);
+        mix_set(0, was, -1, -1, -1, false);
+        __atomic_store_n(&mix.locked, true, __ATOMIC_RELAXED);
+        deck_layout(keys, 15, l);
+        __atomic_store_n(&mix.locked, false, __ATOMIC_RELAXED);
+        CHECK(l[0].kind == DK_LOCKED && l[1].kind == DK_SRC && l[2].kind == DK_NONE && l[8].kind == DK_LOCKED,
+              "deck: locked, its controls say so wherever they are");
+        deck_keys_load(&other, keys);
+        CHECK(!memcmp(keys, def, sizeof def), "deck: another model starts with the default layout");
+        static const char *const bad[] = { "cut", "src11,,,,,,,,,,,,,,", "cut,cut,cut,cut,cut,cut,cut,cut,cut,cut,cut,"
+                                           "cut,cut,cut,cut,cut" };
+        for (int i = 0; i < 3; i++) {
+            setenv("PINDI_MIXER_DECK_1500_3005", bad[i], 1);
+            deck_keys_load(mb, keys);
+            CHECK(!memcmp(keys, def, sizeof def), "deck: a wrong layout (%d) is not used", i);
+        }
+        unsetenv("PINDI_MIXER_DECK_1500_3005");
+        deck_report(mb);
+        char line[512] = "", want[512];
+        FILE *kf = fopen(RUN_DIR "/keypads", "r");
+        if (kf) {
+            if (!fgets(line, sizeof line, kf))
+                line[0] = 0;
+            fclose(kf);
+        }
+        snprintf(want, sizeof want, "1500_3005\tMirabox StreamDock 15-key\t3\t5\t1\t%s\n", text);
+        CHECK(!strcmp(line, want), "deck: what the web interface is told");
     }
 
     struct deck_side side[DECK_SIDE_STATS];
@@ -1565,7 +1623,7 @@ int main(void)
         FT_New_Face(dl, "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf", 0, &df);
         deck_press(&LK(2, 2)); /* AUTO: program 2, preview 5 */
         usleep(1200000);
-        deck_layout(mb->rows, mb->cols, looks);
+        deck_lay(mb->rows, mb->cols, looks);
         const int K = mb->key_px, SP = mb->side_px, G = 8;
         const int W = mb->cols * K + (mb->cols + 1) * G + SP + G, H = mb->rows * K + (mb->rows + 1) * G;
         uint8_t *img = calloc((size_t)W * H * 3, 1);

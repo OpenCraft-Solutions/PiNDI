@@ -4,10 +4,44 @@
 #include "deck_draw.h"
 #include "deck_layout.h"
 #include "deck_side.h"
+#include "device.h"
 #include "mix_state.h"
 
 #include <ft2build.h>
 #include FT_FREETYPE_H
+
+/* The keys' functions on a keypad: as set for its model, else the default layout. */
+static void deck_keys_load(const struct deck_driver *drv, struct deck_key *keys)
+{
+    char name[40];
+    snprintf(name, sizeof name, "PINDI_MIXER_DECK_%04X_%04X", drv->vid, drv->pid);
+    const char *set = cfg(name, "");
+    if (*set && deck_keys_parse(set, drv->rows * drv->cols, keys))
+        return;
+    if (*set)
+        LOG("mixer: %s is not a layout of %d keys: using the default one", name, drv->rows * drv->cols);
+    deck_keys_default(drv->rows, drv->cols, keys);
+}
+
+/* Tell the web interface which models there are (RUN_DIR/keypads), a line for each: USB ID, name, rows, columns,
+ * whether it is the one in use, its default layout. */
+static void deck_report(const struct deck_driver *in_use)
+{
+    char out[8192] = "";
+    size_t at = 0;
+    const struct deck_driver *drv;
+    for (size_t i = 0; (drv = deck_driver_at(i)) && at < sizeof out; i++) {
+        struct deck_key keys[DECK_MAX_SLOTS];
+        char list[DECK_MAX_SLOTS * 8];
+        if (drv->rows * drv->cols > DECK_MAX_SLOTS)
+            continue;
+        deck_keys_default(drv->rows, drv->cols, keys);
+        deck_keys_text(keys, drv->rows * drv->cols, list, sizeof list);
+        at += (size_t)snprintf(out + at, sizeof out - at, "%04X_%04X\t%s\t%d\t%d\t%d\t%s\n", drv->vid, drv->pid,
+                               drv->name, drv->rows, drv->cols, drv == in_use, list);
+    }
+    write_file_atomic(RUN_DIR "/keypads", out);
+}
 
 /* ---- the keypad thread: finds a keypad (every 2 s while there is none), keeps its keys up to date (side screens
  * every 2 s), acts on its key presses. */
@@ -24,9 +58,11 @@ void *mix_deck_thread(void *arg)
     struct deck d = { .fd = -1 };
     struct deck_look looks[DECK_MAX_SLOTS], shown[DECK_MAX_SLOTS];
     struct deck_side side_shown[DECK_SIDE_STATS];
+    struct deck_key does[DECK_MAX_SLOTS];
     bool known[DECK_MAX_SLOTS];
     bool denied_logged = false;
     uint64_t next_scan = 0, alive = 0, side_at = 0;
+    deck_report(NULL);
     while (running) {
         uint64_t now = now_ms();
         if (d.fd < 0) {
@@ -51,6 +87,8 @@ void *mix_deck_thread(void *arg)
                 continue;
             }
             LOG("mixer: keypad %s on %s", drv->name, d.path);
+            deck_keys_load(drv, does);
+            deck_report(drv);
             memset(known, 0, sizeof known);
             alive = now;
             side_at = 0;
@@ -79,7 +117,7 @@ void *mix_deck_thread(void *arg)
 
         /* The keys whose picture changed. */
         bool sent = false;
-        deck_layout(drv->rows, drv->cols, looks);
+        deck_layout(does, keys, looks);
         for (int slot = 0; slot < keys && !lost; slot++) {
             if (known[slot] && !memcmp(&looks[slot], &shown[slot], sizeof looks[slot]))
                 continue;
@@ -119,6 +157,7 @@ void *mix_deck_thread(void *arg)
         }
         if (lost) {
             LOG("mixer: keypad on %s gone", d.path);
+            deck_report(NULL);
             close(d.fd);
             d.fd = -1;
             next_scan = now + 1000;

@@ -37,6 +37,8 @@ printf 'state=playing\nsource=HOST (CAM 1)\nvideo=1920x1080 59.94\n' > /run/pind
 printf '1920x1080@60*\n1280x720@60\n' > /run/pindi/out1.modes
 printf 'fps=59.94\n' > /run/pindi/out1.latency
 printf 'HOST (CAM 1)\t10.0.0.5:5961\nHOST (OVL)\t10.0.0.5:5962\n' > /run/pindi/sources
+D=src1,src2,src3,src4,src5,src6,src7,src8,src9,src10,overlay,cut,auto,blank,freeze
+printf '1500_3005\tKeypad A\t3\t5\t1\t%s\nABCD_0001\tKeypad B\t1\t2\t0\toverlay,cut\n' "$D" > /run/pindi/keypads
 printf 'version=NDI SDK LINUX 6.3.2.0\nhx_receive=1\n' > /run/pindi/ndi
 # Stand-ins for the tools a container lacks: they succeed and say nothing (systemctl: every unit is active).
 mkdir -p /tmp/fakebin

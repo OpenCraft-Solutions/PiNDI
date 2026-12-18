@@ -374,7 +374,7 @@ browsers can control the mixer at once, and each follows what the others do.
 **A Stream Deck-style keypad.** A keypad with screens in its keys, plugged
 into the PiNDI, runs the mixer, no computer needed. Supported: the 15-key
 Mirabox "StreamDock" (sold as Streonor, Ajazz AKP153E and others, USB ID
-1500:3005). Its keys, as seen from the front:
+1500:3005). Its keys, as seen from the front, unless changed:
 
 | Row | Keys | Side screens |
 | --- | --- | --- |
@@ -392,8 +392,13 @@ limits. It can be plugged in and out at any time. `PINDI_MIXER_DECK=0` in
 Other keypads can be added: each model is a driver in `player/` (like
 `deck_mirabox.c`), listed in `deck_drivers[]` in `player/deck.c` (its USB ID,
 grid, picture sizes and protocol), and its USB ID goes in
-`90-pindi-deck.rules`. The layout follows the grid: the controls on the
+`90-pindi-deck.rules`. The default layout follows the grid: the controls on the
 bottom row, the sources on the rows above.
+
+Change any of the keys on the **Mixer** tab, under **Keypad**, while the keypad
+is plugged in: each key can be a source, a control or nothing. Each model keeps
+its own layout, and one that has not been set up starts with the default one;
+"Back to the default layout" returns to it. The side screens are fixed.
 
 **A keyboard.** Plugged into the PiNDI, a USB keyboard or number pad runs the
 mixer too:
@@ -409,7 +414,8 @@ mixer too:
 | Pause/Break | Lock the keyboard and the keypad, or unlock them |
 
 While they are locked, their other keys do nothing: the multiview goes
-dark grey, with a big padlock in its middle, and the keypad's bottom row says LOCKED. The
+dark grey, with a big padlock in its middle, and the keypad's controls say
+LOCKED (by default its bottom row). The
 web page and the API still work. The mixer unlocks itself when its last
 keyboard is unplugged, or the player restarts.
 

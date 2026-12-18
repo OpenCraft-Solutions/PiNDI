@@ -2,10 +2,31 @@
 import json
 
 from .hostname import ndi_host_name
-from .mixer import (mixer_config, MIXER_FADES, MIXER_KEY_ACTIONS, MIXER_NDI, MIXER_PREVIEW_FPS, MIXER_PROGRAM_FPS, MIXER_ROLES,
-                    mixer_state, MIXER_THUMB_FPS)
+from .mixer import (mixer_config, MIXER_DECK_ACTIONS, MIXER_FADES, MIXER_KEY_ACTIONS, mixer_keypads, MIXER_NDI,
+                    MIXER_PREVIEW_FPS, MIXER_PROGRAM_FPS, MIXER_ROLES, mixer_state, MIXER_THUMB_FPS)
 from .pages import page
 from .util import esc
+
+
+def keypads_html():
+    """The function of every key, for each keypad plugged in or set up before, laid out like the keypad."""
+    html = ""
+    for pad in mixer_keypads():
+        if not pad["plugged"] and not pad["custom"]:
+            continue
+        html += ('<p class="status">%s%s</p><div class="mix-deck" style="grid-template-columns:repeat(%d,minmax(96px,1fr))">'
+                 '%s</div><label class="check"><input type="checkbox" name="deck_%s_default" value="1"> Back to the '
+                 'default layout</label>' % (
+                     esc(pad["name"]), "" if pad["plugged"] else " (not plugged in)", pad["cols"], "".join(
+                         '<select name="deck_%s_%d" aria-label="Row %d, key %d">%s</select>' % (
+                             pad["id"], i, i // pad["cols"] + 1, i % pad["cols"] + 1, "".join(
+                                 '<option value="%s"%s>%s</option>' % (a, " selected" if a == key else "", name)
+                                 for a, name in MIXER_DECK_ACTIONS)) for i, key in enumerate(pad["keys"])), pad["id"]))
+    if not html:
+        return ('<p class="hint">Plug in a supported keypad with screens in its keys while mixer mode is on, then '
+                'reload this page to change what its keys do.</p>')
+    return html + ('<p class="hint">As seen from the front; a source&#39;s key puts it on preview. Each model keeps its own layout; one that has not been '
+                   'set up starts with the default. The key of a source that is not set up stays dark.</p>')
 
 
 def mixer_settings_html(hidden, outs, srcs):
@@ -62,6 +83,7 @@ def mixer_settings_html(hidden, outs, srcs):
         '<p class="hint">Click a field and press its key; Backspace or Delete leaves it without one. The lock key '
         'switches the keyboard and the keypad off until it is pressed again (the multiview shows it). While the mixer '
         'runs, the keyboard types nowhere else. The mixer page uses these keys too.</p>'
+        '<h3 class="group">Keypad</h3>%s'
         '<h3 class="group">Outputs</h3><div class="row">%s</div>'
         '<h3 class="group">NDI outputs</h3>%s'
         '<p class="hint">Sent on the network as &ldquo;%s (PROGRAM)&rdquo; and so on, for a recorder, a stream or '
@@ -88,7 +110,7 @@ def mixer_settings_html(hidden, outs, srcs):
                 for v, t in MIXER_PROGRAM_FPS), " checked" if cfg["keyboard"] else "", "".join(
                 '<div><label>%s</label><input type="text" name="key_%s" value="%s" placeholder="No key" maxlength="16" '
                 'autocomplete="off" data-key></div>' % (name, action, cfg["keys"][action].capitalize())
-                for action, name, _ in MIXER_KEY_ACTIONS), role_fields, "".join(
+                for action, name, _ in MIXER_KEY_ACTIONS), keypads_html(), role_fields, "".join(
                 '<label class="check"><input type="checkbox" name="ndi_%s" value="1"%s> %s%s</label>' % (
                     k, " checked" if cfg["ndi"][k] else "", name,
                     "" if not st["on"] or st["ndi"].get(k) is None else

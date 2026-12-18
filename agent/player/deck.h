@@ -12,9 +12,10 @@
  *   pictures and side screens, and how to talk to it. Keys are addressed by slot: 0 .. rows * cols - 1 row by row
  *   from the top left as seen from the front, then the side screens top to bottom. Adding a model is adding a
  *   driver (and its USB ID to 90-pindi-deck.rules); nothing else changes.
- * - The layout (deck_layout): what each key shows and does, for any grid. The bottom row has the controls
- *   (Overlay, CUT, AUTO, BLANK, FREEZE, as many as fit), the rows above the sources in order (a source key sets the
- *   preview). Source keys are framed red on program and green on preview, like the multiview; Overlay, BLANK and
+ * - The layout (deck_layout.c): what each key shows and does, for any grid. It is set for each model on the web
+ *   interface's Mixer tab (PINDI_MIXER_DECK_<USB vendor>_<product>: the keys' functions row by row); a model not
+ *   set up has the controls on its bottom row (Overlay, CUT, AUTO, BLANK, FREEZE, as many as fit) and the sources in
+ *   order on the rows above (a source key sets the preview). Source keys are framed red on program and green on preview, like the multiview; Overlay, BLANK and
  *   FREEZE light up while on. Side screens show the device's state (deck_side_stats).
  * - Drawing (deck_draw, deck_draw_side): pictures of any size, 0xRRGGBB, drawn again only when what they show
  *   changes. Drivers turn them into what their keypad takes.
@@ -51,6 +52,7 @@ struct deck {
 
 unsigned char *deck_jpeg(const uint8_t *rgb, int w, int h, unsigned long *len);
 bool deck_open(struct deck *d, bool *denied);
+const struct deck_driver *deck_driver_at(size_t i);
 bool deck_known(uint16_t vid, uint16_t pid);
 
 #endif

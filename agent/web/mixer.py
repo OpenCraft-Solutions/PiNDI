@@ -50,6 +50,11 @@ MIXER_KEY_ACTIONS = (("cut", "Cut", "space"), ("auto", "Transition (AUTO)", "t")
                          ("src%d" % k, "Preview source %d" % k, str(k % 10)) for k in range(1, MIX_SRC + 1))
 
 
+# What a key of a Stream Deck-style keypad can do (player/deck_layout.c's names).
+MIXER_DECK_ACTIONS = (("none", "Nothing"), ("overlay", "Overlay"), ("cut", "Cut"), ("auto", "Auto"), ("blank", "Blank"),
+                      ("freeze", "Freeze")) + tuple(("src%d" % k, "Source %d" % k) for k in range(1, MIX_SRC + 1))
+
+
 MIXER_CTL = CTL_DIR + "/mixer"
 
 
@@ -57,6 +62,27 @@ MIXER_STATE = RUN_DIR + "/mixer"
 
 
 mixer_lock = threading.Lock()  # the broker's read, change, write of MIXER_CTL (several clients at once)
+
+
+def mixer_keypads(env=None):
+    """The keypad models the player knows (RUN_DIR/keypads, deck_thread.c): id, name, rows, cols, plugged in,
+    default layout, the setting that changes it, and the layout in use (a function for each key, row by row)."""
+    env = read_env() if env is None else env
+    pads = []
+    for line in read_text(RUN_DIR + "/keypads").splitlines():
+        f = line.split("\t")
+        if len(f) != 6 or not re.match(r"^[0-9A-F]{4}_[0-9A-F]{4}$", f[0]):
+            continue
+        rows, cols, default = mixer_num(f[2]), mixer_num(f[3]), f[5].split(",")
+        if len(default) != rows * cols:
+            continue
+        setting = "PINDI_MIXER_DECK_" + f[0]
+        keys = env.get(setting, "").lower().split(",")
+        custom = len(keys) == len(default) and all(k in dict(MIXER_DECK_ACTIONS) for k in keys)
+        pads.append({"id": f[0], "name": f[1], "rows": rows, "cols": cols, "plugged": f[4] == "1" and player_running(),
+                     "setting": setting, "default": default, "custom": custom and keys != default,
+                     "keys": keys if custom else default})
+    return pads
 
 
 def mixer_config(env=None):

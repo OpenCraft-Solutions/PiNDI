@@ -33,9 +33,12 @@ gcc -O2 -Wall -Werror $H -pthread -o /tmp/pindi-recorder pindi-recorder.c
 python3 -m pyflakes pindi-web.py web
 python3 -c "
 import re
-from web.mixer import MIXER_KEYS
+from web.mixer import MIXER_DECK_ACTIONS, MIXER_KEYS
 c = re.findall(r\"\{ .([a-z0-9]+)., KEY_\", open(\"player/mix_keys.c\").read())
-assert sorted(c) == sorted(MIXER_KEYS), set(c) ^ set(MIXER_KEYS)"
+assert sorted(c) == sorted(MIXER_KEYS), set(c) ^ set(MIXER_KEYS)
+d = re.findall(r\"\{ .([a-z]+)., DK_\", open(\"player/deck_layout.c\").read())
+a = [k for k, _ in MIXER_DECK_ACTIONS if not k.startswith(\"src\")]
+assert sorted(d) == sorted(a), set(d) ^ set(a)"
 echo "build: ok"
 cd /src/tests
 gcc -O2 -g -Wall -Wno-unused-function -pthread -o /tmp/mixer-test mixer-test.c -I/ndi \

@@ -6,10 +6,76 @@
 
 /* ---- the layout */
 
-/* What every key of a rows x cols grid shows now, row by row (l: rows * cols of them). */
-void deck_layout(int rows, int cols, struct deck_look *l)
+/* The keys' functions as the settings name them (the web interface's: MIXER_DECK_ACTIONS in web/mixer.py); a source
+ * is "src" and its number. */
+static const struct { const char *name; int kind; } deck_names[] = {
+    { "none", DK_NONE }, { "overlay", DK_OVERLAY }, { "cut", DK_CUT }, { "auto", DK_AUTO }, { "blank", DK_BLANK },
+    { "freeze", DK_FREEZE },
+};
+
+/* The layout of a keypad not set up otherwise, row by row (keys: rows * cols of them): the controls on the bottom
+ * row, the sources in order on the rows above, as many as fit. */
+void deck_keys_default(int rows, int cols, struct deck_key *keys)
 {
-    memset(l, 0, sizeof(struct deck_look) * (size_t)(rows * cols));
+    static const int controls[] = { DK_OVERLAY, DK_CUT, DK_AUTO, DK_BLANK, DK_FREEZE };
+    int src_keys = (rows - 1) * cols;
+    memset(keys, 0, sizeof(struct deck_key) * (size_t)(rows * cols));
+    for (int i = 0; i < MIX_SRC && i < src_keys; i++)
+        keys[i] = (struct deck_key){ DK_SRC, i + 1 };
+    for (int c = 0; c < cols && c < (int)(sizeof controls / sizeof controls[0]); c++)
+        keys[src_keys + c].kind = controls[c];
+}
+
+/* A layout from the settings: n functions, separated by commas. False: list has another number of them, or one
+ * that doesn't exist (keys is then not to be used). */
+bool deck_keys_parse(const char *list, int n, struct deck_key *keys)
+{
+    const char *p = list;
+    for (int i = 0; i < n; i++) {
+        size_t len = strcspn(p, ",");
+        bool found = false;
+        for (size_t a = 0; a < sizeof deck_names / sizeof deck_names[0] && !found; a++)
+            if (len == strlen(deck_names[a].name) && !strncasecmp(p, deck_names[a].name, len)) {
+                keys[i] = (struct deck_key){ deck_names[a].kind, 0 };
+                found = true;
+            }
+        for (int k = 1; k <= MIX_SRC && !found; k++) {
+            char src[8];
+            snprintf(src, sizeof src, "src%d", k);
+            if (len == strlen(src) && !strncasecmp(p, src, len)) {
+                keys[i] = (struct deck_key){ DK_SRC, k };
+                found = true;
+            }
+        }
+        p += len;
+        if (!found || (*p == ',') != (i < n - 1))
+            return false;
+        p += *p == ',';
+    }
+    return true;
+}
+
+/* The reverse of deck_keys_parse. */
+void deck_keys_text(const struct deck_key *keys, int n, char *out, size_t sz)
+{
+    size_t at = 0;
+    *out = 0;
+    for (int i = 0; i < n && at < sz; i++) {
+        const char *sep = i ? "," : "";
+        if (keys[i].kind == DK_SRC) {
+            at += (size_t)snprintf(out + at, sz - at, "%ssrc%d", sep, keys[i].k);
+            continue;
+        }
+        for (size_t a = 0; a < sizeof deck_names / sizeof deck_names[0]; a++)
+            if (deck_names[a].kind == keys[i].kind)
+                at += (size_t)snprintf(out + at, sz - at, "%s%s", sep, deck_names[a].name);
+    }
+}
+
+/* What each of a keypad's n keys shows now. */
+void deck_layout(const struct deck_key *keys, int n, struct deck_look *l)
+{
+    memset(l, 0, sizeof(struct deck_look) * (size_t)n);
     pthread_mutex_lock(&mix.lock);
     int prog = mix.program, prev = mix.preview, fade_ms = mix.fade_ms;
     bool ovl = mix.overlay, blank = mix.blank, frozen = mix.freeze;
@@ -17,22 +83,21 @@ void deck_layout(int rows, int cols, struct deck_look *l)
     for (int k = 0; k < MIX_SRC; k++)
         live[k] = (mix.lvl_av[k] > mix.lvl_mv[k] ? mix.lvl_av[k] : mix.lvl_mv[k]) == MS_LIVE;
     pthread_mutex_unlock(&mix.lock);
-    int src_keys = (rows - 1) * cols; /* every row but the last */
-    for (int k = 1; k <= MIX_SRC && k <= src_keys; k++) {
-        struct deck_look *s = &l[k - 1];
-        if (!mix.src[k - 1].set)
+    for (int i = 0; i < n; i++) {
+        struct deck_look *s = &l[i];
+        int k = keys[i].k;
+        if (keys[i].kind == DK_NONE || (keys[i].kind == DK_SRC && !mix.src[k - 1].set))
+            continue; /* dark */
+        if (keys[i].kind == DK_SRC) {
+            s->kind = DK_SRC;
+            s->k = k;
+            s->live = live[k - 1];
+            s->program = k == prog && !blank;
+            s->preview = k == prev && !s->program;
+            snprintf(s->label, sizeof s->label, "%s", mix_label(k));
             continue;
-        s->kind = DK_SRC;
-        s->k = k;
-        s->live = live[k - 1];
-        s->program = k == prog && !blank;
-        s->preview = k == prev && !s->program;
-        snprintf(s->label, sizeof s->label, "%s", mix_label(k));
-    }
-    static const int controls[] = { DK_OVERLAY, DK_CUT, DK_AUTO, DK_BLANK, DK_FREEZE };
-    for (int c = 0; c < cols && c < (int)(sizeof controls / sizeof controls[0]); c++) {
-        struct deck_look *s = &l[(rows - 1) * cols + c];
-        s->kind = mix_locked() ? DK_LOCKED : controls[c];
+        }
+        s->kind = mix_locked() ? DK_LOCKED : keys[i].kind;
         s->on = s->kind == DK_OVERLAY ? ovl : s->kind == DK_BLANK ? blank : s->kind == DK_FREEZE && frozen;
         s->dim = s->kind == DK_OVERLAY && !*mix.ovl;
         s->k = s->kind == DK_AUTO ? fade_ms : 0;

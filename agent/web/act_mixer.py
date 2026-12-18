@@ -2,8 +2,8 @@
 import ipaddress
 
 from .env import read_env, write_env
-from .mixer import (MIX_SRC, mixer_bool, MIXER_FADES, MIXER_KEY_ACTIONS, MIXER_KEYS, MIXER_NDI, mixer_num,
-                    MIXER_PREVIEW_FPS, MIXER_PROGRAM_FPS, MIXER_ROLES, MIXER_THUMB_FPS)
+from .mixer import (MIX_SRC, mixer_bool, MIXER_DECK_ACTIONS, MIXER_FADES, MIXER_KEY_ACTIONS, mixer_keypads, MIXER_KEYS,
+                    MIXER_NDI, mixer_num, MIXER_PREVIEW_FPS, MIXER_PROGRAM_FPS, MIXER_ROLES, MIXER_THUMB_FPS)
 from .mixer_apply import check_mixer_source, mixer_apply
 from .outputs import outputs
 from .overlay import check_overlay
@@ -58,6 +58,14 @@ def act_mixer(form):
         if key:
             used_by[key] = name
         updates["PINDI_MIXER_KEY_" + action.upper()] = "" if key == default else key or "none"
+    for pad in mixer_keypads():
+        names = ["deck_%s_%d" % (pad["id"], i) for i in range(len(pad["default"]))]
+        if not all(n in form for n in names):  # not on the page that was sent: its layout stays
+            continue
+        keys = pad["default"] if form.get("deck_%s_default" % pad["id"]) == "1" else [form[n].strip() for n in names]
+        if not all(k in dict(MIXER_DECK_ACTIONS) for k in keys):
+            return ("err", "Unknown function for a key of the keypad.")
+        updates[pad["setting"]] = "" if keys == pad["default"] else ",".join(keys)
     ndi_on = []
     for k, name in MIXER_NDI:
         updates["PINDI_MIXER_NDI_" + name] = "" if form.get("ndi_" + k) == "1" else "0"
