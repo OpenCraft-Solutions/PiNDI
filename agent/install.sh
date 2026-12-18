@@ -146,6 +146,14 @@ if [ "$PI" -eq 0 ] || grep -qE "Raspberry Pi (5|500)|Compute Module 5" /proc/dev
     OPTIONAL_PACKAGES+=("libavcodec61|libavcodec62|libavcodec60|libavcodec59")  # the OS release's: 59 in Bookworm
     OPTIONAL_WHY+=("H.264 RTP and SRT streams can't be shown on this device")
 fi
+# Displays that show only RGB (most PC graphics cards): the card itself converts and scales the video, through
+# Mesa. The player is built with its headers, and loads the libraries at run time.
+if [ "$PI" -eq 0 ]; then
+    for p in libgbm-dev libegl-dev libgles-dev libegl1 libegl-mesa0 libgl1-mesa-dri; do
+        OPTIONAL_PACKAGES+=("$p")
+        OPTIONAL_WHY+=("the graphics card can't draw the video, the CPU does")
+    done
+fi
 OPTIONAL_PACKAGES+=("libsrt1.5-gnutls|libsrt1.4-gnutls")
 OPTIONAL_WHY+=("SRT streams can't be sent or received")
 # Recording to a USB drive: its file system is checked (and repaired) before it is mounted.

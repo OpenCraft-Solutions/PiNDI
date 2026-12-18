@@ -1,5 +1,6 @@
 /* Display buffers (DRM dumb buffers) and their pixel formats. */
 #include "buffer.h"
+#include "gpu_scanout.h"
 
 #include <drm_fourcc.h>
 #include <xf86drm.h>
@@ -61,22 +62,17 @@ fail:
     return false;
 }
 
-/* The same layout in ordinary memory, for the CPU only (software scanout): any format, and fast to read back,
- * which a display buffer often isn't (graphics card memory, write-combined). */
-bool buf_create_cpu(int w, int h, uint32_t fmt, struct buf *b)
+/* b's size and layout in ordinary memory, nothing allocated. */
+bool buf_layout(int w, int h, uint32_t fmt, struct buf *b)
 {
     bool nv16 = fmt == DRM_FORMAT_NV16, nv12 = fmt == DRM_FORMAT_NV12;
     int bpp = nv16 || nv12 ? 8 : fmt == DRM_FORMAT_UYVY ? 16 : 32;
     int rows = nv16 ? h * 2 : nv12 ? nv12_rows(h) * 3 / 2 : h;
     memset(b, 0, sizeof *b);
+    if (w < 1 || h < 1)
+        return false;
     b->pitch = (uint32_t)(((size_t)w * bpp / 8 + 63) & ~(size_t)63);
     b->size = (uint64_t)b->pitch * rows;
-    b->map = aligned_alloc(64, b->size);
-    if (!b->map) {
-        LOG("display: cannot allocate %dx%d buffer: %s", w, h, strerror(errno));
-        memset(b, 0, sizeof *b);
-        return false;
-    }
     b->w = w;
     b->h = h;
     b->fmt = fmt;
@@ -84,8 +80,27 @@ bool buf_create_cpu(int w, int h, uint32_t fmt, struct buf *b)
     return true;
 }
 
+/* The same layout in ordinary memory, for the CPU only (software scanout): any format, and fast to read back,
+ * which a display buffer often isn't (graphics card memory, write-combined). */
+bool buf_create_cpu(int w, int h, uint32_t fmt, struct buf *b)
+{
+    if (!buf_layout(w, h, fmt, b))
+        return false;
+    b->map = aligned_alloc(64, b->size);
+    if (!b->map) {
+        LOG("display: cannot allocate %dx%d buffer: %s", w, h, strerror(errno));
+        memset(b, 0, sizeof *b);
+        return false;
+    }
+    return true;
+}
+
 void buf_destroy(struct buf *b)
 {
+    if (b->gpu) {
+        gpu_buf_destroy(b);
+        return;
+    }
     if (!b->handle) { /* ordinary memory (buf_create_cpu), or nothing */
         free(b->map);
         memset(b, 0, sizeof *b);

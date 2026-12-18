@@ -1,6 +1,7 @@
 /* Opening the display device and discovering its outputs and planes. */
 #include "display.h"
 #include "buffer.h"
+#include "gpu_scanout.h"
 #include "kms_prop.h"
 #include "output.h"
 
@@ -106,7 +107,7 @@ static void ov_discover(struct output *o, drmModePlaneRes *pr, struct ov_used *u
     if (!o->ov_plane && o->sw) { /* drawn with the video instead (soft_scanout.c): straight alpha */
         o->ov_soft = true;
         o->ov_premult = false;
-        LOG("overlay: output %d: drawn in software with the video", o->n);
+        LOG("overlay: output %d: drawn by the player with the video", o->n);
         return;
     }
     if (!o->ov_plane) {
@@ -242,6 +243,11 @@ void discover_outputs(void)
         nout++;
     }
     qsort(outs, nout, sizeof outs[0], conn_cmp);
+    bool sw = false;
+    for (int i = 0; i < nout; i++)
+        sw |= outs[i].sw;
+    if (sw)
+        gpu_start();
     for (int i = 0; i < nout; i++) {
         struct output *o = &outs[i];
         o->n = i + 1;
@@ -254,7 +260,7 @@ void discover_outputs(void)
         for (int b = 0; b < OV_NBUF; b++)
             o->ovstate[b] = B_NONE;
         LOG("display: output %d = %s (video as %s)", o->n, o->conn_name,
-            o->sw ? "RGB, converted in software" : o->has_uyvy ? "UYVY" : o->has_nv16 ? "NV16" : "RGB");
+            o->sw ? "RGB, converted by the player" : o->has_uyvy ? "UYVY" : o->has_nv16 ? "NV16" : "RGB");
         /* Its own overlay, or the mixer's overlay on a program output (configure_mixer sets that up later). */
         bool mix_ovl = !strcmp(cfg("PINDI_MIXER", ""), "1") && *cfg("PINDI_MIXER_OVERLAY", "") &&
                        !strcmp(ocfg(o->n, "MIXER", ""), "program");

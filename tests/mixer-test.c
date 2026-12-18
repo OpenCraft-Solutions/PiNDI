@@ -6,6 +6,7 @@
  * module goes in this list too. */
 #define main player_main
 #include "../agent/player/adec.c"
+#include "../agent/player/gpu_scanout.c"
 #include "../agent/player/mav_assign.c"
 #include "../agent/player/mav_capture.c"
 #include "../agent/player/mav_connect.c"
@@ -655,12 +656,85 @@ static int test_soft_rows(void)
     return fails;
 }
 
+/* The graphics card's drawing (here Mesa's own, on the CPU) gives what soft_frame gives on the CPU, to the pixel: every
+ * format, 1:1, scaled up and down, letterboxed, with and without an overlay. */
+static int test_gpu(void)
+{
+    int fails = 0;
+#ifdef HAVE_GPU
+    const char *why = gpu_open(-1);
+    CHECK(!why, "graphics card drawing starts (%s)", why ? why : (const char *)gl.GetString(GL_RENDERER));
+    if (why)
+        return fails;
+    PFNGLREADPIXELSPROC read_px = (PFNGLREADPIXELSPROC)(void *)gpu.proc("glReadPixels");
+    PFNGLRENDERBUFFERSTORAGEPROC storage = (PFNGLRENDERBUFFERSTORAGEPROC)(void *)gpu.proc("glRenderbufferStorage");
+    enum { W = 1280, H = 1024 };
+    static struct output o;
+    static uint8_t px[W * H * 4];
+    o.W = W;
+    o.H = H;
+    for (int i = 0; i < 2; i++)
+        buf_create_cpu(W, H, DRM_FORMAT_XRGB8888, &o.scr[i]);
+    GLuint rbo, fbo;
+    gl.GenRenderbuffers(1, &rbo);
+    gl.BindRenderbuffer(GL_RENDERBUFFER, rbo);
+    storage(GL_RENDERBUFFER, GL_RGBA8, W, H);
+    gl.GenFramebuffers(1, &fbo);
+    gl.BindFramebuffer(GL_FRAMEBUFFER, fbo);
+    gl.FramebufferRenderbuffer(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_RENDERBUFFER, rbo);
+    const uint32_t fmts[] = { DRM_FORMAT_UYVY, DRM_FORMAT_NV16, DRM_FORMAT_NV12, DRM_FORMAT_XRGB8888,
+                              DRM_FORMAT_XBGR8888 };
+    const int sizes[][2] = { { 1280, 720 }, { 1920, 1080 }, { 720, 576 } };
+    uint32_t seed = 7;
+    for (int f = 0; f < 5; f++)
+        for (int z = 0; z < 3; z++)
+            for (int over = 0; over < 2; over++) {
+                struct buf b, ov = { 0 };
+                gpu.ok = true;
+                bool made = soft_buf_create(sizes[z][0], sizes[z][1], fmts[f], &b) && b.gpu &&
+                            (!over || (soft_buf_create(960, 540, DRM_FORMAT_ARGB8888, &ov) && ov.gpu));
+                gpu.ok = false; /* soft_frame: on the CPU */
+                if (!made) {
+                    CHECK(made, "picture memory on the card");
+                    return fails;
+                }
+                for (uint64_t i = 0; i < b.size; i++)
+                    b.map[i] = (uint8_t)((seed = seed * 1103515245 + 12345) >> 16);
+                for (uint64_t i = 0; over && i < ov.size; i++)
+                    ov.map[i] = (uint8_t)((seed = seed * 1103515245 + 12345) >> 16);
+                double ar = z == 2 ? 4.0 / 3 : 16.0 / 9;
+                const struct buf *s = soft_frame(&o, &b, ar, over ? &ov : NULL, 16.0 / 9);
+                int r[4], ovr[4];
+                fit_rect(&o, ar, &r[0], &r[1], &r[2], &r[3]);
+                fit_rect(&o, 16.0 / 9, &ovr[0], &ovr[1], &ovr[2], &ovr[3]);
+                bool drawn = s && gpu_draw(fbo, W, H, &b, r, over ? &ov : NULL, ovr);
+                int bad = drawn ? 0 : W * H;
+                read_px(0, 0, W, H, GL_RGBA, GL_UNSIGNED_BYTE, px);
+                for (int y = 0; drawn && y < H; y++)
+                    for (int x = 0; x < W; x++) {
+                        const uint8_t *g = px + (y * W + x) * 4, *c = s->map + y * (size_t)s->pitch + x * 4;
+                        bad += g[0] != c[2] || g[1] != c[1] || g[2] != c[0];
+                    }
+                CHECK(bad == 0, "graphics card as the CPU: %.4s %dx%d%s (%d differ)", (const char *)&fmts[f],
+                      sizes[z][0], sizes[z][1], over ? " with an overlay" : "", bad);
+                buf_destroy(&b);
+                buf_destroy(&ov);
+            }
+    for (int i = 0; i < 2; i++)
+        buf_destroy(&o.scr[i]);
+#else
+    printf("skip graphics card drawing (no Mesa headers)\n");
+#endif
+    return fails;
+}
+
 int main(void)
 {
     setvbuf(stdout, NULL, _IOLBF, 0);
     const char *native = getenv("PINDI_TEST_NATIVE");
     native_run = native && *native;
     int fails = test_soft_rows();
+    fails += test_gpu();
     fake.find_create_v2 = f_find_create;
     fake.find_destroy = f_find_destroy;
     fake.find_get_current_sources = f_find_sources;

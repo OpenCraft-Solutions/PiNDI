@@ -1,8 +1,10 @@
 /* Software scanout, for displays that can only show RGB at the screen's size (such as a server's
  * onboard graphics): each picture is converted, scaled and letterboxed into a screen-size RGB buffer
- * here, which is what goes on the screen. The rows are shared out among helper threads. */
+ * here, which is what goes on the screen. The rows are shared out among helper threads. A graphics card that can
+ * does this instead (gpu_scanout.c). */
 #include "soft_scanout.h"
 #include "buffer.h"
+#include "gpu_scanout.h"
 #include "output.h"
 #include "plane.h"
 
@@ -23,6 +25,16 @@ struct ytab { int y[256], rv[256], gu[256], gv[256], bu[256]; };
 static struct ytab T601, T709;
 #define CLIP_OFF 384
 static uint8_t clip[1024];
+
+/* The colours of a picture h lines high: rv, gu, gv, bu. */
+void soft_colours(int h, int k[4])
+{
+    const struct coef *c = h >= 720 ? &C709 : &C601;
+    k[0] = c->rv;
+    k[1] = c->gu;
+    k[2] = c->gv;
+    k[3] = c->bu;
+}
 
 static void tables_init(void)
 {
@@ -272,6 +284,19 @@ static void draw(const struct job *j)
     pthread_mutex_unlock(&pool.mu);
 }
 
+static void scr_free(struct output *o)
+{
+    for (int i = 0; i < 2; i++)
+        buf_destroy(&o->scr[i]);
+    o->scr_next = 0;
+}
+
+/* A picture to be drawn here: in memory the graphics card reads too, if it draws. Main thread. */
+bool soft_buf_create(int w, int h, uint32_t fmt, struct buf *b)
+{
+    return gpu_buf_create(w, h, fmt, b) || buf_create_cpu(w, h, fmt, b);
+}
+
 /* The screen buffer not on screen, b drawn into it in aspect ar (0 = fill), black around it, and the overlay ov
  * (NULL: none) over it in aspect ov_ar; NULL if there is no memory for screen buffers. Main thread, with no commit
  * in flight: the other screen buffer is the one on screen. */
@@ -279,16 +304,22 @@ struct buf *soft_frame(struct output *o, const struct buf *b, double ar, const s
 {
     static pthread_once_t once = PTHREAD_ONCE_INIT;
     static struct job j;
-    pthread_once(&once, pool_start);
     if (!b->map || b->w < 1 || b->h < 1 || o->W > MAX_W)
         return NULL;
+    if (!(ov && ov->map && ov->w > 0 && ov->h > 0 && ov->fmt == DRM_FORMAT_ARGB8888))
+        ov = NULL;
+    struct buf *g = gpu_frame(o, b, ar, ov, ov_ar);
+    o->scr_gpu = g != NULL;
+    if (g)
+        return g;
+    pthread_once(&once, pool_start);
     struct buf *s = &o->scr[o->scr_next];
     if (s->w != o->W || s->h != o->H) {
-        soft_free(o);
+        scr_free(o);
         s = &o->scr[o->scr_next];
         for (int i = 0; i < 2; i++)
             if (!buf_create(o->W, o->H, DRM_FORMAT_XRGB8888, &o->scr[i])) {
-                soft_free(o);
+                scr_free(o);
                 return NULL;
             }
     }
@@ -299,7 +330,7 @@ struct buf *soft_frame(struct output *o, const struct buf *b, double ar, const s
     fit_rect(o, ar, &j.dx, &j.dy, &j.dw, &j.dh);
     for (int i = 0; i < j.dw; i++)
         j.xm[i] = (int)((int64_t)i * b->w / j.dw);
-    j.ov = ov && ov->map && ov->w > 0 && ov->h > 0 && ov->fmt == DRM_FORMAT_ARGB8888 ? ov : NULL;
+    j.ov = ov;
     if (j.ov) {
         fit_rect(o, ov_ar, &j.ox, &j.oy, &j.ow, &j.oh);
         for (int i = 0; i < j.ow; i++)
@@ -312,12 +343,16 @@ struct buf *soft_frame(struct output *o, const struct buf *b, double ar, const s
 /* The screen buffer just committed is on screen next: draw into the other one. */
 void soft_shown(struct output *o)
 {
-    o->scr_next ^= 1;
+    if (o->scr_gpu)
+        o->gscr_next ^= 1;
+    else
+        o->scr_next ^= 1;
 }
 
 void soft_free(struct output *o)
 {
+    scr_free(o);
     for (int i = 0; i < 2; i++)
-        buf_destroy(&o->scr[i]);
-    o->scr_next = 0;
+        buf_destroy(&o->gscr[i]);
+    o->gscr_next = 0;
 }

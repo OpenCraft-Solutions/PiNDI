@@ -8,6 +8,7 @@
 #include "pacing.h"
 #include "plane.h"
 #include "share.h"
+#include "soft_scanout.h"
 
 #include <drm_fourcc.h>
 #include <xf86drm.h>
@@ -110,7 +111,7 @@ void output_service(struct output *o)
         /* Drawn in software, a picture is copied to the screen when it is shown, so fewer are kept. */
         int ok = 0, nb = o->sw ? NBUF_SW : NBUF;
         for (int b = 0; b < nb; b++)
-            if ((o->sw ? buf_create_cpu : buf_create)(o->pw, o->ph, o->pfmt, &o->vid[b])) {
+            if ((o->sw ? soft_buf_create : buf_create)(o->pw, o->ph, o->pfmt, &o->vid[b])) {
                 o->vstate[b] = B_FREE;
                 ok++;
             }
@@ -292,7 +293,7 @@ static void ov_realloc(struct output *o)
         return;
     int ok = 0;
     for (int b = 0; b < OV_NBUF; b++)
-        if ((o->ov_soft ? buf_create_cpu : buf_create)(o->ov_ww, o->ov_wh, DRM_FORMAT_ARGB8888, &o->ov[b])) {
+        if ((o->ov_soft ? soft_buf_create : buf_create)(o->ov_ww, o->ov_wh, DRM_FORMAT_ARGB8888, &o->ov[b])) {
             o->ovstate[b] = B_FREE;
             ok++;
         }

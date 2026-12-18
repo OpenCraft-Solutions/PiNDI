@@ -27,10 +27,14 @@ struct output {
     uint32_t conn_id, crtc_id, plane_id;
     bool has_uyvy, has_nv16, has_nv12;
     /* Software scanout (soft_scanout.c): the display can't show video formats or scale, so pictures are
-     * drawn into screen-size RGB buffers (scr) on the CPU. Video buffers are then plain memory. */
+     * drawn into screen-size RGB buffers on the CPU (scr), or by a graphics card that can (gscr; gpu_scanout.c).
+     * Video buffers are then plain memory. scr_gpu: the picture last drawn is in gscr. */
     bool sw;
     struct buf scr[2];
     int scr_next;
+    struct buf gscr[2];
+    int gscr_next;
+    bool scr_gpu;
     /* No overlay plane on a software screen: the overlay is drawn into its screen buffers too (ov_soft), over the
      * video picture last drawn (soft_vid, in aspect soft_ar; NULL on the splash), which is still on screen. */
     bool ov_soft;

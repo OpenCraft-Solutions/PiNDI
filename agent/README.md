@@ -81,11 +81,13 @@ loader is left as it is.
 - H.264 streams are decoded in software (libavcodec), and NDI|HX by the NDI
   SDK.
 - Graphics that can only show RGB pictures at the screen's size (a server's
-  onboard graphics, many AMD cards) get each picture converted and scaled on
-  the CPU. The log says "video as RGB, converted in software". The overlay
-  is drawn over the video there too ("overlay: drawn in software with the
-  video"). This costs about half a core for two 1080p screens on an older
-  CPU; graphics that show video themselves (Intel) don't need it.
+  onboard graphics, many AMD cards) get each picture converted and scaled by
+  the player, with the overlay over it. The log says "video as RGB, converted
+  by the player". The graphics card does this work where it can (OpenGL ES
+  3.2 through Mesa, which `install.sh` installs): the log says "gpu: pictures
+  are drawn by" and the card's name. Otherwise the CPU does it, the log says
+  why, and the pictures are the same. `PINDI_GPU=0` in `/etc/default/pindi`
+  makes the CPU do it. Graphics that show video themselves need neither.
 - What a PC can mix: a 2009 four-core Xeon (X3430) with an AMD graphics card
   mixes ten 1080p30 sources with the overlay, a multiview screen and a program
   screen, and sends PROGRAM, PREVIEW and MULTIVIEW at 30 fps. That takes about
