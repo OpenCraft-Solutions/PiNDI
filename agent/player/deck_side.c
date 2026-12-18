@@ -1,6 +1,7 @@
 /* The keypad's side screens: device statistics. */
 #include "deck_side.h"
 #include "deck_draw.h"
+#include "device.h"
 #include "mix_rx.h"
 
 #include <dirent.h>
@@ -66,9 +67,8 @@ static int deck_net_percent(uint64_t now)
     return pct;
 }
 
-/* The CPU temperature in whole degrees C, or -1. A Pi has it as thermal zone 0; a PC may have no thermal zones,
- * and then it is the hottest sensor of the CPU's hwmon driver (Intel coretemp, AMD k10temp or zenpower). */
-static int cpu_temp(void)
+/* Thermal zone 0 in whole degrees C, or -1. */
+static int zone0_temp(void)
 {
     int t = -1;
     FILE *f = fopen("/sys/class/thermal/thermal_zone0/temp", "r");
@@ -76,8 +76,22 @@ static int cpu_temp(void)
         if (fscanf(f, "%d", &t) != 1)
             t = -1;
         fclose(f);
-        return t >= 0 ? (t + 500) / 1000 : -1;
     }
+    return t >= 0 ? (t + 500) / 1000 : -1;
+}
+
+/* The CPU temperature in whole degrees C, or -1. A Pi: thermal zone 0. A PC: the hottest sensor of the CPU's hwmon
+ * driver (Intel coretemp, AMD k10temp or zenpower), as its zone 0 is often something else (ACPI, Wi-Fi), or
+ * missing; zone 0 only without such a driver. */
+static int cpu_temp(void)
+{
+    static int pi = -1;
+    if (pi < 0)
+        pi = on_pi();
+    if (pi)
+        return zone0_temp();
+    int t = -1;
+    FILE *f;
     DIR *d = opendir("/sys/class/hwmon");
     struct dirent *e;
     while (d && (e = readdir(d))) {
@@ -106,7 +120,7 @@ static int cpu_temp(void)
     }
     if (d)
         closedir(d);
-    return t;
+    return t >= 0 ? t : zone0_temp();
 }
 
 /* side[0]: CPU; side[1]: temperature and memory; side[2]: the network (deck_net_percent). From /proc and /sys; CPU

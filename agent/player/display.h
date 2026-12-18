@@ -4,7 +4,7 @@
 
 #include "common.h"
 
-bool display_open(bool any_driver);
+bool display_open(bool any_driver, bool firmware_ok);
 void discover_outputs(void);
 
 #endif

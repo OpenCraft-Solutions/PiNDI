@@ -22,11 +22,18 @@ static bool any_connected(int fd, const drmModeRes *res)
     return false;
 }
 
+/* The firmware's framebuffer drivers: they stand in until the real driver loads, which then removes them. */
+static bool firmware_fb(const char *name)
+{
+    return !strcmp(name, "simpledrm") || !strcmp(name, "efidrm") || !strcmp(name, "vesadrm");
+}
+
 /* Open the KMS device. Only vc4 for the first 10 s, then accept any KMS driver.
  * (Pi 4/5: card0 is the 3D GPU, the display controller is a separate card.)
  * With any driver (a PC), a device with a screen plugged in comes first, so a
- * graphics card wins over unused onboard graphics. */
-bool display_open(bool any_driver)
+ * graphics card wins over unused onboard graphics; a firmware framebuffer only
+ * with firmware_ok (no real driver turned up in time). */
+bool display_open(bool any_driver, bool firmware_ok)
 {
     for (int pass = any_driver ? 0 : 1; pass < 2; pass++) {
         for (int i = 0; i < 8; i++) {
@@ -36,7 +43,7 @@ bool display_open(bool any_driver)
             if (fd < 0)
                 continue;
             drmVersion *v = drmGetVersion(fd);
-            bool want = v && (any_driver || strcmp(v->name, "vc4") == 0);
+            bool want = v && (any_driver || strcmp(v->name, "vc4") == 0) && (firmware_ok || !firmware_fb(v->name));
             drmModeRes *res = want ? drmModeGetResources(fd) : NULL;
             if (res && res->count_connectors > 0 && res->count_crtcs > 0 &&
                 (pass == 1 || any_connected(fd, res)) &&

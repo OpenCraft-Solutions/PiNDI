@@ -2,7 +2,7 @@
 import ipaddress
 
 from .config import ROLLBACK_SECONDS
-from .network import ether_interfaces, live_network, read_network_config
+from .network import ether_interfaces, live_network, network_managed, read_network_config
 from .util import esc, IS_PI
 from .widgets import more, options
 from .wifi import countries, timezone_country, wifi_enabled, wifi_needs_reboot, wifi_state_text
@@ -10,6 +10,10 @@ from .wifi import countries, timezone_country, wifi_enabled, wifi_needs_reboot, 
 
 def network_card(hidden, net):
     """DHCP or a static address (applied with a rollback unless kept), and NTP servers."""
+    if not network_managed():
+        return ('<section class="card" id="network" data-pane="settings"><h2>Network</h2><p class="hint">This PC\'s '
+                'network is set up in its operating system (the installer left it as it was), so it is changed '
+                'there. The current IP is shown on the splash screen.</p></section>')
     cfg = read_network_config()
     wired = net if net["iface"] in ether_interfaces() else live_network(wifi=False)  # this card is the cable's
     fill = cfg if not cfg["dhcp"] else {"address": wired["address"], "prefix": wired["prefix"],

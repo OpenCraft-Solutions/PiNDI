@@ -5,7 +5,7 @@ import time
 
 from .config import RUN_DIR, VERSION_FILE
 from .traffic import TRAFFIC
-from .util import read_kv, read_text, run
+from .util import IS_PI, read_kv, read_text, run
 
 
 def ndi_info():
@@ -39,19 +39,19 @@ CPU_HWMON = ("coretemp", "k10temp", "zenpower")
 
 
 def cpu_temp():
-    """The CPU temperature in degrees C, or None. A Pi has it as thermal zone 0; a PC may have no thermal zones,
-    and then it is the hottest sensor of the CPU's hwmon driver (Intel coretemp, AMD k10temp or zenpower)."""
-    temp = read_text("/sys/class/thermal/thermal_zone0/temp").strip()
-    if temp.isdigit():
-        return round(int(temp) / 1000, 1)
+    """The CPU temperature in degrees C, or None. A Pi: thermal zone 0. A PC: the hottest sensor of the CPU's hwmon
+    driver (Intel coretemp, AMD k10temp or zenpower), as its zone 0 is often something else (ACPI, Wi-Fi), or
+    missing; zone 0 only without such a driver."""
     base = "/sys/class/hwmon"
-    for h in sorted(os.listdir(base)) if os.path.isdir(base) else []:
+    for h in sorted(os.listdir(base)) if not IS_PI and os.path.isdir(base) else []:
         if read_text(os.path.join(base, h, "name")).strip() in CPU_HWMON:
             vals = [read_text(os.path.join(base, h, f)).strip() for f in os.listdir(os.path.join(base, h))
                     if re.fullmatch(r"temp\d+_input", f)]
             vals = [int(v) for v in vals if v.isdigit()]
-            return round(max(vals) / 1000, 1) if vals else None
-    return None
+            if vals:
+                return round(max(vals) / 1000, 1)
+    temp = read_text("/sys/class/thermal/thermal_zone0/temp").strip()
+    return round(int(temp) / 1000, 1) if temp.isdigit() else None
 
 
 def metrics():

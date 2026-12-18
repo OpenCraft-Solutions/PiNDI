@@ -11,7 +11,7 @@ from .guard_store import guard_base, guard_lock, guard_save, GuardError
 from .health import version
 from .hostname import device_name, hostname_for, set_hostname
 from .ndi_config import ndi_settings, read_ndi_config, write_ndi_config
-from .network import NET
+from .network import NET, network_managed
 from .schedule import os_update_time, reboot_time, set_os_update_time, set_reboot_time
 from .services import restart_media
 from .timezone import current_timezone, timezones
@@ -86,7 +86,7 @@ def act_restore(form):
         set_os_update_time(os_update_at)
     later(0.5, restart_media)
     log("settings restored from backup of %s (%s)" % (data.get("serial", "?"), data.get("created", "?")))
-    if network and network != read_text(NETWORK_FILE):
+    if network and network_managed() and network != read_text(NETWORK_FILE):
         NET.apply(network, "restored settings")
         return ("warn", "Settings restored. The network settings changed as well: open the device at its "
                         "(new) address within %d seconds and press Keep." % ROLLBACK_SECONDS)

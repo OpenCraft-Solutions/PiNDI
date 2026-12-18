@@ -63,14 +63,46 @@ static void edid_name(uint32_t conn_id, char *name, size_t n)
     drmModeFreeObjectProperties(props);
 }
 
+/* Which output each PC sound port went to (card * 64 + device), so two outputs never take the same one. */
+static struct { int port, out; } claims[MAX_OUT];
+static pthread_mutex_t claims_lock = PTHREAD_MUTEX_INITIALIZER;
+
+static bool claimed_by_other(int port, int out)
+{
+    for (int i = 0; i < MAX_OUT; i++)
+        if (claims[i].out && claims[i].out != out && claims[i].port == port)
+            return true;
+    return false;
+}
+
+static void claim(int port, int out)
+{
+    int free_slot = -1;
+    for (int i = 0; i < MAX_OUT; i++) {
+        if (claims[i].out == out) {
+            claims[i].port = port;
+            return;
+        }
+        if (!claims[i].out && free_slot < 0)
+            free_slot = i;
+    }
+    if (free_slot >= 0) {
+        claims[free_slot].port = port;
+        claims[free_slot].out = out;
+    }
+}
+
 /* A PC's HDMI and DisplayPort sound: each port is a PCM device of an HD-Audio card, with an "ELD" control that
- * names the monitor on it. The device whose monitor has this output's monitor name; else the first one with a
- * monitor; else the first one there is. False without such a card. */
+ * names the monitor on it. The port whose monitor has this output's monitor name; when no port names a monitor
+ * (some cards and monitors don't), the first one; never another monitor's port, nor one another output took.
+ * False if there is none. */
 static bool pc_hdmi_device(struct output *o, char *dev, size_t n)
 {
     char want[16];
     edid_name(o->conn_id, want, sizeof want);
-    int best = 0;
+    int best = 0, best_port = -1;
+    bool any_monitor = false;
+    pthread_mutex_lock(&claims_lock);
     for (int card = -1; snd_card_next(&card) == 0 && card >= 0;) {
         char hw[16];
         snd_ctl_t *ctl;
@@ -115,30 +147,47 @@ static bool pc_hdmi_device(struct output *o, char *dev, size_t n)
                 memcpy(mon, eld + 20, mnl);
                 mon[mnl] = 0;
             }
-            int score = want[0] && mon[0] && !strcasecmp(want, mon) ? 3 : len > 20 ? 2 : 1;
+            unsigned pcm = snd_ctl_elem_list_get_device(list, i);
+            int port = card * 64 + (int)pcm;
+            if (mon[0])
+                any_monitor = true;
+            if (claimed_by_other(port, o->n))
+                continue;
+            int score = want[0] && mon[0] && !strcasecmp(want, mon) ? 2 : !mon[0] ? 1 : 0;
             if (score > best) {
                 best = score;
-                snprintf(dev, n, "plughw:%d,%u", card, snd_ctl_elem_list_get_device(list, i));
+                best_port = port;
+                snprintf(dev, n, "plughw:%d,%u", card, pcm);
             }
         }
         snd_ctl_elem_list_free_space(list);
         snd_ctl_close(ctl);
-        if (best == 3)
+        if (best == 2)
             break;
     }
-    return best > 0;
+    bool ok = best == 2 || (best == 1 && !any_monitor);
+    if (ok)
+        claim(best_port, o->n);
+    pthread_mutex_unlock(&claims_lock);
+    return ok;
 }
 
 /* ALSA device for this output: its own HDMI port (Pi 4/5: vc4hdmi0/1, Pi 3: vc4hdmi; a PC: see pc_hdmi_device),
- * or the jack (a PC: its default sound device). */
+ * or the jack (a PC: its default sound device). "" if a PC has no sound for this screen. */
 static void audio_device(struct output *o, char *dev, size_t n)
 {
+    static int pi = -1;
+    if (pi < 0)
+        pi = on_pi();
     if (!strcasecmp(o->audio_s, "analog")) {
-        snprintf(dev, n, snd_card_get_index("Headphones") >= 0 ? "plughw:CARD=Headphones,DEV=0" : "default");
+        snprintf(dev, n, pi ? "plughw:CARD=Headphones,DEV=0" : "default");
         return;
     }
-    if (!on_pi() && pc_hdmi_device(o, dev, n))
+    if (!pi) {
+        if (!pc_hdmi_device(o, dev, n))
+            dev[0] = 0;
         return;
+    }
     int port = 0;
     sscanf(o->conn_name, "HDMI-A-%d", &port);
     char card[32];
@@ -171,7 +220,7 @@ bool audio_open(struct output *o, int rate)
     snd_pcm_t *pcm = NULL;
     snd_pcm_uframes_t buffer = 0, period = 0;
     int target_ms = o->audio_delay_ms;
-    int err = snd_pcm_open(&pcm, dev, SND_PCM_STREAM_PLAYBACK, SND_PCM_NONBLOCK);
+    int err = dev[0] ? snd_pcm_open(&pcm, dev, SND_PCM_STREAM_PLAYBACK, SND_PCM_NONBLOCK) : -ENODEV;
     if (!err)
         /* Room for the target, the slack and a large NDI audio frame (some senders use 100 ms). */
         err = snd_pcm_set_params(pcm, SND_PCM_FORMAT_S16_LE, SND_PCM_ACCESS_RW_INTERLEAVED, 2, rate, 1,
@@ -195,8 +244,14 @@ bool audio_open(struct output *o, int rate)
     if (err) {
         if (pcm)
             snd_pcm_close(pcm);
-        LOG("audio: output %d: cannot play on %s (%s): %s", o->n, where, dev, snd_strerror(err));
-        audio_info(o, "cannot play on the %s: %s", where, snd_strerror(err));
+        if (!dev[0]) { /* retried every 10 s: logged once */
+            if (strcmp(o->au.info, "no sound: this screen's port has none"))
+                LOG("audio: output %d: no sound port for this screen (its monitor isn't on any)", o->n);
+            audio_info(o, "no sound: this screen's port has none");
+        } else {
+            LOG("audio: output %d: cannot play on %s (%s): %s", o->n, where, dev, snd_strerror(err));
+            audio_info(o, "cannot play on the %s: %s", where, snd_strerror(err));
+        }
         o->au.retry_at = now_ms() + 10000;
         return false;
     }

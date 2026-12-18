@@ -7,7 +7,13 @@ import threading
 import time
 
 from .config import NETWORK_FILE, ROLLBACK_SECONDS
-from .util import later, log, read_text, run, write_atomic
+from .util import IS_PI, later, log, read_text, run, write_atomic
+
+
+def network_managed():
+    """The wired network is PiNDI's (systemd-networkd's file, set here). A PC where the installer left the network
+    as it was (netplan, NetworkManager, static ifupdown or Wi-Fi) has no such file: its settings are the OS's."""
+    return IS_PI or os.path.exists(NETWORK_FILE)
 
 
 def ether_interfaces():
@@ -135,6 +141,8 @@ NET = NetworkChange()
 
 
 def act_network(form):
+    if not network_managed():
+        return ("err", "This PC's network is set up in its operating system: change it there.")
     ntp = [s for s in re.split(r"[\s,;]+", form.get("ntp", "").strip()) if s]
     for s in ntp:
         if not re.match(r"^[A-Za-z0-9]([A-Za-z0-9.-]{0,252})$", s):

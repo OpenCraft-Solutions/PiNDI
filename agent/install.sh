@@ -115,6 +115,15 @@ if [ "$ACCEPT_NDI" -ne 1 ]; then
 fi
 
 # ---------------------------------------------------------------- packages
+# A PC may have its name servers only in /etc/resolv.conf (Debian's installer writes them there for a static
+# address); installing systemd-resolved points that file at resolved, which doesn't know them. Kept as its
+# fallback servers (used only when the network names none).
+PC_DNS=""
+if [ "$PI" -eq 0 ] && [ -f /etc/resolv.conf ] && [ ! -L /etc/resolv.conf ]; then
+    PC_DNS=$(awk '$1 == "nameserver" && $2 !~ /^127\./ && $2 != "::1" { print $2 }' /etc/resolv.conf | tr '\n' ' ')
+elif [ "$PI" -eq 0 ]; then # installed before: the servers kept then
+    PC_DNS=$(sed -n 's/^FallbackDNS=//p' /etc/systemd/resolved.conf.d/pindi.conf 2>/dev/null || true)
+fi
 PACKAGES=(gcc libc6-dev pkg-config
     libdrm-dev libfreetype-dev libjpeg-dev libturbojpeg0-dev libasound2-dev
     v4l-utils
@@ -300,7 +309,13 @@ if [ -f /etc/systemd/system/pindi-splash.service ]; then
 fi
 rm -f /usr/local/bin/pindi-splash-render /usr/share/pindi/splash-live.jpg
 
-put "$SRC/pindi.service" /etc/systemd/system/pindi.service 644
+# A PC keeps its console (below): the player doesn't stop it, it only takes the screens while it runs.
+if [ "$PI" -eq 1 ]; then
+    put "$SRC/pindi.service" /etc/systemd/system/pindi.service 644
+else
+    sed 's/^Conflicts=getty@tty1.service /Conflicts=/' "$SRC/pindi.service" > "$TMP/pindi.service"
+    put "$TMP/pindi.service" /etc/systemd/system/pindi.service 644
+fi
 # The player runs unprivileged: this loads the display drivers (and the I2C drivers HDMI needs for EDID:
 # Pi 3 i2c_bcm2835, Pi 4/5 i2c_brcmstb) as root at the same moment, instead of waiting for udev.
 cat > "$TMP/pindi-drivers.service" <<'EOF'
@@ -504,6 +519,9 @@ cat > /etc/systemd/resolved.conf.d/pindi.conf <<'EOF'
 [Resolve]
 LLMNR=no
 EOF
+if [ -n "$PC_DNS" ]; then
+    printf 'FallbackDNS=%s\n' "${PC_DNS% }" >> /etc/systemd/resolved.conf.d/pindi.conf
+fi
 systemctl try-restart systemd-resolved.service || true
 
 systemctl daemon-reload
@@ -638,11 +656,12 @@ echo "Configuration copies saved and verified"
 # times, during a show; OS updates run at a time set in the web interface instead (pindi-os-update).
 unit_exists() { [ -n "$(systemctl list-unit-files --no-legend "$1" 2>/dev/null)" ]; }
 # A PC keeps its console (a keyboard and screen are the way in when the network isn't).
-CONSOLE_UNITS=""
-[ "$PI" -eq 0 ] || CONSOLE_UNITS="getty@tty1.service console-setup.service keyboard-setup.service"
+# A PC's Wi-Fi stays as the operating system set it up (NetworkManager starts wpa_supplicant.service).
+PI_UNITS=""
+[ "$PI" -eq 0 ] || PI_UNITS="getty@tty1.service console-setup.service keyboard-setup.service wpa_supplicant.service"
 for u in \
-    $CONSOLE_UNITS \
-    bluetooth.service hciuart.service wpa_supplicant.service ModemManager.service \
+    $PI_UNITS \
+    bluetooth.service hciuart.service ModemManager.service \
     NetworkManager-wait-online.service systemd-networkd-wait-online.service \
     e2scrub_reap.service udisks2.service triggerhappy.service \
     dphys-swapfile.service \
@@ -653,7 +672,9 @@ do
     fi
 done
 # These get pulled in by other units / D-Bus even when disabled.
-for u in bluetooth.service hciuart.service wpa_supplicant.service ModemManager.service \
+PI_MASK=""
+[ "$PI" -eq 0 ] || PI_MASK="wpa_supplicant.service"
+for u in bluetooth.service hciuart.service $PI_MASK ModemManager.service \
          NetworkManager-wait-online.service apt-daily.service apt-daily-upgrade.service; do
     if unit_exists "$u"; then
         systemctl mask "$u" >/dev/null 2>&1 || true
@@ -730,7 +751,13 @@ if [ "$PI" -eq 0 ]; then
     }
     IFUP_MAIN=$(methods /etc/network/interfaces)
     IFUP_D=$(methods /etc/network/interfaces.d/*)
-    if ls /etc/netplan/*.yaml >/dev/null 2>&1; then
+    WIRELESS=$(cat /etc/network/interfaces /etc/network/interfaces.d/* 2>/dev/null |
+        awk '$1 == "iface" { i = $2 } $1 ~ /^wpa-/ || ($1 == "iface" && i ~ /^wl/) { print i }' | head -n 1 || true)
+    if systemctl is-enabled -q NetworkManager.service 2>/dev/null; then
+        NETWORKD=0; NET_WHY="NetworkManager sets it up"
+    elif [ -n "$WIRELESS" ]; then
+        NETWORKD=0; NET_WHY="/etc/network/interfaces sets up Wi-Fi ($WIRELESS)"
+    elif ls /etc/netplan/*.yaml >/dev/null 2>&1; then
         NETWORKD=0; NET_WHY="it is set up with netplan"
     elif [ -n "$IFUP_D" ]; then
         NETWORKD=0; NET_WHY="/etc/network/interfaces.d sets it up"

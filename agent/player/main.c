@@ -96,20 +96,47 @@ static void standby_service(struct output *o)
     }
 }
 
-/* Called about once a second: follows HDMI hotplug on every output. On a PC, a screen nobody has seen yet is also
- * looked for every 5 s: some screens and adapters (DisplayPort to VGA) don't signal being plugged in. */
-static void hotplug_poll(bool pi)
+/* A PC: some screens and adapters (DisplayPort to VGA) don't signal being plugged in, so the outputs without a
+ * screen are probed every 5 s. Here, not on the main thread: a probe reads EDID over DDC, which takes a while. The
+ * main loop (hotplug_poll) sees the result in the connector's current state. The outputs' flags are only read,
+ * and a stale one costs one probe more or less. */
+static void *probe_thread(void *arg)
 {
-    static uint64_t probe_at[MAX_OUT];
+    (void)arg;
+    while (running) {
+        sleep(5);
+        for (int i = 0; i < nout && running; i++) {
+            const struct output *o = &outs[i];
+            if (!o->disabled && !o->active && !o->standby)
+                drmModeFreeConnector(drmModeGetConnector(drm_fd, o->conn_id));
+        }
+    }
+    return NULL;
+}
+
+static void probe_start(void)
+{
+    static bool started;
+    pthread_t t;
+    if (!started && !pthread_create(&t, NULL, probe_thread, NULL)) {
+        pthread_detach(t);
+        started = true;
+    }
+}
+
+/* Called about once a second: follows HDMI hotplug on every output. */
+static void hotplug_poll(void)
+{
     for (int i = 0; i < nout; i++) {
         struct output *o = &outs[i];
         if (o->pending != P_NONE || o->disabled)
             continue;
-        bool probe = !pi && !o->active && !o->standby && now_ms() >= probe_at[i];
-        if (probe)
-            probe_at[i] = now_ms() + 5000;
-        drmModeConnector *c = probe ? drmModeGetConnector(drm_fd, o->conn_id)
-                                    : drmModeGetConnectorCurrent(drm_fd, o->conn_id);
+        drmModeConnector *c = drmModeGetConnectorCurrent(drm_fd, o->conn_id);
+        if (!c && errno == ENODEV) { /* the device went (a firmware framebuffer the real driver replaced) */
+            LOG("display: the display device went away: restarting");
+            running = 0;
+            return;
+        }
         bool connected = c && c->connection == DRM_MODE_CONNECTED;
         drmModeFreeConnector(c);
         if (connected && !o->active && !o->standby) {
@@ -156,7 +183,7 @@ int main(void)
     /* A Pi: its own display driver (vc4) first, given 30 s to appear; a PC: any, 10 s (it may have none). */
     bool pi = on_pi();
     while (running && drm_fd < 0 && now_ms() - start_ms < (pi ? 30000 : 10000)) {
-        if (!display_open(!pi || now_ms() - start_ms > 10000))
+        if (!display_open(!pi || now_ms() - start_ms > 10000, now_ms() - start_ms > 8000))
             usleep(50000);
     }
     if (drm_fd >= 0) {
@@ -174,6 +201,8 @@ int main(void)
         }
         configure_mixer(); /* after every output is configured: it sets the roles */
         outputs_publish();
+        if (!pi)
+            probe_start();
         LOG("splash up after %llu ms (%d output%s)", (unsigned long long)(now_ms() - start_ms), nout,
             nout == 1 ? "" : "s");
     } else {
@@ -212,10 +241,18 @@ int main(void)
         for (int i = 0; i < nout; i++)
             latency_publish(&outs[i], now);
         if (drm_fd < 0 && now - last_poll >= 1000) {
-            /* Display driver appeared late: set up now. */
+            /* Display driver appeared late: set up now. Not under a running mixer (its threads use the outputs):
+             * the player restarts instead, and systemd starts it again with the display. */
             last_poll = now;
-            if (display_open(true)) {
+            if (mix.on && display_open(true, true)) {
+                LOG("display: a display turned up: restarting to show the mixer on it");
+                running = 0;
+                break;
+            }
+            if (!mix.on && display_open(true, true)) {
                 discover_outputs();
+                if (!pi)
+                    probe_start();
                 for (int i = 0; i < nout; i++)
                     configure_output(&outs[i]);
                 configure_mixer();
@@ -226,7 +263,7 @@ int main(void)
         }
         if (drm_fd >= 0 && now - last_poll >= 1000) {
             last_poll = now;
-            hotplug_poll(pi);
+            hotplug_poll();
         }
         if (now - last_ip >= 1000) {
             last_ip = now;

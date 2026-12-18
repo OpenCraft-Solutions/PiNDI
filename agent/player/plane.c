@@ -1,6 +1,7 @@
 /* Placing buffers on planes: rotation, brightness, fitting, commits. */
 #include "plane.h"
 #include "buffer.h"
+#include "device.h"
 #include "output.h"
 #include "overlay_plane.h"
 #include "soft_scanout.h"
@@ -128,8 +129,9 @@ bool commit_buf(struct output *o, struct buf *b, double ar, int kind)
             o->rotation = DRM_MODE_ROTATE_0;
             continue;
         }
-        if (errno == EINVAL && !o->sw && (kind == P_VIDEO || kind == P_EXT)) {
-            /* The display takes the format but not this picture (no scaling, say): software from now on. */
+        if (errno == EINVAL && !o->sw && (kind == P_VIDEO || kind == P_EXT) && !on_pi()) {
+            /* A PC's display takes the format but not this picture (no scaling, say): software from now on. Not
+             * on a Pi: its hardware decoder needs display buffers, and its display scales. */
             LOG("display: output %d: the display refused a %dx%d %.4s picture: converting in software",
                 o->n, b->w, b->h, (const char *)&b->fmt);
             o->sw = true;
