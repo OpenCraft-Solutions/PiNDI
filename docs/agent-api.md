@@ -23,8 +23,8 @@ The API every PiNDI device serves, and that the endpoint manager is built agains
 | 2 | 1.3.0 | `api_version`, `device.metrics`, `device.update`; reboot, update, update log, thumbnails, token from a sign-in |
 | 3 | 1.4.0 | shutdown |
 | 4 | 1.7.0 | H.264 RTP and SRT: `rtp://` and `srt://` output streams, the inputs' `codec`, `rtp_dest` and `srt_url`, their SDP files |
-| 5 | 1.10.0 | each output's `overlay` |
-| 6 | 1.10.0 | the mixer: `mixer` in the status, `POST /api/v1/mixer` |
+| 5 | 2.0.0 | each output's `overlay` |
+| 6 | 2.0.0 | the mixer: `mixer` in the status, `POST /api/v1/mixer` |
 
 ## Requests
 

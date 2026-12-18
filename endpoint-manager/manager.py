@@ -644,9 +644,9 @@ class Scanner:
 # What install.sh needs (the same files make-update.sh packages), plus the NDI SDK the user downloaded.
 AGENT_FILES = ["VERSION", "README.md", "install.sh", "uninstall.sh", "pindi.conf", "Splash.jpg", "update-key.pub",
                "pindi-recorder.c", "pindi-web.py", "pindi-usb.sh", "90-pindi-usb.rules",
-               "90-pindi-deck.rules", "pindi.service", "pindi-sender.service", "pindi-web.service",
-               "pindi-webd.service", "pindi-guard.service", "pindi-netlog.service", "pindi-recorder.service",
-               "pindi-usb@.service"]
+               "90-pindi-deck.rules", "90-pindi-keyboard.rules", "pindi.service", "pindi-sender.service",
+               "pindi-web.service", "pindi-webd.service", "pindi-guard.service", "pindi-netlog.service",
+               "pindi-recorder.service", "pindi-usb@.service"]
 AGENT_DIRS = ["player", "sender", "web", "web/static"]  # their source files are uploaded too
 SOURCE_TYPES = (".c", ".h", ".py", ".css", ".js", ".svg")
 

@@ -405,7 +405,8 @@ function cmpVersion(a, b) {
     const d = (x[i] || 0) - (y[i] || 0);
     if (d) return d;
   }
-  return 0;
+  const pre = v => /^[\d.]+-/.test(v || '') ? 1 : 0; // 2.0.0-rc1 comes before 2.0.0
+  return pre(b) - pre(a);
 }
 
 function renderUpdates() {

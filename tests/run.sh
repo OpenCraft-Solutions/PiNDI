@@ -39,6 +39,17 @@ assert sorted(c) == sorted(MIXER_KEYS), set(c) ^ set(MIXER_KEYS)
 d = re.findall(r\"\{ .([a-z]+)., DK_\", open(\"player/deck_layout.c\").read())
 a = [k for k, _ in MIXER_DECK_ACTIONS if not k.startswith(\"src\")]
 assert sorted(d) == sorted(a), set(d) ^ set(a)"
+python3 -c "
+from web.update import version_key as k
+v = [\"1.9.1\", \"1.10.0-rc2\", \"2.0.0-rc1\", \"2.0.0-rc2\", \"2.0.0-rc10\", \"2.0.0\", \"2.0.1\", \"2.1.0-rc1\"]
+assert sorted(reversed(v), key=k) == v, sorted(v, key=k)"
+# The update package and the endpoint manager have every file install.sh takes from its folder.
+for f in $(grep -o "\$SRC/[A-Za-z0-9@._-]*\.[a-z]*" install.sh | cut -d/ -f2 | grep -v "^Install_NDI\|^sources.tar" | sort -u); do
+    (eval "echo $(sed -n "/^FILES=(/,/)/p" make-update.sh | tr -d "()\n" | sed "s/^FILES=//")") | tr " " "\n" | grep -qxF "$f" ||
+        { echo "make-update.sh leaves out $f"; exit 1; }
+    sed -n "/^AGENT_FILES = /,/\]/p" ../endpoint-manager/manager.py | grep -qF "\"$f\"" ||
+        { echo "endpoint-manager/manager.py (AGENT_FILES) leaves out $f"; exit 1; }
+done
 echo "build: ok"
 cd /src/tests
 gcc -O2 -g -Wall -Wno-unused-function -pthread -o /tmp/mixer-test mixer-test.c -I/ndi \

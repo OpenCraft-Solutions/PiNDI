@@ -29,7 +29,7 @@ fi
 VERSION=$(tr -d '\r\n' < VERSION)
 OUT="pindi-update-$VERSION.tar.gz"
 FILES=(VERSION README.md install.sh uninstall.sh pindi.conf Splash.jpg update-key.pub
-       pindi-recorder.c pindi-web.py pindi-usb.sh 90-pindi-usb.rules 90-pindi-deck.rules
+       pindi-recorder.c pindi-web.py pindi-usb.sh 90-pindi-*.rules
        pindi.service pindi-sender.service pindi-web.service pindi-webd.service pindi-guard.service
        pindi-netlog.service pindi-recorder.service pindi-usb@.service)
 # Folders of source files go in as one archive, sources.tar, which install.sh unpacks: devices take packages of

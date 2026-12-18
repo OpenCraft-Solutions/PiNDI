@@ -105,8 +105,10 @@ def verify_update(src):
 
 
 def version_key(v):
-    """"1.10.2" > "1.9" (numbers compared as numbers)."""
-    return [(0, int(p), "") if p.isdigit() else (1, 0, p) for p in re.split(r"[.+~-]", v)]
+    """"1.10.2" > "1.9" (numbers compared as numbers); "2.0.0-rc1" < "2.0.0-rc2" < "2.0.0"."""
+    release, sep, pre = v.partition("-")
+    parts = [(0, int(p), "") if p.isdigit() else (1, 0, p) for p in re.findall(r"\d+|[^\d.+~-]+", pre)]
+    return [int(n) for n in re.findall(r"\d+", release)], not sep, parts
 
 
 def update_state():

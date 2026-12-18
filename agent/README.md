@@ -1,6 +1,7 @@
 # PiNDI
 
-PiNDI turns a Raspberry Pi into an NDI display decoder and encoder:
+PiNDI turns a Raspberry Pi, or an [x86 PC](#on-an-x86-pc-experimental), into an
+NDI display decoder, encoder and mixer:
 
 - **Decoder:** each HDMI output shows an NDI stream full screen, with sound on
   HDMI or the headphone jack. It can show an [H.264 RTP](#h264-rtp) or
@@ -9,6 +10,9 @@ PiNDI turns a Raspberry Pi into an NDI display decoder and encoder:
   streams, with their audio, and so are HDMI-to-CSI-2 bridges (TC358743) on a
   camera connector. A Pi 3 or 4 can send them as H.264 RTP or SRT instead:
   free, low delay and low bandwidth, without the NDI Advanced SDK.
+- **Mixer:** a switcher for up to ten NDI sources, with preview, cuts and
+  crossfades, an overlay and a multiview, run from a Stream Deck-style keypad, a
+  keyboard or a browser.
 - **Recording:** a Pi 3 or 4 records its own inputs to a USB drive by itself,
   and is simply switched off when the show is over. See
   [Recording to a USB drive](#recording-to-a-usb-drive).
