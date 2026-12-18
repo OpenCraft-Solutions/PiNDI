@@ -1,5 +1,6 @@
 /* ALSA sound output: opening and sizing a device. */
 #include "audio_out.h"
+#include "buffer.h"
 #include "device.h"
 #include "output.h"
 
@@ -35,13 +36,109 @@ void audio_close(struct output *o)
     o->au.pending_drop = 0;
 }
 
-/* ALSA device for this output: its own HDMI port (Pi 4/5: vc4hdmi0/1, Pi 3: vc4hdmi), or the jack. */
+/* The monitor's name from its EDID (the 0xFC descriptor), or "". */
+static void edid_name(uint32_t conn_id, char *name, size_t n)
+{
+    name[0] = 0;
+    drmModeObjectProperties *props = drmModeObjectGetProperties(drm_fd, conn_id, DRM_MODE_OBJECT_CONNECTOR);
+    for (uint32_t i = 0; props && i < props->count_props && !name[0]; i++) {
+        drmModePropertyRes *p = drmModeGetProperty(drm_fd, props->props[i]);
+        if (p && !strcmp(p->name, "EDID") && props->prop_values[i]) {
+            drmModePropertyBlobRes *b = drmModeGetPropertyBlob(drm_fd, (uint32_t)props->prop_values[i]);
+            const uint8_t *e = b ? b->data : NULL;
+            for (int d = 54; e && b->length >= 128 && d <= 108 && !name[0]; d += 18)
+                if (!e[d] && !e[d + 1] && e[d + 3] == 0xfc) {
+                    size_t len = 0;
+                    while (len < 13 && len + 1 < n && e[d + 5 + len] != '\n')
+                        len++;
+                    memcpy(name, e + d + 5, len);
+                    while (len && name[len - 1] == ' ')
+                        len--;
+                    name[len] = 0;
+                }
+            drmModeFreePropertyBlob(b);
+        }
+        drmModeFreeProperty(p);
+    }
+    drmModeFreeObjectProperties(props);
+}
+
+/* A PC's HDMI and DisplayPort sound: each port is a PCM device of an HD-Audio card, with an "ELD" control that
+ * names the monitor on it. The device whose monitor has this output's monitor name; else the first one with a
+ * monitor; else the first one there is. False without such a card. */
+static bool pc_hdmi_device(struct output *o, char *dev, size_t n)
+{
+    char want[16];
+    edid_name(o->conn_id, want, sizeof want);
+    int best = 0;
+    for (int card = -1; snd_card_next(&card) == 0 && card >= 0;) {
+        char hw[16];
+        snd_ctl_t *ctl;
+        snprintf(hw, sizeof hw, "hw:%d", card);
+        if (snd_ctl_open(&ctl, hw, 0) < 0)
+            continue;
+        snd_ctl_elem_list_t *list;
+        snd_ctl_elem_list_alloca(&list);
+        if (snd_ctl_elem_list(ctl, list) < 0 ||
+            snd_ctl_elem_list_alloc_space(list, snd_ctl_elem_list_get_count(list)) < 0 ||
+            snd_ctl_elem_list(ctl, list) < 0) {
+            snd_ctl_close(ctl);
+            continue;
+        }
+        for (unsigned i = 0; i < snd_ctl_elem_list_get_used(list); i++) {
+            if (snd_ctl_elem_list_get_interface(list, i) != SND_CTL_ELEM_IFACE_PCM ||
+                strcmp(snd_ctl_elem_list_get_name(list, i), "ELD"))
+                continue;
+            snd_ctl_elem_id_t *id;
+            snd_ctl_elem_info_t *info;
+            snd_ctl_elem_value_t *val;
+            snd_ctl_elem_id_alloca(&id);
+            snd_ctl_elem_info_alloca(&info);
+            snd_ctl_elem_value_alloca(&val);
+            snd_ctl_elem_list_get_id(list, i, id);
+            snd_ctl_elem_info_set_id(info, id);
+            snd_ctl_elem_value_set_id(val, id);
+            unsigned len = 0;
+            const uint8_t *eld = NULL;
+            if (!snd_ctl_elem_info(ctl, info) && !snd_ctl_elem_read(ctl, val)) {
+                len = snd_ctl_elem_info_get_count(info);
+                eld = snd_ctl_elem_value_get_bytes(val);
+            }
+            /* ELD: the monitor name's length in byte 4 (low 5 bits), the name from byte 20. */
+            char mon[32] = "";
+            if (eld && len > 20) {
+                unsigned mnl = eld[4] & 0x1f;
+                if (mnl > len - 20)
+                    mnl = len - 20;
+                if (mnl >= sizeof mon)
+                    mnl = sizeof mon - 1;
+                memcpy(mon, eld + 20, mnl);
+                mon[mnl] = 0;
+            }
+            int score = want[0] && mon[0] && !strcasecmp(want, mon) ? 3 : len > 20 ? 2 : 1;
+            if (score > best) {
+                best = score;
+                snprintf(dev, n, "plughw:%d,%u", card, snd_ctl_elem_list_get_device(list, i));
+            }
+        }
+        snd_ctl_elem_list_free_space(list);
+        snd_ctl_close(ctl);
+        if (best == 3)
+            break;
+    }
+    return best > 0;
+}
+
+/* ALSA device for this output: its own HDMI port (Pi 4/5: vc4hdmi0/1, Pi 3: vc4hdmi; a PC: see pc_hdmi_device),
+ * or the jack (a PC: its default sound device). */
 static void audio_device(struct output *o, char *dev, size_t n)
 {
     if (!strcasecmp(o->audio_s, "analog")) {
-        snprintf(dev, n, "plughw:CARD=Headphones,DEV=0");
+        snprintf(dev, n, snd_card_get_index("Headphones") >= 0 ? "plughw:CARD=Headphones,DEV=0" : "default");
         return;
     }
+    if (!on_pi() && pc_hdmi_device(o, dev, n))
+        return;
     int port = 0;
     sscanf(o->conn_name, "HDMI-A-%d", &port);
     char card[32];

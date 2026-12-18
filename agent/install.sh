@@ -725,7 +725,7 @@ if [ "$PI" -eq 0 ]; then
         local f files=()
         for f in "$@"; do if [ -f "$f" ]; then files+=("$f"); fi; done
         if [ "${#files[@]}" -gt 0 ]; then
-            awk '$1 == "iface" && $2 != "lo" { print $4 }' "${files[@]}" | sort -u | tr '\n' ' '
+            awk '$1 == "iface" && $2 != "lo" { print $4 }' "${files[@]}" | sort -u | tr '\n' ' ' | sed 's/ $//'
         fi
     }
     IFUP_MAIN=$(methods /etc/network/interfaces)
