@@ -37,7 +37,7 @@ bool mix_ovl_wanted(const struct output *o)
 }
 
 
-/* While the Pi is behind (mix.behind), the operator's pictures come fewer a second; the program never does. */
+/* While the device is behind (mix.behind), the operator's pictures come fewer a second; the program never does. */
 bool mix_is_behind(void)
 {
     return __atomic_load_n(&mix.behind, __ATOMIC_RELAXED);

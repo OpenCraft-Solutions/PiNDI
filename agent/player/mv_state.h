@@ -41,6 +41,9 @@ struct mv {
     unsigned big_seq[2]; /* mix.big_seq as last taken */
     NDIlib_find_instance_t find;
     uint64_t find_created, last_list, last_sources, next_tick, next_tiles, last_post, last_found;
+    uint64_t vbl_tick;  /* the last tick on the screen's refreshes (mv_tick_at), monotonic us */
+    uint64_t vbl_commit; /* the commit vbl_phase was last set from */
+    double vbl_phase;    /* when the ticks come within a refresh, us */
     bool was_usable;
 
     /* This pass of the loop. */

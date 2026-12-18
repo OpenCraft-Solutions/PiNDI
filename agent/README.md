@@ -84,8 +84,13 @@ loader is left as it is.
   onboard graphics, many AMD cards) get each picture converted and scaled on
   the CPU. The log says "video as RGB, converted in software". The overlay
   is drawn over the video there too ("overlay: drawn in software with the
-  video"). This costs about a core for two 1080p screens on an older CPU;
-  graphics that show video themselves (Intel) don't need it.
+  video"). This costs about half a core for two 1080p screens on an older
+  CPU; graphics that show video themselves (Intel) don't need it.
+- What a PC can mix: a 2009 four-core Xeon (X3430) with an AMD graphics card
+  mixes ten 1080p30 sources with the overlay, a multiview screen and a program
+  screen, and sends PROGRAM, PREVIEW and MULTIVIEW at 30 fps. That takes about
+  three of its four cores and 300 MB. Most of it is the NDI library decoding
+  the program, the preview, the overlay and the ten small views.
 - Sound plays on the HDMI or DisplayPort port of the screen, found by the
   monitor's name. If no port reports a monitor (some cards and monitors
   don't), the first port is used. The headphone setting plays on the PC's
@@ -346,7 +351,7 @@ browsers can control the mixer at once, and each follows what the others do.
   overlay is on, and if it is also one of the sources, its multiview tile is
   framed red.
 - **Sound** follows the program.
-- **When the Pi can't keep up** (the program's receiver drops frames, or
+- **When the device can't keep up** (the program's receiver drops frames, or
   memory runs short), the preview, the multiview's small views and the overlay
   of NDI PROGRAM slow down until 30 s after it caught up; the program keeps
   its full rate. The mixer page and the keypad's CPU screen say "behind".

@@ -23,7 +23,7 @@ struct mav {
     uint8_t *fa, *fb, *fo;
     bool can_fade, fading;
     int fade_from, fade_k; /* the old program's receiver and source while fading */
-    uint64_t fade_t0, fade_post, prev_post, prog_post;
+    uint64_t fade_t0, fade_post, prev_due, prog_due; /* rate_due */
     NDIlib_video_frame_v2_t black; /* Blank: a black frame on the program outputs, in their format */
     bool shown_blank;
     /* FREEZE: the program's picture when it was frozen (for PROGRAM's NDI output, which lays the overlay over it). */

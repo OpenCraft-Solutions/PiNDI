@@ -54,7 +54,6 @@ void configure_mixer(void)
         snprintf(key, sizeof key, "PINDI_MIXER_NDI_%s", ndi_names[i]);
         snprintf(mix.ndi[i].name, sizeof mix.ndi[i].name, "%s", ndi_names[i]);
         mix.ndi[i].on = mix.on && strcmp(cfg(key, "1"), "0");
-        mix.ndi[i].max_fps = 0; /* PREVIEW: mix.preview_fps, below */
         nndi += mix.ndi[i].on;
     }
     if (mix.on && (!nsrc || (!roles && !nndi))) {
@@ -80,13 +79,11 @@ void configure_mixer(void)
     mix.preview_fps = atoi(cfg("PINDI_MIXER_PREVIEW_FPS", "30"));
     if (mix.preview_fps < 0 || mix.preview_fps > 60)
         mix.preview_fps = 30;
-    mix.ndi[1].max_fps = mix.preview_fps;
     /* The program (its screens and NDI PROGRAM): as received (0), or at most 30 a second: a 60p source then
      * costs half to show, blend and compress. (PINDI_MIXER_NDI_PROGRAM_FPS: its first name, NDI PROGRAM only.) */
     mix.program_fps = atoi(cfg("PINDI_MIXER_PROGRAM_FPS", cfg("PINDI_MIXER_NDI_PROGRAM_FPS", "0")));
     if (mix.program_fps < 0 || mix.program_fps > 60)
         mix.program_fps = 0;
-    mix.ndi[0].max_fps = mix.program_fps;
     mix.thumb_fps = atoi(cfg("PINDI_MIXER_THUMB_FPS", "15"));
     if (mix.thumb_fps < 1 || mix.thumb_fps > MV_FPS)
         mix.thumb_fps = 15;

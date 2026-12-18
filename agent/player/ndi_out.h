@@ -12,7 +12,6 @@
 struct ndi_out {
     char name[16];
     bool on;                 /* set up (PINDI_MIXER_NDI_<NAME>) */
-    int max_fps;             /* at most this many pictures a second (0: as they come) */
     NDIlib_send_instance_t send;
     pthread_t thr;
     bool started;
@@ -26,7 +25,7 @@ struct ndi_out {
     uint64_t last_put;       /* the mixer thread's: when it last handed one over */
     uint64_t sent;           /* pictures sent (atomic) */
     uint8_t *mvb;            /* where its picture is made for the multiview while none is handed over (big_on) */
-    uint64_t mv_at;          /* the mixer thread's: when the multiview last got one */
+    uint64_t mv_due;         /* the mixer thread's: when the multiview's next is due, at MV_FPS (rate_due) */
 };
 
 #define NDI_OUT_SZ ((size_t)1920 * 1080 * 2)

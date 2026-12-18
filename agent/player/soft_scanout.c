@@ -7,6 +7,9 @@
 #include "plane.h"
 
 #include <drm_fourcc.h>
+#ifdef __SSE2__
+#include <emmintrin.h>
+#endif
 
 #define MAX_W 8192
 #define MAX_HELPERS 3
@@ -44,6 +47,39 @@ static inline uint32_t yuv_px(const struct ytab *t, int y, int u, int v)
            (uint32_t)clip[((c + t->gu[u] + t->gv[v]) >> 8) + CLIP_OFF] << 8 | clip[((c + t->bu[u]) >> 8) + CLIP_OFF];
 }
 
+#ifdef __SSE2__
+/* 1:1 UYVY to XRGB8888, 8 pixels at a time, the same sums as yuv_px: (298 (Y - 16) + 128 + k (C - 128)) >> 8,
+ * in 32 bits, then clamped by the packs. Returns how many pixels it did (a multiple of 8). */
+static int uyvy_rgb_sse2(const uint8_t *s, int n, const struct coef *k, uint32_t *d)
+{
+    const __m128i z = _mm_setzero_si128(), lo16 = _mm_set1_epi32(0xffff), y16 = _mm_set1_epi32(16),
+                  one = _mm_set1_epi32(1 << 16), c128 = _mm_set1_epi16(128),
+                  ky = _mm_set1_epi32(298 | 128 << 16), kr = _mm_set1_epi32(k->rv << 16),
+                  kg = _mm_set1_epi32((int)(((unsigned)-k->gu & 0xffff) | (unsigned)-k->gv << 16)),
+                  kb = _mm_set1_epi32(k->bu);
+    int i = 0;
+    for (; i + 8 <= n; i += 8) {
+        __m128i px = _mm_loadu_si128((const __m128i *)(s + i * 2)), r[2], g[2], b[2];
+        for (int h = 0; h < 2; h++) {
+            __m128i w = h ? _mm_unpackhi_epi8(px, z) : _mm_unpacklo_epi8(px, z); /* U Y0 V Y1 U Y2 V Y3 */
+            __m128i yc = _mm_madd_epi16(_mm_or_si128(_mm_sub_epi16(_mm_srli_epi32(w, 16), y16), one), ky);
+            __m128i c = _mm_and_si128(w, lo16); /* U, V, U, V as 32 bits */
+            c = _mm_sub_epi16(_mm_packs_epi32(c, c), c128); /* (U, V) pairs: two pixels each */
+            c = _mm_shuffle_epi32(c, _MM_SHUFFLE(1, 1, 0, 0));
+            r[h] = _mm_srai_epi32(_mm_add_epi32(yc, _mm_madd_epi16(c, kr)), 8);
+            g[h] = _mm_srai_epi32(_mm_add_epi32(yc, _mm_madd_epi16(c, kg)), 8);
+            b[h] = _mm_srai_epi32(_mm_add_epi32(yc, _mm_madd_epi16(c, kb)), 8);
+        }
+        __m128i br = _mm_packus_epi16(_mm_packs_epi32(b[0], b[1]), _mm_packs_epi32(r[0], r[1])); /* B0..7 R0..7 */
+        __m128i gg = _mm_packus_epi16(_mm_packs_epi32(g[0], g[1]), z);
+        __m128i bg = _mm_unpacklo_epi8(br, gg), rx = _mm_unpacklo_epi8(_mm_srli_si128(br, 8), z);
+        _mm_storeu_si128((__m128i *)(d + i), _mm_unpacklo_epi16(bg, rx));
+        _mm_storeu_si128((__m128i *)(d + i + 4), _mm_unpackhi_epi16(bg, rx));
+    }
+    return i;
+}
+#endif
+
 /* One screen row (dw pixels) from source row sy of b, nearest neighbour: xm[i] = source x. */
 static void row(const struct buf *b, int sy, const int *xm, int dw, uint32_t *d)
 {
@@ -52,7 +88,11 @@ static void row(const struct buf *b, int sy, const int *xm, int dw, uint32_t *d)
     switch (b->fmt) {
     case DRM_FORMAT_UYVY:
         if (dw == b->w) { /* 1:1, the common case: one chroma pair for two pixels */
-            for (int i = 0; i + 1 < dw; i += 2) {
+            int i = 0;
+#ifdef __SSE2__
+            i = uyvy_rgb_sse2(s, dw, b->h >= 720 ? &C709 : &C601, d);
+#endif
+            for (; i + 1 < dw; i += 2) {
                 const uint8_t *p = s + i * 2;
                 d[i] = yuv_px(t, p[1], p[0], p[2]);
                 d[i + 1] = yuv_px(t, p[3], p[0], p[2]);
@@ -101,26 +141,47 @@ struct job {
     int oxm[MAX_W];
 };
 
+/* Overlay pixel p (ARGB, straight alpha) over screen pixel *d. */
+static inline void blend_px(uint32_t p, uint32_t *d)
+{
+    unsigned a = p >> 24;
+    if (!a)
+        return;
+    if (a == 255) {
+        *d = p & 0xffffff;
+        return;
+    }
+    uint32_t q = *d;
+    unsigned na = 255 - a;
+    unsigned r = (((p >> 16) & 255) * a + ((q >> 16) & 255) * na + 127) / 255;
+    unsigned g = (((p >> 8) & 255) * a + ((q >> 8) & 255) * na + 127) / 255;
+    unsigned b = ((p & 255) * a + (q & 255) * na + 127) / 255;
+    *d = r << 16 | g << 8 | b;
+}
+
 /* The overlay's row sy over screen row d (ow pixels from x ox), nearest neighbour. */
 static void blend_row(const struct job *j, int sy, uint32_t *d)
 {
     const uint32_t *s = (const uint32_t *)(j->ov->map + (size_t)sy * j->ov->pitch);
-    for (int i = 0; i < j->ow; i++) {
-        uint32_t p = s[j->oxm[i]];
-        unsigned a = p >> 24;
-        if (!a)
-            continue;
-        if (a == 255) {
-            d[j->ox + i] = p & 0xffffff;
-            continue;
+    int i = 0;
+#ifdef __SSE2__
+    if (j->ow == j->ov->w) { /* 1:1: 4 pixels at a time while they are all clear or all opaque */
+        const __m128i am = _mm_set1_epi32((int)0xff000000), z = _mm_setzero_si128();
+        for (; i + 4 <= j->ow; i += 4) {
+            __m128i p = _mm_loadu_si128((const __m128i *)(s + i)), a = _mm_and_si128(p, am);
+            if (_mm_movemask_epi8(_mm_cmpeq_epi32(a, z)) == 0xffff)
+                continue;
+            if (_mm_movemask_epi8(_mm_cmpeq_epi32(a, am)) == 0xffff) {
+                _mm_storeu_si128((__m128i *)(d + j->ox + i), _mm_andnot_si128(am, p));
+                continue;
+            }
+            for (int k = i; k < i + 4; k++)
+                blend_px(s[k], d + j->ox + k);
         }
-        uint32_t q = d[j->ox + i];
-        unsigned na = 255 - a;
-        unsigned r = (((p >> 16) & 255) * a + ((q >> 16) & 255) * na + 127) / 255;
-        unsigned g = (((p >> 8) & 255) * a + ((q >> 8) & 255) * na + 127) / 255;
-        unsigned b = ((p & 255) * a + (q & 255) * na + 127) / 255;
-        d[j->ox + i] = r << 16 | g << 8 | b;
     }
+#endif
+    for (; i < j->ow; i++)
+        blend_px(s[j->oxm[i]], d + j->ox + i);
 }
 
 /* Rows [y0, y1) of the screen. Each row is drawn in ordinary memory and then copied over whole: display buffers

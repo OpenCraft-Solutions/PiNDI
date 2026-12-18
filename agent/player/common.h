@@ -43,6 +43,7 @@
 #define FONT_PT_PX 21
 #define MAX_OUT 4
 #define NBUF 8 /* per output; outputs showing its source hold some of them (decode once) */
+#define NBUF_SW 5 /* the same, on a screen drawn in software (soft_scanout.c): copied to the screen when shown */
 #define RUN_DIR "/run/pindi"     /* status, previews (this program and pindi-sender write here) */
 #define CTL_DIR "/run/pindi-ctl" /* live switches, Identify: written by the web interface only (root) */
 #define CEC_REMOTE_FILE "/etc/pindi/cec-remote.v1" /* the remote's button mappings, written by the web UI */
@@ -56,6 +57,9 @@ extern volatile sig_atomic_t running;
 
 void on_signal(int sig);
 uint64_t now_ms(void);
+bool rate_ready(uint64_t due, uint64_t now, int fps);
+void rate_take(uint64_t *due, uint64_t now, int fps);
+bool rate_due(uint64_t *due, uint64_t now, int fps);
 const char *cfg(const char *key, const char *def);
 const char *ocfg(int n, const char *key, const char *def);
 

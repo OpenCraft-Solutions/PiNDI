@@ -584,6 +584,52 @@ static int test_soft_rows(void)
     blend_row(&j, 0, d);
     CHECK(d[0] == 0x0000ff && d[1] == 0xff0000 && d[2] == 0x00807f && d[3] == 0x0000ff,
           "software scanout: overlay blended (%06x %06x %06x %06x)", d[0], d[1], d[2], d[3]);
+    /* A long 1:1 overlay row (4 pixels at a time where it can): as pixel by pixel, over clear, opaque and mixed
+     * runs. */
+    {
+        enum { N = 203 };
+        static uint32_t ovr[N], got[N + 8], want[N + 8];
+        uint32_t seed = 99;
+        for (int i = 0; i < N; i++) {
+            seed = seed * 1103515245 + 12345;
+            uint32_t a = i < 40 ? 0 : i < 80 ? 255 : i < 120 ? (seed >> 8) & 255 : i & 1 ? 255 : 0;
+            ovr[i] = a << 24 | (seed >> 4 & 0xffffff);
+        }
+        for (int i = 0; i < N + 8; i++)
+            got[i] = want[i] = 0x123456 + (uint32_t)i * 977;
+        struct buf ovb = { .fmt = DRM_FORMAT_ARGB8888, .w = N, .h = 1, .pitch = N * 4, .map = (uint8_t *)ovr };
+        j.ov = &ovb;
+        j.ox = 5;
+        j.ow = N;
+        for (int i = 0; i < N; i++) {
+            j.oxm[i] = i;
+            blend_px(ovr[i], want + 5 + i);
+        }
+        blend_row(&j, 0, got);
+        CHECK(!memcmp(got, want, sizeof got), "software scanout: a whole overlay row as pixel by pixel");
+    }
+    /* A long 1:1 UYVY row (the SIMD path, where there is one) gives what yuv_px gives, at BT.709 and BT.601. */
+    {
+        enum { N = 1926 };
+        static uint8_t src[N * 2];
+        static uint32_t out[N];
+        uint32_t seed = 12345;
+        for (int i = 0; i < N * 2; i++) {
+            seed = seed * 1103515245 + 12345;
+            src[i] = (uint8_t)(seed >> 16);
+        }
+        int bad = 0;
+        for (int hd = 0; hd < 2; hd++) {
+            struct buf u = { .fmt = DRM_FORMAT_UYVY, .w = N, .h = hd ? 1080 : 576, .pitch = N * 2, .map = src };
+            const struct ytab *t = hd ? &T709 : &T601;
+            row(&u, 0, NULL, N, out);
+            for (int i = 0; i < N; i++) {
+                const uint8_t *p = src + (i & ~1) * 2;
+                bad += out[i] != yuv_px(t, p[1 + (i & 1) * 2], p[0], p[2]);
+            }
+        }
+        CHECK(bad == 0, "software scanout: a whole UYVY row as pixel by pixel (%d differ)", bad);
+    }
     /* Sender addresses: a self-assigned one is out of reach (this machine has none), others are fine; of two
      * copies of a stream, the reachable one is picked. */
     CHECK(!url_reachable("169.254.33.111:5962") && url_reachable("192.168.1.5:5961") && url_reachable(NULL),
@@ -892,6 +938,9 @@ int main(void)
     CHECK(got == bg, "overlay off: none over the program view (Y %d, %d above)", got, bg);
     p = mv + (size_t)542 * 3840 + (size_t)(1536 + 100) * 2;
     CHECK(p[1] == 60, "overlay off: source 5 framed grey again (Y %d)", p[1]);
+    for (uint64_t t0 = now_ms(); now_ms() - t0 < 3000 && (tally_of(3, NDIlib_recv_bandwidth_lowest, true) ||
+                                                        tally_of(3, NDIlib_recv_bandwidth_highest, true));)
+        usleep(10000); /* (slow under emulation) */
     CHECK(tally_of(3, NDIlib_recv_bandwidth_lowest, true) == 0 && tally_of(3, NDIlib_recv_bandwidth_highest, true) == 0,
           "overlay off: no program tally to its sender");
 
@@ -929,6 +978,11 @@ int main(void)
     /* The overlay over NDI PROGRAM (the displays have it on a plane of their own). */
     ctl("program=2\npreview=1\noverlay=1\nblank=0\n");
     usleep(400000);
+    for (uint64_t t0 = now_ms(); now_ms() - t0 < 3000; usleep(10000)) { /* (slow under emulation) */
+        struct fsend a = fsend_get("PROGRAM"), b = fsend_get("PREVIEW");
+        if (a.y_mid != a.y_top && b.y_mid != b.y_top)
+            break;
+    }
     fs = fsend_get("PROGRAM");
     CHECK(src_of(fs.y_top) == 2 && fs.y_mid != fs.y_top && fs.y_mid > 0,
           "overlay on: over NDI PROGRAM's middle third (Y %d, %d above)", fs.y_mid, fs.y_top);
@@ -949,6 +1003,8 @@ int main(void)
     for (uint64_t t0 = now_ms(); now_ms() - t0 < 1000 && !__atomic_load_n(&mix.ovl_want, __ATOMIC_RELAXED);)
         usleep(10000);
     usleep(100000);
+    for (uint64_t t0 = now_ms(); now_ms() - t0 < 3000 && ovl_receivers();)
+        usleep(10000); /* its own receiver closes (slow under emulation) */
     ovr = ovl_receivers();
     struct frecv lt = { .src = 3, .bw = NDIlib_recv_bandwidth_highest };
     NDIlib_video_frame_v2_t lv;
@@ -956,6 +1012,11 @@ int main(void)
     mix_ovl_put(&lv);
     f_free_video(NULL, &lv);
     usleep(300000);
+    for (uint64_t t0 = now_ms(); now_ms() - t0 < 3000; usleep(10000)) { /* (slow under emulation) */
+        struct fsend a = fsend_get("PROGRAM");
+        if (a.y_mid != a.y_top)
+            break;
+    }
     fs = fsend_get("PROGRAM");
     CHECK(__atomic_load_n(&mix.ovl_want, __ATOMIC_RELAXED) && ovr == 0 && src_of(fs.y_top) == 2 &&
               fs.y_mid != fs.y_top,
@@ -970,7 +1031,7 @@ int main(void)
     usleep(1000000);
     int pv = fsend_get("PREVIEW").frames - pv0, pg = fsend_get("PROGRAM").frames - pg0;
     TIMED(pv >= 25 && pv <= 34 && pg >= 50, "NDI PREVIEW at most 30 fps (%d in 1 s), PROGRAM in full (%d)", pv, pg);
-    mix.preview_fps = mix.ndi[1].max_fps = 15; /* PINDI_MIXER_PREVIEW_FPS=15 */
+    mix.preview_fps = 15; /* PINDI_MIXER_PREVIEW_FPS=15 */
     pv0 = fsend_get("PREVIEW").frames;
     int vf = 0;
     for (uint64_t t0 = now_ms(); now_ms() - t0 < 1000; usleep(2000))
@@ -978,8 +1039,8 @@ int main(void)
     pv = fsend_get("PREVIEW").frames - pv0;
     TIMED(vf >= 12 && vf <= 17 && pv >= 12 && pv <= 17, "preview at 15 fps: the preview output %d in 1 s, NDI PREVIEW %d",
           vf, pv);
-    mix.preview_fps = mix.ndi[1].max_fps = 30;
-    mix.program_fps = mix.ndi[0].max_fps = 30; /* PINDI_MIXER_PROGRAM_FPS=30: 1080p30 of a 60p source */
+    mix.preview_fps = 30;
+    mix.program_fps = 30; /* PINDI_MIXER_PROGRAM_FPS=30: 1080p30 of a 60p source */
     pg0 = fsend_get("PROGRAM").frames;
     int pf = 0;
     for (uint64_t t0 = now_ms(); now_ms() - t0 < 1000; usleep(2000))
@@ -987,7 +1048,7 @@ int main(void)
     pg = fsend_get("PROGRAM").frames - pg0;
     TIMED(pf >= 26 && pf <= 34 && pg >= 26 && pg <= 34, "program at 30 fps: the program output %d in 1 s, NDI PROGRAM %d",
           pf, pg);
-    mix.program_fps = mix.ndi[0].max_fps = 0;
+    mix.program_fps = 0;
 
     /* FREEZE: the program outputs keep their picture while the source goes on (sound too); a cut ends it. */
     ctl("program=2\npreview=1\noverlay=0\nblank=0\nfreeze=0\n");
@@ -1085,7 +1146,6 @@ int main(void)
     TIMED(mix_is_behind() && strstr(st, "behind=1\n") && mix_thumb_fps() == 5 && pv <= 17 && pg >= 50,
           "behind: NDI PREVIEW %d a second, PROGRAM %d, tiles at %d, published", pv, pg, mix_thumb_fps());
     __atomic_store_n(&mix.behind, false, __ATOMIC_RELAXED); /* (it would take 30 s without drops) */
-    mix.ndi[1].max_fps = mix_preview_fps();
 
     /* The program source stops sending: its last picture stays on air, no splash; then live again. */
     stall_src = 1;
@@ -1119,6 +1179,58 @@ int main(void)
         CHECK(bad == 0, "halving: the same pixels as the general scaling (%d differ)", bad);
     }
 
+    /* Frame rate limits: a 30p stream with jitter keeps all its pictures at 30; 60p at 30 gives every other
+     * one; after a stall the schedule starts again; 0: all. */
+    {
+        uint64_t due = 0;
+        int taken = 0;
+        for (int i = 0; i < 300; i++) {
+            uint64_t t = 1000 + (uint64_t)i * 1000 / 30 + (i % 3 == 1 ? 5 : i % 3 == 2 ? (uint64_t)-5 : 0);
+            taken += rate_due(&due, t, 30);
+        }
+        int sixty = 0;
+        due = 0;
+        for (int i = 0; i < 600; i++)
+            sixty += rate_due(&due, 1000 + (uint64_t)i * 1000 / 60, 30);
+        due = 0;
+        rate_due(&due, 1000, 30);
+        bool stall = rate_due(&due, 5000, 30) && due > 5000000 && due <= 5033334 &&
+                     !rate_due(&due, due / 1000 - 12, 30);
+        int ticks = 0; /* a clock looked at every 5 ms (the multiview's): 30 a second, not more */
+        due = 0;
+        for (uint64_t t = 1000; t < 11000; t += 5)
+            ticks += rate_due(&due, t, 30);
+        due = 0;
+        rate_due(&due, 9000, 30);
+        bool back = rate_due(&due, 4000, 30) && due == 4033333; /* another sender's clock, behind */
+        CHECK(taken == 300 && sixty == 300 && ticks >= 299 && ticks <= 301 && stall && back && rate_due(&due, 4001, 0),
+              "frame rate limit (jittery 30p: %d of 300; 60p at 30: %d of 600; a clock: %d in 10 s)", taken, sixty,
+              ticks);
+    }
+
+    /* The multiview's ticks on its screen's refreshes, from a loop that looks every 5 ms: the first at once, then
+     * one every two refreshes of 60 Hz, also after a late one; the grid moving on with each refresh. */
+    {
+        const double per = 1e6 / 60, period = 2 * per;
+        uint64_t last = 0, first = 0, prev = 0;
+        int n = 0, bad = 0;
+        for (uint64_t t = 1000000; t < 11000000; t += t == 5000000 ? 60000 : 5000) { /* (one slow loop) */
+            double vbl = floor((double)t / per) * per; /* the latest refresh */
+            uint64_t at = vbl_next(vbl, 4000, per, period, last, t);
+            if (t < at)
+                continue;
+            if (!n++)
+                first = t;
+            else if (t < 5000000 || t > 5200000)
+                bad += llabs((long long)(t - prev) - (long long)period) > 5000;
+            prev = t;
+            last = at;
+        }
+        CHECK(first - 1000000 <= 20000 && bad == 0 && n >= 297 && n <= 301,
+              "multiview ticks on the screen's refreshes (first after %llu ms, %d in 10 s, %d uneven)",
+              (unsigned long long)(first - 1000000) / 1000, n, bad);
+    }
+
     /* The overlay's alpha: blended only between a row's first and last non-zero pixel. */
     {
         uint8_t row[40] = { 0 };
@@ -1139,6 +1251,44 @@ int main(void)
         alpha_span(row, 40, &x0, &x1);
         ok += x0 == 12 && x1 == 14;
         CHECK(ok == 5, "overlay alpha spans (%d of 5)", ok);
+    }
+
+    /* The overlay blend for NDI PROGRAM (8 pixels at a time where it can) gives what the formula gives, over
+     * clear, opaque and mixed runs. */
+    {
+        enum { W = 64 };
+        uint8_t cv[MV_W * 2], ref[MV_W * 2], gy[W * 2], ga[W];
+        uint32_t seed = 777;
+        for (int i = 0; i < MV_W * 2; i++) {
+            seed = seed * 1103515245 + 12345;
+            cv[i] = (uint8_t)(seed >> 16);
+        }
+        for (int i = 0; i < W * 2; i++) {
+            seed = seed * 1103515245 + 12345;
+            gy[i] = (uint8_t)(seed >> 16);
+        }
+        for (int i = 0; i < W; i++) {
+            seed = seed * 1103515245 + 12345;
+            ga[i] = i < 8 ? 0 : i < 16 ? 255 : (uint8_t)(seed >> 16); /* also clear and opaque runs */
+        }
+        ga[0] = 1; /* a span from pixel 0 */
+        ga[63] = 255;
+        memcpy(ref, cv, sizeof cv);
+        for (int x = 0; x < W; x += 2) {
+            uint8_t *d = ref + x * 2;
+            const uint8_t *g = gy + x * 2;
+            unsigned a0 = ga[x], a1 = ga[x + 1], ac = (a0 + a1 + 1) / 2;
+            d[0] = (uint8_t)((d[0] * (255 - ac) + g[0] * ac + 127) / 255);
+            d[1] = (uint8_t)((d[1] * (255 - a0) + g[1] * a0 + 127) / 255);
+            d[2] = (uint8_t)((d[2] * (255 - ac) + g[2] * ac + 127) / 255);
+            d[3] = (uint8_t)((d[3] * (255 - a1) + g[3] * a1 + 127) / 255);
+        }
+        struct mv_view vw = { .x = 0, .y = 0, .w = W, .h = 1 };
+        mv_ovl_blend(cv, &vw, gy, ga);
+        int bad = 0;
+        for (int i = 0; i < MV_W * 2; i++)
+            bad += cv[i] != ref[i];
+        CHECK(bad == 0, "overlay blend: as the formula (%d bytes differ)", bad);
     }
 
     /* Keypads. The Mirabox driver: its key numbers, its key reports, its HID interface. */

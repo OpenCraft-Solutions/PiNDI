@@ -107,8 +107,9 @@ void output_service(struct output *o)
         o->ph = o->wh;
         o->pfmt = o->wfmt;
         o->want_realloc = false;
-        int ok = 0;
-        for (int b = 0; b < NBUF; b++)
+        /* Drawn in software, a picture is copied to the screen when it is shown, so fewer are kept. */
+        int ok = 0, nb = o->sw ? NBUF_SW : NBUF;
+        for (int b = 0; b < nb; b++)
             if ((o->sw ? buf_create_cpu : buf_create)(o->pw, o->ph, o->pfmt, &o->vid[b])) {
                 o->vstate[b] = B_FREE;
                 ok++;

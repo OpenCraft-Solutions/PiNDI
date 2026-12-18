@@ -4,6 +4,7 @@
 #include "device.h"
 #include "output.h"
 #include "overlay_plane.h"
+#include "pacing.h"
 #include "soft_scanout.h"
 
 /* PINDI_OUT<n>_ROTATE (0/180) and _MIRROR (none/horizontal/vertical). The HVS can't do 90/270. */
@@ -114,6 +115,8 @@ bool commit_buf(struct output *o, struct buf *b, double ar, int kind)
         drmModeAtomicFree(req);
         if (!r) {
             o->pending = kind;
+            if (kind == P_VIDEO)
+                __atomic_store_n(&o->commit_us, clock_us(CLOCK_MONOTONIC), __ATOMIC_RELAXED);
             if (ov_failed) /* fine without it: the overlay was what the display refused */
                 ov_refused(o);
             if (soft)

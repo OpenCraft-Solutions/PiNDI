@@ -68,7 +68,7 @@ void mix_ndi_video(struct ndi_out *o, const NDIlib_video_frame_v2_t *v, const ui
                           const uint8_t *oa, bool force, uint64_t now)
 {
     bool send = o->started && (force || ndi_out_wants(o, now));
-    bool view = mix.big_on && o->mvb && (force || now - o->mv_at >= (uint64_t)(1000 / MV_FPS - 3));
+    bool view = mix.big_on && o->mvb && (force || rate_ready(o->mv_due, now, MV_FPS));
     if (!send && !view)
         return;
     uint8_t *b = send ? ndi_out_buf(o) : o->mvb;
@@ -114,7 +114,7 @@ void mix_ndi_video(struct ndi_out *o, const NDIlib_video_frame_v2_t *v, const ui
         uyvy_scale(pic, 1920, 1080, 3840, mix.big[i], MIX_BIG_W, MIX_BIG_H, MIX_BIG_W * 2);
         __atomic_add_fetch(&mix.big_seq[i], 1, __ATOMIC_RELEASE);
         pthread_mutex_unlock(&mix.big_lock);
-        o->mv_at = now;
+        rate_take(&o->mv_due, now, MV_FPS);
     }
     if (send)
         ndi_out_commit(o, n, d, now);

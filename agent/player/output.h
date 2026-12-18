@@ -179,6 +179,7 @@ struct output {
         double gap_min, gap_max;      /* us between consecutive capture times */
         double lag_min, lag_max;      /* us capture -> ready */
     } pace;
+    uint64_t commit_us; /* when the last video frame was put up (commit_buf), monotonic us (atomic) */
     /* How many refreshes each video frame stayed on screen (cadence; [4] = 4 or more), main thread. */
     struct { uint64_t shown_us, log_since; uint32_t hist[5], log_hist[5]; } cad;
 

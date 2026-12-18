@@ -39,6 +39,7 @@
 #include "thumb.h"
 
 #include <drm_fourcc.h>
+#include <malloc.h>
 #include <xf86drm.h>
 #include <xf86drmMode.h>
 #include <ft2build.h>
@@ -157,6 +158,13 @@ static void hotplug_poll(void)
 int main(void)
 {
     setvbuf(stdout, NULL, _IOLBF, 0);
+    /* A PC: a few malloc arenas, not glibc's 8 per core (the NDI library has threads for each stream, and each
+     * arena keeps the frames freed in it), and big blocks (frames) mapped on their own, so memory freed goes back
+     * at once. A third less memory with ten sources. */
+    if (!on_pi()) {
+        mallopt(M_ARENA_MAX, 4);
+        mallopt(M_MMAP_THRESHOLD, 1 << 20);
+    }
     signal(SIGTERM, on_signal);
     signal(SIGINT, on_signal);
     signal(SIGPIPE, SIG_IGN);

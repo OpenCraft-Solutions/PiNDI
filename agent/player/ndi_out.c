@@ -30,7 +30,7 @@ bool ndi_out_wants(struct ndi_out *o, uint64_t now)
         return false;
     if (__atomic_load_n(&o->conns, __ATOMIC_RELAXED) <= 0)
         return now - o->last_put >= 200;
-    return !o->max_fps || now - o->last_put >= (uint64_t)(1000 / o->max_fps - 3); /* 60p -> every other one */
+    return true; /* how many a second: the mixer's (mav_video) */
 }
 
 /* The mixer thread: the buffer to draw the next picture in (1920x1080 UYVY, 3840 bytes a row). */

@@ -69,9 +69,8 @@ void mav_behind(struct mav *s, uint64_t now)
     if (behind == mix_is_behind())
         return;
     __atomic_store_n(&mix.behind, behind, __ATOMIC_RELAXED);
-    mix.ndi[1].max_fps = mix_preview_fps();
     if (behind)
-        LOG("mixer: the Pi is behind (%lld of %lld program frames dropped, %ld MB available): the "
+        LOG("mixer: this device is behind (%lld of %lld program frames dropped, %ld MB available): the "
             "preview and the multiview slowed down", dd, dt, avail);
     else
         LOG("mixer: caught up: the preview and the multiview at full rate again");
