@@ -14,7 +14,7 @@ library. `main.c` describes the settings.
 
 | Area | Files |
 | --- | --- |
-| Start and state | `main`, `common`, `device`, `input` (an input's state), `input_thread`, `status`, `eval_watch` |
+| Start and state | `main`, `common`, `device`, `input` (an input's state), `input_thread`, `status`, `tally` (on air or on preview, and its light on GPIO pins), `eval_watch` |
 | Capture | `capture` (the capture loop; its steps `cap_open`, `cap_start`, `cap_frame`, `cap_report`, state in `cap.h`), `capture_mode`, `camera_ctrl`, `csi`, `csi_graph`, `black` |
 | Pictures | `pipeline`, `ndi_frames`, `worker` (the decode threads), `worker_job` (one frame's work), `worker_mjpeg`, `worker_raw`, `worker_publish` (to the local feed and NDI, in order), `pixel`, `deflicker`, `df_turn`, `thumb`, `local_feed` |
 | NDI and NDI\|HX | `ndi_send`, `hx_step`, `hwenc`, `hwenc_send` |

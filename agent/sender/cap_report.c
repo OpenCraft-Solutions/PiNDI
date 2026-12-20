@@ -7,6 +7,7 @@
 #include "ndi_send.h"
 #include "srt.h"
 #include "status.h"
+#include "tally.h"
 
 /* Deflicker's status: how much it evens out. */
 static void cap_deflicker_status(struct cap *s, float df_peak, int df_frames)
@@ -26,9 +27,7 @@ static void cap_status_line(struct cap *s, char *st, size_t n, double secs, int 
 {
     struct input *in = s->in;
     bool local = s->local;
-    NDIlib_tally_t tally = { 0 };
-    if (s->conns)
-        ndi->send_get_tally(s->send, &tally, 0); /* a switcher (vMix, TriCaster...) has it on program/preview */
+    s->tally = LOAD(in->tally); /* a switcher (vMix, TriCaster...) has it on program/preview */
     if (s->why) {
         snprintf(st, n, "%s%s", s->why, local ? " (shown on this device)" : "");
     } else if (s->pl.rtp) {
@@ -43,7 +42,7 @@ static void cap_status_line(struct cap *s, char *st, size_t n, double secs, int 
     } else if (s->conns) {
         snprintf(st, n, "sending (%d receiver%s, %.0f fps over NDI)%s%s", s->conns, s->conns == 1 ? "" : "s",
                  sent / secs, local ? ", also shown on this device" : "",
-                 tally.on_program ? " - ON AIR" : tally.on_preview ? " - on preview" : "");
+                 s->tally == TALLY_PROGRAM ? " - ON AIR" : s->tally == TALLY_PREVIEW ? " - on preview" : "");
     } else if (s->offered) {
         st[0] = 0; /* the offer's line below says it all */
     } else if (local) {

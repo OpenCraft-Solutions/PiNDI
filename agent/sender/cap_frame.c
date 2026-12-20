@@ -101,6 +101,7 @@ void cap_frame(struct cap *s, struct v4l2_buffer *b)
     struct input *in = s->in;
     s->timeouts = 0;
     s->cam++;
+    STORE(in->frame_ms, now_ms());
     /* The SDK encodes (full and preview stream) even with nobody connected: with no receivers,
      * skip decoding and sending altogether. That's most of the CPU (and heat) on a Pi 3. */
     uint64_t tnow = now_ms();

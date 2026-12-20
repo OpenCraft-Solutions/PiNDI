@@ -72,7 +72,7 @@ static void cap_loop(struct cap *s)
         }
         cap_frame(s, &b);
         uint64_t now = now_ms();
-        if (now - s->t0 >= 2000)
+        if (now - s->t0 >= 2000 || (now - s->t0 >= 500 && LOAD(in->tally) != s->tally)) /* on air: said soon */
             cap_status(s, now);
         if (now - s->t_log >= 60000)
             cap_log(s, now);

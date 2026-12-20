@@ -441,6 +441,27 @@ the HDMI source is unplugged), receivers get black instead of a frozen frame.
 When a switcher (vMix, TriCaster, ...) has the stream on program, the web
 interface shows it **ON AIR** (or "on preview").
 
+**Tally light**: an RGB LED on the Pi's GPIO pins shows the same at the camera.
+Choose its pins under **Tally light (RGB LED)** in the input's settings; each
+input can have its own.
+
+| LED | Meaning |
+| --- | --- |
+| Red | on air (on program) |
+| Green | on preview |
+| Blue | no picture from the capture device |
+| Off | ready, not in use |
+
+Switch the Pi off to wire it: each colour's leg through a resistor (330 ohm) to
+its GPIO pin, and the common leg (the longest) to ground, or to 3.3 V (never
+5 V) for a common anode LED. A pin can light one small LED; lamps and LED strips
+need a transistor or driver board. Saving the settings lights red, green and
+blue in turn, to check the wiring. GPIO 0-3, 14 and 15 aren't offered (HATs, I2C
+and the serial port use them), and 18-20 not while they carry a bridge's audio.
+The tally comes over NDI, from the PiNDI mixer too; H.264 RTP and SRT streams
+have none. In `/etc/default/pindi`: `PINDI_IN<n>_LED_RED`, `_LED_GREEN`,
+`_LED_BLUE` (GPIO numbers) and `PINDI_IN<n>_LED_COMMON=anode`.
+
 Inputs are USB (UVC) capture devices (MJPEG, YUYV or UYVY) and HDMI-to-CSI-2
 bridges on a camera connector.
 

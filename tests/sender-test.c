@@ -1,6 +1,6 @@
 /* Sender test without a capture device: the decode workers (worker_frame) turn captured frames into this device's
  * own display picture (the local feed) and NDI's, and publish them in order. Raw UYVY and YUYV, MJPEG at 4:2:2 and
- * 4:2:0, damaged frames, frames nobody takes, and a black picture.
+ * 4:2:0, damaged frames, frames nobody takes, and a black picture. Then the tally, from a fake switcher.
  * Every module is included here, as one unit, so the test can reach the sender's internal (static) parts: a new
  * module goes in this list too. */
 #define main sender_main
@@ -42,6 +42,7 @@
 #include "../agent/sender/srt_send.c"
 #include "../agent/sender/srt_url.c"
 #include "../agent/sender/status.c"
+#include "../agent/sender/tally.c"
 #include "../agent/sender/thumb.c"
 #include "../agent/sender/ts_mux.c"
 #include "../agent/sender/worker.c"
@@ -223,11 +224,70 @@ static void test_mjpeg(void)
     tjFree(g);
 }
 
+/* A switcher (fake) that changes the tally while the thread waits for it. */
+static int fake_prog, fake_prev, fake_conns;
+static bool fake_tally(NDIlib_send_instance_t s, NDIlib_tally_t *t, uint32_t ms)
+{
+    (void)s;
+    for (uint32_t i = 0; i < ms; i++) {
+        if (t->on_program != !!LOAD(fake_prog) || t->on_preview != !!LOAD(fake_prev)) {
+            t->on_program = LOAD(fake_prog);
+            t->on_preview = LOAD(fake_prev);
+            return true;
+        }
+        usleep(1000);
+    }
+    return false;
+}
+static int fake_connections(NDIlib_send_instance_t s, uint32_t ms) { (void)s; (void)ms; return LOAD(fake_conns); }
+
+static int tally_after(int ms)
+{
+    usleep(ms * 1000);
+    return LOAD(in.tally);
+}
+
+static void test_tally(void)
+{
+    CHECK(led_colour(TALLY_PROGRAM, false) == LED_RED && led_colour(TALLY_PREVIEW, true) == LED_GREEN &&
+              led_colour(TALLY_NONE, false) == LED_BLUE && led_colour(TALLY_NONE, true) == -1,
+          "tally light: red on air, green on preview, blue without a picture, else off");
+    memset(&in, 0, sizeof in);
+    in.n = 1;
+    pthread_mutex_init(&in.lock, NULL);
+    setenv("PINDI_IN1_LED_RED", "17", 1);
+    setenv("PINDI_IN1_LED_GREEN", "99", 1);
+    setenv("PINDI_IN1_LED_COMMON", "anode", 1);
+    tally_settings(&in);
+    CHECK(in.led_pin[0] == 17 && in.led_pin[1] == -1 && in.led_pin[2] == -1 && in.led_anode,
+          "tally light: settings, a wrong pin left out");
+    in.led_pin[0] = -1; /* no pins are touched here */
+    static NDIlib_v6 fake;
+    fake.send_get_tally = fake_tally;
+    fake.send_get_no_connections = fake_connections;
+    ndi = &fake;
+    in.send = (NDIlib_send_instance_t)&fake;
+    STORE(fake_conns, 1);
+    pthread_t thr;
+    pthread_create(&thr, NULL, tally_thread, &in);
+    CHECK(tally_after(50) == TALLY_NONE, "tally: none");
+    STORE(fake_prev, 1);
+    CHECK(tally_after(60) == TALLY_PREVIEW, "tally: preview, at once");
+    STORE(fake_prog, 1);
+    CHECK(tally_after(60) == TALLY_PROGRAM, "tally: on air, at once");
+    STORE(fake_conns, 0);
+    CHECK(tally_after(400) == TALLY_NONE, "tally: none once the switcher is gone");
+    running = 0;
+    pthread_join(thr, NULL);
+    ndi = NULL;
+}
+
 int main(void)
 {
     setvbuf(stdout, NULL, _IOLBF, 0);
     test_raw();
     test_mjpeg();
+    test_tally(); /* the last: it stops the sender's threads */
     printf("%s: %d failure%s\n", fails ? "FAILED" : "PASSED", fails, fails == 1 ? "" : "s");
     return fails != 0;
 }

@@ -11,6 +11,7 @@
 #include "srt.h"
 #include "srt_peer.h"
 #include "status.h"
+#include "tally.h"
 
 /* PINDI_IN<n>_OFFER_SRT (on unless "off"): an NDI input also offers its picture as H.264 over SRT, for
  * PiNDI decoders only. It is told to receivers in the NDI connection metadata as
@@ -57,6 +58,8 @@ void *input_thread(void *arg)
     if (in->offer)
         offer_open(in, send);
     bool athr = in->audio_on && !pthread_create(&in->athr, NULL, audio_thread, in);
+    pthread_t tthr;
+    bool tally = !pthread_create(&tthr, NULL, tally_thread, in);
     if (!in->audio_on)
         set_audio_status(in, "off");
     while (running) {
@@ -70,6 +73,8 @@ void *input_thread(void *arg)
     free(in->black);
     if (athr)
         pthread_join(in->athr, NULL);
+    if (tally)
+        pthread_join(tthr, NULL);
     rtp_close(&in->r);
     if (in->srt || in->offer)
         srt_close(&in->s);

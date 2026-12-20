@@ -3,6 +3,7 @@ import re
 
 from .input_capture_fields import capture_fields
 from .input_stream_fields import watch_line
+from .led import led_fields
 from .output_settings import default_in_stream
 from .util import esc
 
@@ -42,6 +43,8 @@ def input_card(i, slot, hidden, sending):
         live += " &middot; audio: %s" % esc(i["audio"])
     if i["picture"]:
         live += " &middot; %s" % esc(i["picture"])
+    if i["led_problem"]:
+        live += ' &middot; <span class="warn">tally light: %s</span>' % esc(i["led_problem"])
     k = "in%d." % slot
     remove = ('<button class="secondary" name="remove" value="1">Forget this device</button>'
               if not i["present"] else "")
@@ -59,7 +62,7 @@ def input_card(i, slot, hidden, sending):
         '<input type="hidden" name="slot" value="%d">'
         '<label class="check"><input type="checkbox" name="enabled" value="1"%s> Send this input</label>'
         '<div class="row"><div><label>Stream name</label><input type="text" name="name" value="%s" '
-        'placeholder="%s" maxlength="100"></div>%s</div>'
+        'placeholder="%s" maxlength="100"></div>%s</div>%s'
         '<button>Save</button> %s</form></details></section>' %
         (preview, esc(i["label"]), " on" if i["present"] else "", "connected" if i["present"] else "not connected",
          k, " onair" if "ON AIR" in state else " playing" if state.startswith("sending") else "",
@@ -68,4 +71,4 @@ def input_card(i, slot, hidden, sending):
          'every 2 s while this page is open)</span></label>' % slot if preview else "",
          esc(re.sub(r"\W+", "-", i["id"]).strip("-")), esc(i["id"]), hidden,
          esc(i["id"]), slot, " checked" if i["enabled"] else "", esc(i["name"]), esc(default_in_stream(slot)),
-         fields, remove))
+         fields, led_fields(i), remove))

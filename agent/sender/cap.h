@@ -34,6 +34,7 @@ struct cap {
     int timeouts, cam, log_cam, log_sent, log_ndi, log_damaged, conns;
     int offered; /* PiNDI decoders taking the offer of H.264 over SRT */
     bool idle, local;
+    int tally; /* as in the last status */
     uint64_t t0, t_log, conns_checked;
 };
 
