@@ -23,6 +23,10 @@
  *   PINDI_IN<n>_SHUTTER=60                     USB cameras: shutter 1/60 s (any 1/x), auto; empty = leave
  *   PINDI_IN<n>_DEFLICKER=off                  fast, slow or veryslow: even out LED flicker in the picture
  *   PINDI_IN<n>_DEFLICKER_STRENGTH=normal      strong or max: for deep flicker (camera_flicker, df_turn)
+ *   PINDI_IN<n>_TALLY=                         its address in a switcher's TSL UMD tally (tally_net.c, also for
+ *                                              PINDI_TALLY_PORT, _FROM and _PROGRAM)
+ *   PINDI_IN<n>_LED_RED=, _LED_GREEN=, _LED_BLUE=   tally light: GPIO numbers of an RGB LED (tally.c)
+ *   PINDI_IN<n>_LED_COMMON=cathode             anode: the LED's common leg is on 3.3 V
  *
  * One thread per input: V4L2 capture -> decode workers (MJPEG decode straight to YUV, two threads
  * at HD) -> NDI send, and one for its audio: ALSA capture (48 kHz stereo) -> NDI send.
@@ -40,6 +44,8 @@
 #include "input.h"
 #include "input_thread.h"
 #include "local_feed.h"
+#include "tally.h"
+#include "tally_net.h"
 #include "thumb.h"
 
 #include <dlfcn.h>
@@ -101,6 +107,7 @@ int main(void)
         const char *dfs = icfg(n, "DEFLICKER_STRENGTH", "normal");
         in->deflicker_strength = !strcasecmp(dfs, "strong") ? 1 : !strcasecmp(dfs, "max") ? 2 : 0;
         pthread_mutex_init(&in->lock, NULL);
+        tally_settings(in);
     }
     if (!nin) {
         LOG("no outgoing streams configured");
@@ -138,10 +145,12 @@ int main(void)
                                     .clock_audio = false };
         ins[i].send = ins[i].rtp || ins[i].srt ? NULL : ndi->send_create(&sc);
     }
+    tally_net_start(ins, nin);
     for (int i = 0; i < nin; i++)
         pthread_create(&ins[i].thr, NULL, input_thread, &ins[i]);
     for (int i = 0; i < nin; i++)
         pthread_join(ins[i].thr, NULL);
+    tally_net_stop();
     if (ndi)
         ndi->destroy();
     return 0;

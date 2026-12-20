@@ -7,6 +7,7 @@ from .boot_config import boot_config_text, write_boot_config
 from .config import CONFIG_TXT
 from .env import read_env, write_env
 from .guard_store import guard_lock, read_card
+from .tally import I2S_PINS, led_pins
 from .util import IS_PI, later, log, MODEL, read_text, run
 
 
@@ -167,6 +168,9 @@ def act_csi(form):
     audio = form.get("audio", "")
     if audio and not updates.get("PINDI_CSI_" + audio):
         return ("err", "HDMI audio comes from a bridge: set one up on that connector first.")
+    if audio and I2S_PINS & set(led_pins(read_env())):
+        return ("err", "HDMI audio needs GPIO 18, 19 and 20, and an input's tally light uses one of them: "
+                "choose other pins for the light first.")
     updates["PINDI_CSI_AUDIO"] = audio
     old = csi_audio(read_env())
     write_env(updates)

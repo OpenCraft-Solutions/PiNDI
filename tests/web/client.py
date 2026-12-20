@@ -209,6 +209,57 @@ got = deck(["blah"] + DECK[1:])
 expect("an unknown function is refused: %s %s %s" % got, got[0] == "err" and got[2] == ",".join(mine))
 got = deck(mine, deck_1500_3005_default="1")
 expect("back to the default layout: %s %s %s" % got, got[0] == "ok" and got[2] == "")
+
+
+def tally(**f):
+    req("POST", "/tally", dict({"csrf": csrf}, **f))
+    return flash(req("GET", "/")[2])
+
+
+got = tally(port="9800", program="1", **{"from": "10.0.0.7"})
+env = open("/etc/default/pindi").read()
+expect("tally from a switcher is saved: %s %s" % got, got[0] == "ok" and 'PINDI_TALLY_PORT="9800"' in env and
+       'PINDI_TALLY_FROM="10.0.0.7"' in env and 'PINDI_TALLY_PROGRAM="1"' in env and "port 9800" in req("GET", "/")[2])
+for f, want in (({"port": "80"}, "between 1024"), ({"port": "5961"}, "NDI uses"), ({"port": "9101"}, "other PiNDIs"),
+                ({"port": "9800", "from": "nobody"}, "must look like"), ({"port": "9800", "program": "3"}, "Invalid")):
+    got = tally(**f)
+    expect("tally with %s: %s %s" % ((f,) + got), got[0] == "err" and want in got[1])
+req("POST", "/output", {"csrf": csrf, "n": "1", "enabled": "1", "stream": "srt://:9800"})
+got = flash(req("GET", "/")[2])
+expect("a stream on the tally's port: %s %s" % got, got[0] == "err" and "tally" in got[1])
+for a, want in (("3", "ok"), ("70000", "err")):
+    req("POST", "/outgoing", {"csrf": csrf, "device": "/dev/v4l/by-id/usb-Test", "name": "CAM", "tally": a})
+    got = flash(req("GET", "/")[2])
+    expect("an input's tally address %s: %s %s" % ((a,) + got), got[0] == want)
+expect("the address is saved", 'PINDI_IN1_TALLY="3"' in open("/etc/default/pindi").read())
+
+
+def light(**pins):
+    """Send input 1's form with these tally light fields: the message."""
+    req("POST", "/outgoing", dict({"csrf": csrf, "device": "/dev/v4l/by-id/usb-Test", "name": "CAM"}, **pins))
+    return flash(req("GET", "/")[2])
+
+
+if os.environ.get("PINDI_TEST_PC"):
+    expect("a PC: no tally light fields", "led_red" not in page)
+else:
+    got = light(led_red="17", led_green="27", led_blue="22", led_common="anode")
+    env = open("/etc/default/pindi").read()
+    expect("the tally light is saved: %s %s" % got, got[0] == "ok" and 'PINDI_IN1_LED_RED="17"' in env and
+           'PINDI_IN1_LED_BLUE="22"' in env and 'PINDI_IN1_LED_COMMON="anode"' in env)
+    expect("and shown", '<option value="17" selected>GPIO 17 (pin 11)' in req("GET", "/")[2])
+    for pins, want in (({"led_red": "17", "led_green": "17"}, "its own GPIO"), ({"led_red": "2"}, "Invalid tally"),
+                       ({"led_blue": "26"}, "already uses GPIO 26")):
+        got = light(**pins)
+        expect("a tally light with %s: %s %s" % ((pins,) + got), got[0] == "err" and want in got[1])
+    light(led_red="18")
+    req("POST", "/csi", {"csrf": csrf, "cam1": "2", "audio": "CAM1"})
+    got = flash(req("GET", "/")[2])
+    expect("HDMI audio on the light's pin: %s %s" % got, got[0] == "err" and "GPIO 18" in got[1])
+    light()
+    req("POST", "/csi", {"csrf": csrf, "cam1": "2", "audio": "CAM1"})
+    got = light(led_red="18")
+    expect("a light on HDMI audio's pin: %s %s" % got, got[0] == "err" and "I2S" in got[1])
 st, h, _ = req("POST", "/output", {"csrf": "wrong", "n": "1"})
 kind, text = flash(req("GET", "/")[2])
 expect("a form without the right CSRF token does nothing: %d %s %s %s" % (st, h.get("location"), kind, text),

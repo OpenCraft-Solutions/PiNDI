@@ -343,7 +343,7 @@ if ! id pindi-media >/dev/null 2>&1; then
     useradd --system --user-group --home-dir /var/lib/pindi-media --no-create-home \
         --shell /usr/sbin/nologin pindi-media
 fi
-for g in video audio render; do
+for g in video audio render gpio; do # (gpio: the tally light)
     if getent group "$g" >/dev/null; then usermod -aG "$g" pindi-media; fi
 done
 

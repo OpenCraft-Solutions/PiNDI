@@ -1,6 +1,6 @@
 /* Sender test without a capture device: the decode workers (worker_frame) turn captured frames into this device's
  * own display picture (the local feed) and NDI's, and publish them in order. Raw UYVY and YUYV, MJPEG at 4:2:2 and
- * 4:2:0, damaged frames, frames nobody takes, and a black picture.
+ * 4:2:0, damaged frames, frames nobody takes, and a black picture. Then the tally: TSL UMD messages, and from fake switchers over NDI, UDP and TCP.
  * Every module is included here, as one unit, so the test can reach the sender's internal (static) parts: a new
  * module goes in this list too. */
 #define main sender_main
@@ -42,8 +42,11 @@
 #include "../agent/sender/srt_send.c"
 #include "../agent/sender/srt_url.c"
 #include "../agent/sender/status.c"
+#include "../agent/sender/tally.c"
+#include "../agent/sender/tally_net.c"
 #include "../agent/sender/thumb.c"
 #include "../agent/sender/ts_mux.c"
+#include "../agent/sender/tsl.c"
 #include "../agent/sender/worker.c"
 #include "../agent/sender/worker_mjpeg.c"
 #include "../agent/sender/worker_publish.c"
@@ -223,11 +226,196 @@ static void test_mjpeg(void)
     tjFree(g);
 }
 
+/* TSL UMD: what the messages say, one letter per display: address, then P(rogram), V (preview) or - . */
+static char told[256];
+static void tell(void *ctx, int address, int tally)
+{
+    (void)ctx;
+    size_t k = strlen(told);
+    snprintf(told + k, sizeof told - k, "%d%c ", address, "-VP"[tally]);
+}
+
+static const char *datagram(const void *p, size_t n, int v31_program)
+{
+    static struct tsl t;
+    t = (struct tsl){ .fn = tell, .v31_program = v31_program };
+    told[0] = 0;
+    tsl_datagram(&t, p, n);
+    return told;
+}
+
+/* As a TCP stream, in pieces of this size. */
+static const char *stream(const void *p, size_t n, size_t piece)
+{
+    static struct tsl t;
+    t = (struct tsl){ .fn = tell, .v31_program = 2 };
+    told[0] = 0;
+    for (size_t i = 0; i < n; i += piece)
+        tsl_stream(&t, (const uint8_t *)p + i, n - i < piece ? n - i : piece);
+    return told;
+}
+
+#define V31(a, c) a c "CAM 1           "
+#define V4(a, c, l) V31(a, c) "\x10\x02" l "\x00"
+#define SAYS(want, got) CHECK(!strcmp(got, want), "TSL: %s: \"%s\"", #got, told)
+static void test_tsl(void)
+{
+    static const char p[] = V31("\x83", "\x32"), v[] = V31("\x83", "\x31"), two[] = V31("\x83", "\x30") V31("\x84", "\x33"),
+        v4[] = V4("\x83", "\x30", "\x10") V4("\x84", "\x30", "\x02") V4("\x85", "\x30", "\x0c"),
+        a126[] = V31("\xfe", "\x02"), cmd[] = V31("\x83", "\x72"),
+        /* V5.0: screen 0, display 3 red right lamp "CAM", display 254 green text lamp, no name */
+        v5[] = "\x13\x00\x00\x00\x00\x00" "\x03\x00\xc1\x00\x03\x00" "CAM" "\xfe\x00\xc8\x00\x00\x00",
+        w5[] = "\xfe\x02\x13\x00\x00\x00\x00\x00" "\x03\x00\xc1\x00\x03\x00" "CAM" "\xfe\xfe\x00\xc8\x00\x00\x00",
+        all[] = "\x0a\x00\x00\x00\x00\x00" "\xff\xff\x30\x00\x00\x00",
+        /* one display with a 4-letter name: 18 bytes with the wrapping, as a V3.1 message */
+        w18[] = "\xfe\x02\x0e\x00\x00\x00\x00\x00" "\x03\x00\x01\x00\x04\x00" "CAM1",
+        bad5[] = "\x0a\x00\x00\x00\x00\x00" "\x03\x00\x01\x00\xff\xff";
+#define N(x) x, sizeof x - 1
+    SAYS("3P ", datagram(N(p), 2));
+    SAYS("3V ", datagram(N(v), 2));
+    SAYS("3V ", datagram(N(p), 1));
+    SAYS("3P ", datagram(N(v), 1));
+    SAYS("3- 4P ", datagram(N(two), 2));
+    SAYS("3P 4V 5P ", datagram(N(v4), 2));
+    SAYS("126P ", datagram(N(a126), 2));
+    SAYS("", datagram(N(cmd), 2));
+    SAYS("", datagram(p, 17, 2));
+    SAYS("3P 254V ", datagram(N(v5), 2));
+    SAYS("3P 254V ", datagram(N(w5), 2));
+    SAYS("65535P ", datagram(N(all), 2));
+    SAYS("3P ", datagram(N(bad5), 2));
+    static char x18[18];
+    memcpy(x18, w18, 18);
+    SAYS("3P ", datagram(x18, 18, 2));
+    SAYS("3- 4P ", stream(N(two), 1));
+    SAYS("3- 4P ", stream(N(two), 100));
+    SAYS("3P 4V 5P ", stream(N(v4), 100));
+    SAYS("3P 254V ", stream(N(w5), 1));
+    SAYS("3P 254V ", stream(N(w5), 7));
+    stream(N(v4), 1); /* the plain part is told first, then its colours */
+    CHECK(strstr(told, "3P ") && strstr(told, "4V ") && strstr(told, "5P "), "TSL: V4.0 byte by byte: \"%s\"", told);
+    static struct tsl t;
+    t = (struct tsl){ .fn = tell, .v31_program = 2 };
+    unsigned seed = 1;
+    for (int i = 0; i < 200000; i++) { /* noise, with many DLEs: only that it survives */
+        uint8_t r[80];
+        size_t n = (size_t)(rand_r(&seed) % (int)sizeof r);
+        for (size_t k = 0; k < n; k++)
+            r[k] = rand_r(&seed) % 5 ? (uint8_t)rand_r(&seed) : rand_r(&seed) % 2 ? DLE : STX;
+        told[0] = 0;
+        if (i % 2)
+            tsl_stream(&t, r, n);
+        else
+            tsl_datagram(&t, r, n);
+    }
+    CHECK(true, "TSL: 200000 pieces of noise");
+}
+
+/* A switcher (fake) that changes the tally while the thread waits for it. */
+static int fake_prog, fake_prev, fake_conns;
+static bool fake_tally(NDIlib_send_instance_t s, NDIlib_tally_t *t, uint32_t ms)
+{
+    (void)s;
+    for (uint32_t i = 0; i < ms; i++) {
+        if (t->on_program != !!LOAD(fake_prog) || t->on_preview != !!LOAD(fake_prev)) {
+            t->on_program = LOAD(fake_prog);
+            t->on_preview = LOAD(fake_prev);
+            return true;
+        }
+        usleep(1000);
+    }
+    return false;
+}
+static int fake_connections(NDIlib_send_instance_t s, uint32_t ms) { (void)s; (void)ms; return LOAD(fake_conns); }
+
+static int tally_after(int ms)
+{
+    usleep(ms * 1000);
+    return LOAD(in.tally);
+}
+
+static void test_tally(void)
+{
+    CHECK(led_colour(TALLY_PROGRAM, false) == LED_RED && led_colour(TALLY_PREVIEW, true) == LED_GREEN &&
+              led_colour(TALLY_NONE, false) == LED_BLUE && led_colour(TALLY_NONE, true) == -1,
+          "tally light: red on air, green on preview, blue without a picture, else off");
+    memset(&in, 0, sizeof in);
+    in.n = 1;
+    pthread_mutex_init(&in.lock, NULL);
+    setenv("PINDI_IN1_LED_RED", "17", 1);
+    setenv("PINDI_IN1_LED_GREEN", "99", 1);
+    setenv("PINDI_IN1_LED_COMMON", "anode", 1);
+    setenv("PINDI_IN1_TALLY", "3", 1);
+    tally_settings(&in);
+    CHECK(in.led_pin[0] == 17 && in.led_pin[1] == -1 && in.led_pin[2] == -1 && in.led_anode && in.tally_address == 3,
+          "tally light: settings, a wrong pin left out");
+    in.led_pin[0] = -1; /* no pins are touched here */
+    static NDIlib_v6 fake;
+    fake.send_get_tally = fake_tally;
+    fake.send_get_no_connections = fake_connections;
+    ndi = &fake;
+    in.send = (NDIlib_send_instance_t)&fake;
+    STORE(fake_conns, 1);
+    pthread_t thr;
+    pthread_create(&thr, NULL, tally_thread, &in);
+    CHECK(tally_after(50) == TALLY_NONE, "tally: none");
+    STORE(fake_prev, 1);
+    CHECK(tally_after(60) == TALLY_PREVIEW, "tally: preview, at once");
+    STORE(fake_prog, 1);
+    CHECK(tally_after(60) == TALLY_PROGRAM, "tally: on air, at once");
+    STORE(fake_conns, 0);
+    CHECK(tally_after(400) == TALLY_NONE, "tally: none once the switcher is gone");
+
+    /* A switcher on the network: a free port, over UDP, then TCP. */
+    struct sockaddr_in a = { .sin_family = AF_INET, .sin_addr.s_addr = htonl(INADDR_LOOPBACK) };
+    socklen_t al = sizeof a;
+    int probe = socket(AF_INET, SOCK_DGRAM, 0), u = socket(AF_INET, SOCK_DGRAM, 0), c = socket(AF_INET, SOCK_STREAM, 0);
+    char port[8];
+    if (bind(probe, (struct sockaddr *)&a, al) || getsockname(probe, (struct sockaddr *)&a, &al))
+        a.sin_port = 0;
+    snprintf(port, sizeof port, "%d", ntohs(a.sin_port));
+    setenv("PINDI_TALLY_PORT", port, 1);
+    CHECK(!tally_net_start(&in, 1) && strstr(in.tally_why, "something else uses its port"), "tally port taken: %s",
+          in.tally_why);
+    close(probe);
+    setenv("PINDI_TALLY_FROM", "192.0.2.1", 1);
+    CHECK(tally_net_start(&in, 1), "tally from the network: on");
+    sendto(u, V31("\x83", "\x32"), 18, 0, (struct sockaddr *)&a, al);
+    CHECK(tally_after(100) == TALLY_NONE, "another sender than the switcher set up: ignored");
+    running = 0;
+    tally_net_stop();
+    pthread_join(thr, NULL);
+    running = 1;
+    unsetenv("PINDI_TALLY_FROM");
+    tally_net_start(&in, 1);
+    pthread_create(&thr, NULL, tally_thread, &in);
+    sendto(u, V31("\x84", "\x32"), 18, 0, (struct sockaddr *)&a, al);
+    CHECK(tally_after(60) == TALLY_NONE, "UDP: another address: ignored");
+    sendto(u, V31("\x83", "\x32"), 18, 0, (struct sockaddr *)&a, al);
+    CHECK(tally_after(60) == TALLY_PROGRAM, "UDP: on air, at once");
+    sendto(u, V31("\x83", "\x30"), 18, 0, (struct sockaddr *)&a, al);
+    CHECK(tally_after(60) == TALLY_NONE, "UDP: off");
+    if (connect(c, (struct sockaddr *)&a, al) || send(c, V31("\x83", "\x31"), 18, 0) != 18)
+        perror("tcp");
+    CHECK(tally_after(60) == TALLY_PREVIEW, "TCP: preview, at once");
+    close(c);
+    CHECK(tally_after(60) == TALLY_PREVIEW, "TCP: kept once the connection is closed");
+    STORE(fake_conns, 1);
+    CHECK(tally_after(400) == TALLY_PROGRAM, "on air over NDI wins over preview from the network");
+    close(u);
+    running = 0;
+    tally_net_stop();
+    pthread_join(thr, NULL);
+    ndi = NULL;
+}
+
 int main(void)
 {
     setvbuf(stdout, NULL, _IOLBF, 0);
     test_raw();
     test_mjpeg();
+    test_tsl();
+    test_tally(); /* the last: it stops the sender's threads */
     printf("%s: %d failure%s\n", fails ? "FAILED" : "PASSED", fails, fails == 1 ? "" : "s");
     return fails != 0;
 }

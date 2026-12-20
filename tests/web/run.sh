@@ -27,9 +27,12 @@ echo 'admin:Test-pass-1' | chpasswd
 id pindi-web >/dev/null 2>&1 || useradd --system --user-group --no-create-home pindi-web
 getent group pindi-media >/dev/null || groupadd pindi-media
 printf 'auth required pam_unix.so\naccount required pam_unix.so\n' > /etc/pam.d/pindi-web
+rm -rf /var/lib/pindi/guard # the run before's verified settings: a fresh device
 mkdir -p /etc/pindi /usr/share/pindi /run/pindi /etc/systemd/network
 cp "$AGENT/pindi.conf" /usr/share/pindi/pindi.conf
 cp "$AGENT/pindi.conf" /etc/default/pindi
+printf 'PINDI_IN1_DEVICE="/dev/v4l/by-id/usb-Test"\nPINDI_IN2_DEVICE="/dev/v4l/by-id/usb-Two"\nPINDI_IN2_LED_RED="26"\n' \
+    >> /etc/default/pindi # two inputs, unplugged
 tr -d '\r\n' < "$AGENT/VERSION" > /usr/share/pindi/version
 # What the player reports: two outputs, one playing, and the NDI sources it sees.
 printf '1\tHDMI-A-1\tconnected\t1920x1080@60\n2\tHDMI-A-2\tconnected\t\n' > /run/pindi/outputs

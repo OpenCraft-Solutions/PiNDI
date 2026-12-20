@@ -7,6 +7,7 @@
 #include "ndi_send.h"
 #include "srt.h"
 #include "status.h"
+#include "tally.h"
 
 /* Deflicker's status: how much it evens out. */
 static void cap_deflicker_status(struct cap *s, float df_peak, int df_frames)
@@ -26,9 +27,6 @@ static void cap_status_line(struct cap *s, char *st, size_t n, double secs, int 
 {
     struct input *in = s->in;
     bool local = s->local;
-    NDIlib_tally_t tally = { 0 };
-    if (s->conns)
-        ndi->send_get_tally(s->send, &tally, 0); /* a switcher (vMix, TriCaster...) has it on program/preview */
     if (s->why) {
         snprintf(st, n, "%s%s", s->why, local ? " (shown on this device)" : "");
     } else if (s->pl.rtp) {
@@ -41,9 +39,8 @@ static void cap_status_line(struct cap *s, char *st, size_t n, double secs, int 
     } else if (in->hx && ndi_eval_over) {
         snprintf(st, n, "NDI|HX video stopped: 30-minute limit of the NDI Advanced SDK evaluation (sound goes on)");
     } else if (s->conns) {
-        snprintf(st, n, "sending (%d receiver%s, %.0f fps over NDI)%s%s", s->conns, s->conns == 1 ? "" : "s",
-                 sent / secs, local ? ", also shown on this device" : "",
-                 tally.on_program ? " - ON AIR" : tally.on_preview ? " - on preview" : "");
+        snprintf(st, n, "sending (%d receiver%s, %.0f fps over NDI)%s", s->conns, s->conns == 1 ? "" : "s",
+                 sent / secs, local ? ", also shown on this device" : "");
     } else if (s->offered) {
         st[0] = 0; /* the offer's line below says it all */
     } else if (local) {
@@ -57,6 +54,10 @@ static void cap_status_line(struct cap *s, char *st, size_t n, double secs, int 
                  s->offered, s->offered == 1 ? "" : "s", alt_sent / secs,
                  !k && local ? ", also shown on this device" : "");
     }
+    s->tally = LOAD(in->tally); /* a switcher (vMix, TriCaster...) has it on program/preview */
+    size_t k = strlen(st);
+    snprintf(st + k, n - k, "%s",
+             s->tally == TALLY_PROGRAM ? " - ON AIR" : s->tally == TALLY_PREVIEW ? " - on preview" : "");
 }
 
 void cap_status(struct cap *s, uint64_t now)
@@ -77,7 +78,7 @@ void cap_status(struct cap *s, uint64_t now)
     if (pl->df)
         cap_deflicker_status(s, df_peak, df_frames);
     double secs = (now - s->t0) / 1000.0;
-    char st[160];
+    char st[200];
     cap_status_line(s, st, sizeof st, secs, sent, alt_sent);
     status(s->in, st, s->mode_desc, frames / secs, s->cam / secs, damaged);
     if (s->csi.sd >= 0) /* for the audio thread's status */

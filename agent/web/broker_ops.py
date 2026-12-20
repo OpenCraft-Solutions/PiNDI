@@ -5,6 +5,7 @@ import time
 
 from .act_mixer import act_mixer, act_mixer_set
 from .act_outgoing import act_outgoing
+from .act_tally import act_tally
 from .act_output import act_output
 from .act_wifi import act_wifi
 from .api import act_api_token, api_post, api_token, API_TOKEN_FILE, API_TOKEN_NOTE
@@ -139,6 +140,7 @@ def _network_revert(s):
 
 ACTIONS = {
     "/output": lambda s, f: act_output(f), "/outgoing": lambda s, f: act_outgoing(f),
+    "/tally": lambda s, f: act_tally(f),
     "/csi": lambda s, f: act_csi(f), "/network": lambda s, f: act_network(f), "/wifi": lambda s, f: act_wifi(f),
     "/network/confirm": lambda s, f: _network_confirm(s), "/network/revert": lambda s, f: _network_revert(s),
     "/password": act_password, "/device": lambda s, f: act_device(f), "/restore": lambda s, f: act_restore(f),
