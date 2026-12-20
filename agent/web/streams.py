@@ -6,6 +6,7 @@ import urllib.parse
 from .choices import OFFER_PORTS
 from .inputs import configured_inputs
 from .output_settings import out_setting
+from .tally import tsl_port
 from .util import valid_name
 
 
@@ -119,6 +120,8 @@ def port_clash(env, n, stream, source_ip):
         return None
     if mine & OFFER_PORTS:
         return "Ports 9101-9108 carry this device's streams to other PiNDIs: use another port."
+    if tsl_port(env) in mine:
+        return "The tally from a switcher comes in on this port: use another port."
     for m in range(1, 9):
         if m == n or out_setting(env, m, "ENABLED") == "0" or not out_setting(env, m, "STREAM"):
             continue

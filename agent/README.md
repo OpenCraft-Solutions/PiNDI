@@ -442,7 +442,7 @@ When a switcher (vMix, TriCaster, ...) has the stream on program, the web
 interface shows it **ON AIR** (or "on preview").
 
 **Tally light**: an RGB LED on the Pi's GPIO pins shows the same at the camera.
-Choose its pins under **Tally light (RGB LED)** in the input's settings; each
+Choose its pins under **Tally and light (RGB LED)** in the input's settings; each
 input can have its own.
 
 | LED | Meaning |
@@ -458,9 +458,32 @@ its GPIO pin, and the common leg (the longest) to ground, or to 3.3 V (never
 need a transistor or driver board. Saving the settings lights red, green and
 blue in turn, to check the wiring. GPIO 0-3, 14 and 15 aren't offered (HATs, I2C
 and the serial port use them), and 18-20 not while they carry a bridge's audio.
-The tally comes over NDI, from the PiNDI mixer too; H.264 RTP and SRT streams
-have none. In `/etc/default/pindi`: `PINDI_IN<n>_LED_RED`, `_LED_GREEN`,
+In `/etc/default/pindi`: `PINDI_IN<n>_LED_RED`, `_LED_GREEN`,
 `_LED_BLUE` (GPIO numbers) and `PINDI_IN<n>_LED_COMMON=anode`.
+
+**Tally from a switcher**: NDI carries the tally itself, from the PiNDI mixer
+too. Any other switcher can send it as **TSL UMD**, the standard tally protocol,
+and then it also works for inputs sent as H.264 RTP or SRT. On the Inputs tab,
+under Outgoing streams, **Tally from a switcher**: choose a port (the standard
+has none of its own), and preferably the switcher's IP address, because TSL has
+no password. Point the switcher's TSL output at this device and that port, and
+give each input its **tally address**, the number the switcher uses for it.
+
+- Versions 3.1, 4.0 and 5.0, over UDP and TCP, all on that one port; PiNDI tells
+  them apart. In 4.0 and 5.0 red is on air, green is preview and amber is both
+  (shown as on air). 5.0's screen number isn't used.
+- TSL 3.1 has two lamps and doesn't say which is which. PiNDI takes tally 2 as
+  on air and tally 1 as preview (as Ross and Tally Arbiter do); change it if
+  they are swapped (Viz Mosart).
+- The tally stays as it is until the switcher sends another, also if the
+  switcher is switched off: many only send changes. After the settings are
+  saved it is empty until the switcher's next message.
+- Switchers without TSL (ATEM, OBS, vMix, ...) can use a program such as Tally
+  Arbiter or Bitfocus Companion on a computer, which sends it for them.
+- With NDI and TSL both, an input is on air if either says so.
+
+In `/etc/default/pindi`: `PINDI_TALLY_PORT`, `PINDI_TALLY_FROM`,
+`PINDI_TALLY_PROGRAM` and `PINDI_IN<n>_TALLY`.
 
 Inputs are USB (UVC) capture devices (MJPEG, YUYV or UYVY) and HDMI-to-CSI-2
 bridges on a camera connector.

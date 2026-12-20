@@ -7,7 +7,7 @@ from .boot_config import boot_config_text, write_boot_config
 from .config import CONFIG_TXT
 from .env import read_env, write_env
 from .guard_store import guard_lock, read_card
-from .led import I2S_PINS, led_pins
+from .tally import I2S_PINS, led_pins
 from .util import IS_PI, later, log, MODEL, read_text, run
 
 

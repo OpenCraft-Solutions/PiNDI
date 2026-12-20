@@ -211,6 +211,29 @@ got = deck(mine, deck_1500_3005_default="1")
 expect("back to the default layout: %s %s %s" % got, got[0] == "ok" and got[2] == "")
 
 
+def tally(**f):
+    req("POST", "/tally", dict({"csrf": csrf}, **f))
+    return flash(req("GET", "/")[2])
+
+
+got = tally(port="9800", program="1", **{"from": "10.0.0.7"})
+env = open("/etc/default/pindi").read()
+expect("tally from a switcher is saved: %s %s" % got, got[0] == "ok" and 'PINDI_TALLY_PORT="9800"' in env and
+       'PINDI_TALLY_FROM="10.0.0.7"' in env and 'PINDI_TALLY_PROGRAM="1"' in env and "port 9800" in req("GET", "/")[2])
+for f, want in (({"port": "80"}, "between 1024"), ({"port": "5961"}, "NDI uses"), ({"port": "9101"}, "other PiNDIs"),
+                ({"port": "9800", "from": "nobody"}, "must look like"), ({"port": "9800", "program": "3"}, "Invalid")):
+    got = tally(**f)
+    expect("tally with %s: %s %s" % ((f,) + got), got[0] == "err" and want in got[1])
+req("POST", "/output", {"csrf": csrf, "n": "1", "enabled": "1", "stream": "srt://:9800"})
+got = flash(req("GET", "/")[2])
+expect("a stream on the tally's port: %s %s" % got, got[0] == "err" and "tally" in got[1])
+for a, want in (("3", "ok"), ("70000", "err")):
+    req("POST", "/outgoing", {"csrf": csrf, "device": "/dev/v4l/by-id/usb-Test", "name": "CAM", "tally": a})
+    got = flash(req("GET", "/")[2])
+    expect("an input's tally address %s: %s %s" % ((a,) + got), got[0] == want)
+expect("the address is saved", 'PINDI_IN1_TALLY="3"' in open("/etc/default/pindi").read())
+
+
 def light(**pins):
     """Send input 1's form with these tally light fields: the message."""
     req("POST", "/outgoing", dict({"csrf": csrf, "device": "/dev/v4l/by-id/usb-Test", "name": "CAM"}, **pins))

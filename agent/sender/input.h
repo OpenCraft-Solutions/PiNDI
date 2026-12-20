@@ -49,10 +49,15 @@ struct input {
     char picture[256];     /* status line: camera settings and deflicker (lock) */
     uint64_t frame_ms;     /* when the device last gave a frame (LOAD/STORE) */
     int tally;             /* TALLY_*: what a switcher does with it (LOAD/STORE; tally_thread) */
+    int tally_said[2];     /* the same from each source, TALLY_FROM_* (tally_lock) */
+    int tally_address;     /* PINDI_IN<n>_TALLY: its address in TSL UMD tally (tally_net.c), -1 = none */
+    pthread_mutex_t tally_lock;
+    uint64_t tally_start;  /* when the light was ready, 0 = not yet (tally_lock) */
+    int led_shown;         /* the colour lit, -1 = none (tally_lock) */
     int led_pin[3];        /* PINDI_IN<n>_LED_RED, _GREEN, _BLUE: the tally light's GPIOs, -1 = none */
     bool led_anode;        /* PINDI_IN<n>_LED_COMMON=anode: lit when the pin is low */
-    int led_fd[3];         /* the pins, -1 = not open (tally_thread) */
-    char led[96];          /* what is wrong with the tally light (lock) */
+    int led_fd[3];         /* the pins, -1 = not open */
+    char tally_why[96];    /* what is wrong with the tally or its light (lock) */
 };
 
 #endif

@@ -6,7 +6,7 @@ from .capture import capture_modes, stable_path
 from .config import RUN_DIR
 from .csi import csi_bridge, csi_connector, CSI_RECEIVERS
 from .env import read_env
-from .led import led_of
+from .tally import led_of
 from .util import read_kv, read_text
 
 
@@ -55,7 +55,7 @@ def configured_inputs(env):
     for key, val in env.items():
         m = re.match(r"^PINDI_IN(\d+)_(DEVICE|ENABLED|NAME|MODE|AUDIO|AUDIO_SYNC|CODEC|RANGE|RTP_DEST|SRT_URL|KBPS|"
                      r"ANTIFLICKER|SHUTTER|DEFLICKER|DEFLICKER_STRENGTH|RECORD|OFFER_SRT|"
-                     r"LED_RED|LED_GREEN|LED_BLUE|LED_COMMON)$", key)
+                     r"LED_RED|LED_GREEN|LED_BLUE|LED_COMMON|TALLY)$", key)
         if m:
             slots.setdefault(int(m.group(1)), {})[m.group(2)] = val
     return {n: s for n, s in slots.items() if s.get("DEVICE")}
@@ -78,7 +78,8 @@ def inputs():
                         antiflicker=s.get("ANTIFLICKER", ""), shutter=s.get("SHUTTER", ""),
                         deflicker=s.get("DEFLICKER", "off"),
                         deflicker_strength=s.get("DEFLICKER_STRENGTH", "normal"),
-                        offer_srt=s.get("OFFER_SRT", "") != "off", led=led_of(s)))
+                        offer_srt=s.get("OFFER_SRT", "") != "off", led=led_of(s),
+                        tally=s.get("TALLY", "")))
     for dev, slot in by_dev.items():
         s = conf[slot]
         cam = ""
@@ -94,7 +95,8 @@ def inputs():
                     "antiflicker": s.get("ANTIFLICKER", ""), "shutter": s.get("SHUTTER", ""),
                     "deflicker": s.get("DEFLICKER", "off"),
                     "deflicker_strength": s.get("DEFLICKER_STRENGTH", "normal"),
-                    "offer_srt": s.get("OFFER_SRT", "") != "off", "led": led_of(s)})
+                    "offer_srt": s.get("OFFER_SRT", "") != "off", "led": led_of(s),
+                    "tally": s.get("TALLY", "")})
     for i in out:
         st = read_kv("%s/in%d.status" % (RUN_DIR, i["slot"])) if i["slot"] else {}
         i["state"] = st.get("state", "") if i["enabled"] else "off"
@@ -105,6 +107,6 @@ def inputs():
         i["cam_fps"] = st.get("cam_fps", "")
         i["damaged"] = st.get("damaged", "0")
         i["audio"] = st.get("audio", "") if i["enabled"] else ""
-        i["led_problem"] = st.get("led", "") if i["enabled"] else ""
+        i["tally_problem"] = st.get("tally", "") if i["enabled"] else ""
         i["picture"] = st.get("picture", "") if i["enabled"] else ""
     return out

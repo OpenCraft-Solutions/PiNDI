@@ -8,8 +8,9 @@
  *   off    ready, not in use
  * At the start red, green and blue light up in turn: shows that the LED is wired as it is set up.
  *
- * NDI's library wakes the thread when the tally changes, so the light follows at once. RTP and SRT carry no tally:
- * their light is only ever blue. The pins are driven through the kernel's GPIO character device. */
+ * The tally comes over NDI, whose library wakes the thread when it changes, and from a switcher that sends TSL UMD
+ * (tally_net.c), also for RTP and SRT, which carry none. The light follows at once.
+ * The pins are driven through the kernel's GPIO character device. */
 #include "tally.h"
 #include "input.h"
 #include "local_feed.h"
@@ -30,14 +31,20 @@ void tally_settings(struct input *in)
         in->led_pin[c] = *v && !*end && pin >= 0 && pin <= 27 ? (int)pin : -1;
         in->led_fd[c] = -1;
     }
+    in->led_shown = -1;
     in->led_anode = !strcasecmp(icfg(in->n, "LED_COMMON", "cathode"), "anode");
+    const char *a = icfg(in->n, "TALLY", "");
+    char *end;
+    long address = strtol(a, &end, 10);
+    in->tally_address = *a && !*end && address >= 0 && address < 0xffff ? (int)address : -1;
+    pthread_mutex_init(&in->tally_lock, NULL);
 }
 
-static void led_problem(struct input *in, const char *why)
+void tally_problem(struct input *in, const char *why)
 {
-    LOG("input %d: tally light: %s", in->n, why);
+    LOG("input %d: tally: %s", in->n, why);
     pthread_mutex_lock(&in->lock);
-    snprintf(in->led, sizeof in->led, "%s", why);
+    snprintf(in->tally_why, sizeof in->tally_why, "%s", why);
     pthread_mutex_unlock(&in->lock);
 }
 
@@ -61,7 +68,7 @@ static int led_chip(struct input *in)
                     return fd;
         close(fd);
     }
-    led_problem(in, denied ? "no permission to use the GPIO pins" : "this device has no GPIO pins");
+    tally_problem(in, denied ? "light: no permission to use the GPIO pins" : "light: this device has no GPIO pins");
     return -1;
 }
 
@@ -85,9 +92,9 @@ static void led_open(struct input *in)
         snprintf(rq.consumer, sizeof rq.consumer, "pindi tally %d", in->n);
         if (ioctl(chip, GPIO_V2_GET_LINE_IOCTL, &rq) || rq.fd < 0) {
             char why[96];
-            snprintf(why, sizeof why, "GPIO %d (%s): %s", in->led_pin[c], colours[c],
+            snprintf(why, sizeof why, "light: GPIO %d (%s): %s", in->led_pin[c], colours[c],
                      errno == EBUSY ? "something else uses this pin" : strerror(errno));
-            led_problem(in, why);
+            tally_problem(in, why);
             continue;
         }
         in->led_fd[c] = rq.fd;
@@ -106,6 +113,7 @@ static void led_show(struct input *in, int colour)
             struct gpio_v2_line_values v = { .bits = pass, .mask = 1 };
             ioctl(in->led_fd[c], GPIO_V2_LINE_SET_VALUES_IOCTL, &v);
         }
+    in->led_shown = colour;
 }
 
 static int led_colour(int tally, bool picture)
@@ -124,14 +132,42 @@ static void led_test(struct input *in)
     led_show(in, -1);
 }
 
+/* What one source says of this input; on air if any does. The light follows at once. */
+void tally_set(struct input *in, int source, int tally)
+{
+    pthread_mutex_lock(&in->tally_lock);
+    in->tally_said[source] = tally;
+    int all = TALLY_NONE;
+    for (int i = 0; i < TALLY_SOURCES; i++)
+        if (in->tally_said[i] > all)
+            all = in->tally_said[i];
+    STORE(in->tally, all);
+    if (in->tally_start) {
+        uint64_t frame = LOAD(in->frame_ms);
+        if (frame < in->tally_start) /* none yet: the device gets a moment to start */
+            frame = in->tally_start;
+        int colour = led_colour(all, now_ms() < frame + NO_PICTURE_MS);
+        if (colour != in->led_shown)
+            led_show(in, colour);
+    }
+    pthread_mutex_unlock(&in->tally_lock);
+}
+
+static void tally_ready(struct input *in, uint64_t since)
+{
+    pthread_mutex_lock(&in->tally_lock);
+    in->tally_start = since;
+    pthread_mutex_unlock(&in->tally_lock);
+}
+
+/* The light's thread, and the one that waits for NDI's tally. */
 void *tally_thread(void *arg)
 {
     struct input *in = arg;
     NDIlib_tally_t t = { 0 };
-    int shown = -1;
     led_open(in);
     led_test(in);
-    uint64_t start = now_ms();
+    tally_ready(in, now_ms());
     while (running) {
         uint64_t t0 = now_ms();
         int tally = TALLY_NONE;
@@ -140,17 +176,11 @@ void *tally_thread(void *arg)
             if (ndi->send_get_no_connections(in->send, 0) > 0)
                 tally = t.on_program ? TALLY_PROGRAM : t.on_preview ? TALLY_PREVIEW : TALLY_NONE;
         }
-        uint64_t now = now_ms(), frame = LOAD(in->frame_ms);
-        if (frame < start) /* none yet: the device gets a moment to start */
-            frame = start;
-        STORE(in->tally, tally);
-        int colour = led_colour(tally, now < frame + NO_PICTURE_MS);
-        if (colour != shown)
-            led_show(in, colour);
-        shown = colour;
-        if (now - t0 < 10) /* it didn't wait */
+        tally_set(in, TALLY_FROM_NDI, tally);
+        if (now_ms() - t0 < 10) /* it didn't wait */
             usleep(in->send ? 10000 : 250000);
     }
+    tally_ready(in, 0);
     led_show(in, -1);
     for (int c = 0; c < LED_COLOURS; c++)
         if (in->led_fd[c] >= 0)

@@ -3,8 +3,8 @@ import re
 
 from .input_capture_fields import capture_fields
 from .input_stream_fields import watch_line
-from .led import led_fields
 from .output_settings import default_in_stream
+from .tally import tally_fields
 from .util import esc
 
 
@@ -43,8 +43,8 @@ def input_card(i, slot, hidden, sending):
         live += " &middot; audio: %s" % esc(i["audio"])
     if i["picture"]:
         live += " &middot; %s" % esc(i["picture"])
-    if i["led_problem"]:
-        live += ' &middot; <span class="warn">tally light: %s</span>' % esc(i["led_problem"])
+    if i["tally_problem"]:
+        live += ' &middot; <span class="warn">tally: %s</span>' % esc(i["tally_problem"])
     k = "in%d." % slot
     remove = ('<button class="secondary" name="remove" value="1">Forget this device</button>'
               if not i["present"] else "")
@@ -71,4 +71,4 @@ def input_card(i, slot, hidden, sending):
          'every 2 s while this page is open)</span></label>' % slot if preview else "",
          esc(re.sub(r"\W+", "-", i["id"]).strip("-")), esc(i["id"]), hidden,
          esc(i["id"]), slot, " checked" if i["enabled"] else "", esc(i["name"]), esc(default_in_stream(slot)),
-         fields, led_fields(i), remove))
+         fields, tally_fields(i), remove))

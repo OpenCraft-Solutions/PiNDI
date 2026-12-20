@@ -2,6 +2,7 @@
 from .csi import camera_connectors, csi_audio, csi_audio_status, CSI_LANES, csi_status
 from .env import read_env
 from .hostname import ndi_host_name
+from .tally import tally_html
 from .util import esc
 from .widgets import more, options
 
@@ -10,7 +11,8 @@ def outgoing_card(hidden):
     """What is sent and under which name, with the camera connectors' setup folded away."""
     return ('<section class="card" id="outgoing" data-pane="inputs"><h2>Outgoing streams</h2>'
             '<p class="hint">Nothing is sent until you enable it on its input. An NDI stream appears on the '
-            'network as "%s (name)".</p>%s</section>' % (esc(ndi_host_name()), connectors_html(hidden)))
+            'network as "%s (name)".</p>%s%s</section>' % (
+                esc(ndi_host_name()), tally_html(read_env(), hidden), connectors_html(hidden)))
 
 
 def connectors_html(hidden):
