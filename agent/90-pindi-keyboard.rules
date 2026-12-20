@@ -1,0 +1,3 @@
+# PiNDI: a keyboard plugged in runs the mixer: keyboards are open to the player (pindi-media), other input devices
+# are not. See the mixer in README.md.
+SUBSYSTEM=="input", KERNEL=="event*", ENV{ID_INPUT_KEYBOARD}=="1", GROUP="pindi-media", MODE="0660"

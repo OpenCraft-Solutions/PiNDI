@@ -224,7 +224,7 @@ function sources() {
 
 const isMulticast = dest => { const a = Number(/^(\d+)\./.exec(dest || '')?.[1]); return a >= 224 && a <= 239; };
 // The port of an input's SRT address if it listens unencrypted ("srt://:9000", "srt://0.0.0.0:9000?mode=listener"),
-// else null. As srt_url() in pindi-web.py.
+// else null. As srt_url() in agent/web/streams.py.
 const srtListenPort = url => {
   const m = /^srt:\/\/@?([^:?\s]*):(\d+)(\?\S*)?$/i.exec(url || '');
   if (!m || / \(encrypted\)$/.test(url)) return null;
@@ -400,12 +400,14 @@ let latest = null; // the last "Check for updates" answer
 let repoEdited = false; // don't overwrite what is being typed
 
 function cmpVersion(a, b) {
-  const x = String(a || '').split('.').map(Number), y = String(b || '').split('.').map(Number);
+  const nums = v => String(v || '').split(/[- ]/)[0].split('.').map(Number); // of "1.9.1 (installed 2026-12-18)" too
+  const x = nums(a), y = nums(b);
   for (let i = 0; i < Math.max(x.length, y.length); i++) {
     const d = (x[i] || 0) - (y[i] || 0);
     if (d) return d;
   }
-  return 0;
+  const pre = v => /^[\d.]+-/.test(v || '') ? 1 : 0; // 2.0.0-rc1 comes before 2.0.0
+  return pre(b) - pre(a);
 }
 
 function renderUpdates() {

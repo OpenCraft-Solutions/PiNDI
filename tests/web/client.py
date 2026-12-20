@@ -1,0 +1,235 @@
+"""Drive the web interface on 127.0.0.1:PORT (tests/web/run.sh starts it): sign in, open every page, send every form
+on the dashboard as it is, use the API, back up and restore, sign out. Exits 1 on anything unexpected."""
+import html.parser
+import http.client
+import json
+import os
+import re
+import ssl
+import sys
+import time
+import urllib.parse
+
+PORT = int(sys.argv[1])
+CTX = ssl._create_unverified_context()  # the device's own self-signed certificate
+cookie = {}
+failures = []
+
+
+def req(method, path, body=None, headers=None):
+    try:
+        return request(method, path, body, headers)
+    except (OSError, http.client.HTTPException) as e:  # e.g. the connection closed: the handler failed
+        if path != "/login" or method != "GET":  # (the first ones, while the server starts)
+            expect("%s %s: %s" % (method, path, e), False)
+        raise
+
+
+def request(method, path, body=None, headers=None):
+    conn = http.client.HTTPSConnection("127.0.0.1", PORT, context=CTX, timeout=60)
+    h = dict(headers or {})
+    if cookie:
+        h["Cookie"] = "; ".join("%s=%s" % kv for kv in cookie.items())
+    if isinstance(body, dict):
+        body = urllib.parse.urlencode(body)
+        h["Content-Type"] = "application/x-www-form-urlencoded"
+    conn.request(method, path, body=body, headers=h)
+    r = conn.getresponse()
+    data = r.read().decode("utf-8", "replace")
+    for k, v in r.getheaders():
+        if k.lower() == "set-cookie":
+            name, _, val = v.split(";")[0].partition("=")
+            if val:
+                cookie[name] = val
+            else:
+                cookie.pop(name, None)
+    return r.status, dict((k.lower(), v) for k, v in r.getheaders()), data
+
+
+def expect(what, ok):
+    if not ok:
+        failures.append(what)
+        print("FAIL:", what)
+
+
+class Forms(html.parser.HTMLParser):
+    """The POST forms on a page, with the values a browser would send unchanged."""
+
+    def __init__(self):
+        super().__init__()
+        self.forms, self.cur, self.select, self.text = [], None, None, None
+
+    def handle_starttag(self, tag, a):
+        a = dict(a)
+        if tag == "form" and (a.get("method") or "").lower() == "post":
+            self.cur = [a.get("action"), []]
+            self.forms.append(self.cur)
+        elif self.cur is None or not a.get("name") and tag != "option":
+            return
+        elif tag == "input":
+            kind = (a.get("type") or "text").lower()
+            if kind == "file" or kind in ("checkbox", "radio") and "checked" not in a:
+                return
+            self.cur[1].append([a["name"], a.get("value") or ("on" if kind in ("checkbox", "radio") else "")])
+        elif tag == "select":
+            self.select = [a["name"], None, None]
+            self.cur[1].append(self.select)
+        elif tag == "option" and self.select is not None:
+            if self.select[2] is None:
+                self.select[2] = a.get("value", "")
+            if "selected" in a:
+                self.select[1] = a.get("value", "")
+        elif tag == "textarea":
+            self.text = [a["name"], ""]
+            self.cur[1].append(self.text)
+
+    def handle_data(self, d):
+        if self.text is not None:
+            self.text[1] += d
+
+    def handle_endtag(self, tag):
+        if tag == "form":
+            self.cur = None
+        elif tag == "select" and self.select is not None:
+            self.select[1] = self.select[1] if self.select[1] is not None else self.select[2] or ""
+            del self.select[2]
+            self.select = None
+        elif tag == "textarea":
+            self.text = None
+
+
+def forms(page):
+    p = Forms()
+    p.feed(page)
+    return [(action, [tuple(f) for f in fields]) for action, fields in p.forms]
+
+
+def flash(page):
+    """The message an action left (not the banner of a network change waiting to be kept)."""
+    for m in re.finditer(r'<div class="msg (ok|warn|err)">(.*?)</div>', page):
+        if "New network settings are active" not in m.group(2):
+            return m.group(1), re.sub(r"<[^>]+>", "", m.group(2))
+    return None, ""
+
+
+for _ in range(120):  # the broker makes the certificate first
+    try:
+        req("GET", "/login")
+        break
+    except OSError:
+        time.sleep(0.5)
+for path, kind in (("/style.css", "text/css"), ("/app.js", "application/javascript"),
+                   ("/mixer.js", "application/javascript"), ("/favicon.svg", "image/svg+xml")):
+    st, h, body = req("GET", path)
+    expect("%s: %d %s" % (path, st, h.get("content-type")), st == 200 and h.get("content-type", "").startswith(kind) and body)
+st, h, _ = req("GET", "/")
+expect("/ before signing in goes to /login", st in (302, 303) and h.get("location", "").endswith("/login"))
+st, _, _ = req("GET", "/api/v1/status")
+expect("the API without a token: 401", st == 401)
+st, _, body = req("POST", "/login", {"user": "admin", "password": "wrong"})
+expect("a wrong password: 401", st == 401 and "Wrong user or password" in body)
+st, h, _ = req("POST", "/login", {"user": "admin", "password": "Test-pass-1"})
+expect("signing in", st in (302, 303) and "pindi_session" in cookie)
+
+for path in ("/", "/mixer", "/logs", "/os-update", "/update", "/diagnostics"):
+    st, _, body = req("GET", path)
+    expect("%s: %d" % (path, st), st == 200 and body.strip())
+for path in ("/mixer/state", "/api/status", "/backup", "/update/log"):
+    st, h, body = req("GET", path)
+    expect("%s: %d" % (path, st), st == 200)
+    if "json" in h.get("content-type", ""):
+        json.loads(body)
+
+_, _, dash = req("GET", "/")
+csrf = re.search(r'name="csrf" value="([^"]+)"', dash).group(1)
+# Every form as it is (a few need a file, a password or the device itself: below or not here).
+SKIP = {"/logout", "/reboot", "/restart", "/update", "/reset", "/restore", "/password", "/os-update", "/tls"}
+sent = []
+for action, fields in forms(dash):
+    if action in SKIP:
+        continue
+    sent.append(action)
+    st, _, _ = req("POST", action, urllib.parse.urlencode(fields),
+                   {"Content-Type": "application/x-www-form-urlencoded"})
+    expect("%s: %d" % (action, st), st in (302, 303))
+    st, _, page = req("GET", "/")
+    kind, text = flash(page)
+    expect("%s: %s %s" % (action, kind, text), st == 200 and kind != "err")
+    time.sleep(0.2)
+forms = {"/output", "/device", "/network", "/recording"}
+if os.environ.get("PINDI_TEST_PC"):  # a PC's Wi-Fi is its operating system's: no form
+    expect("a PC: no Wi-Fi form", "/wifi" not in sent)
+else:
+    forms.add("/wifi")
+expect("the dashboard's forms were found", forms <= set(sent))
+
+if "New network settings are active" in req("GET", "/")[2]:  # the network form, sent above: keep it
+    req("POST", "/network/confirm", {"csrf": csrf})
+    expect("the network change kept", "New network settings are active" not in req("GET", "/")[2])
+st, _, _ = req("POST", "/password", {"csrf": csrf, "current": "nope", "new": "a", "confirm": "a"})
+expect("/password with a wrong one is refused", flash(req("GET", "/")[2]) == ("err", "Current password is wrong."))
+st, _, _ = req("POST", "/output", {"csrf": csrf, "n": "1", "enabled": "1", "stream": "CAM 2", "rotate": "180"})
+kind, text = flash(req("GET", "/")[2])
+expect("/output saves a change: %s" % text, kind == "ok" and "CAM 2" in text)
+st, _, _ = req("POST", "/output", {"csrf": csrf, "n": "1", "rotate": "45"})
+expect("/output refuses a wrong value", flash(req("GET", "/")[2]) == ("err", "Invalid display setting."))
+mixer = {"csrf": csrf, "on": "1", "src1": "CAM 1", "src2": "CAM 2", "ndi_program": "1", "keyboard": "1"}
+for keys, want in (({"key_cut": "Enter", "key_src2": ""}, ("ok", "Mixer saved")),
+                   ({"key_cut": "t"}, ("err", "set for both")), ({"key_cut": "blah"}, ("err", "Unknown key"))):
+    req("POST", "/mixer", dict(mixer, **keys))
+    kind, text = flash(req("GET", "/")[2])
+    expect("/mixer with %s: %s %s" % (keys, kind, text), kind == want[0] and want[1] in text)
+env = open("/etc/default/pindi").read()
+expect("the mixer's keys are saved", re.search(r'^PINDI_MIXER_KEY_CUT="?enter"?\s*$', env, re.M) and
+       re.search(r'^PINDI_MIXER_KEY_SRC2="?none"?\s*$', env, re.M))
+_, _, body = req("GET", "/mixer")
+expect("the mixer page has the keys", "&quot;enter&quot;: &quot;cut&quot;" in body and "Enter cut" in body)
+DECK = "src1,src2,src3,src4,src5,src6,src7,src8,src9,src10,overlay,cut,auto,blank,freeze".split(",")
+
+
+def deck(keys, **more):
+    """Send the mixer form with these keypad keys: the message, and the layout then in the settings file."""
+    f = dict(mixer, **more)
+    f.update(("deck_1500_3005_%d" % i, k) for i, k in enumerate(keys))
+    req("POST", "/mixer", f)
+    kind, text = flash(req("GET", "/")[2])
+    m = re.search(r'^PINDI_MIXER_DECK_1500_3005="?([^"\n]*)"?\s*$', open("/etc/default/pindi").read(), re.M)
+    return kind, text, m.group(1) if m else ""
+
+
+page = req("GET", "/")[2]
+expect("the keypad's keys are on the page, the default layout chosen", "Keypad A" in page and "Keypad B" not in page and
+       [re.search(r'name="deck_1500_3005_%d".*?value="(\w+)" selected' % i, page).group(1) for i in range(15)] == DECK)
+mine = ["cut", "none"] + DECK[:13]
+got = deck(mine)
+expect("a keypad layout is saved: %s %s %s" % got, got[0] == "ok" and got[2] == ",".join(mine))
+got = deck([])
+expect("a form without the keypad leaves its layout: %s %s %s" % got, got[2] == ",".join(mine))
+got = deck(["blah"] + DECK[1:])
+expect("an unknown function is refused: %s %s %s" % got, got[0] == "err" and got[2] == ",".join(mine))
+got = deck(mine, deck_1500_3005_default="1")
+expect("back to the default layout: %s %s %s" % got, got[0] == "ok" and got[2] == "")
+st, h, _ = req("POST", "/output", {"csrf": "wrong", "n": "1"})
+kind, text = flash(req("GET", "/")[2])
+expect("a form without the right CSRF token does nothing: %d %s %s %s" % (st, h.get("location"), kind, text),
+       st in (302, 303) and h.get("location", "").endswith("/login") and kind is None)
+
+st, _, body = req("POST", "/api/v1/token", json.dumps({"user": "admin", "password": "Test-pass-1"}),
+                  {"Content-Type": "application/json"})
+expect("an API token for a sign-in: %d" % st, st == 200 and "token" in json.loads(body))
+token = json.loads(body).get("token", "")
+st, _, body = req("GET", "/api/v1/status", headers={"Authorization": "Bearer " + token})
+expect("/api/v1/status with the token: %d" % st, st == 200 and "outputs" in json.loads(body))
+
+_, _, backup = req("GET", "/backup")
+st, _, _ = req("POST", "/restore", {"csrf": csrf, "backup": backup})
+kind, text = flash(req("GET", "/")[2])
+expect("restoring the backup: %s %s" % (kind, text), kind == "ok")
+st, _, _ = req("POST", "/reset", {"csrf": csrf})
+expect("resetting the settings", flash(req("GET", "/")[2])[0] == "ok")
+st, _, _ = req("POST", "/logout", {"csrf": csrf})
+st, h, _ = req("GET", "/")
+expect("signed out", st in (302, 303) and h.get("location", "").endswith("/login"))
+
+print("web: %d forms sent; %d failure%s" % (len(sent), len(failures), "" if len(failures) == 1 else "s"))
+sys.exit(1 if failures else 0)

@@ -1,7 +1,7 @@
 # PiNDI agent HTTP API
 
 The API every PiNDI device serves, and that the endpoint manager is built against. Implemented in
-`agent/pindi-web.py` (`api_status`, `api_post` and the `/api/v1/` routes in `Handler`).
+`agent/web/` (`api_status` and `api_post` in `api.py`, the `/api/v1/` routes in `handler.py`).
 
 ## Basics
 
@@ -23,6 +23,8 @@ The API every PiNDI device serves, and that the endpoint manager is built agains
 | 2 | 1.3.0 | `api_version`, `device.metrics`, `device.update`; reboot, update, update log, thumbnails, token from a sign-in |
 | 3 | 1.4.0 | shutdown |
 | 4 | 1.7.0 | H.264 RTP and SRT: `rtp://` and `srt://` output streams, the inputs' `codec`, `rtp_dest` and `srt_url`, their SDP files |
+| 5 | 2.0.0 | each output's `overlay` |
+| 6 | 2.0.0 | the mixer: `mixer` in the status, `POST /api/v1/mixer` |
 
 ## Requests
 
@@ -40,7 +42,7 @@ in 10 minutes). The token is the device's single API token, the same one shown i
 
 ```jsonc
 {
- "api_version": 4,
+ "api_version": 6,
  "device": {
   "name": "Lobby left", "ndi_name": "LOBBY-LEFT", "serial": "10000000abcd1234", "model": "Raspberry Pi 4 Model B",
   "version": "1.3.0", "ip": "192.168.1.50",
@@ -62,7 +64,13 @@ in 10 minutes). The token is the device's single API token, the same one shown i
   "source_ip": "192.168.1.21",         // "" = any sender
   "backup": "", "source": "STUDIO-A (CAM 2)", "video": "1920x1080 59.94p", "format": "Full NDI (SpeedHQ)",
   "audio": "48 kHz stereo", "latency": "2 frames",
-  "display": {"link": "connected", "mode": "1920x1080@60"}
+  "display": {"link": "connected", "mode": "1920x1080@60"},
+  "overlay": {                         // graphics with alpha over the video (API version 5; absent before)
+   "stream": "GFX", "source_ip": "",   // the setting: "" = no overlay
+   "state": "receiving",               // "searching", "connecting", "receiving", "not shown: no transparency
+                                       // (alpha) in this stream", "off: ...", or "" without an overlay
+   "source": "CASPAR (GFX)", "video": "1920x1080 30.00 fps"
+  }
  }],
  "inputs": [{
   "slot": 1, "device": "/dev/v4l/by-id/...", "present": true, "enabled": true, "name": "IN_10000000abcd1234",
@@ -93,6 +101,25 @@ in 10 minutes). The token is the device's single API token, the same one shown i
    "file": "2026-11-08_09-30-00_CAMERA_2.ts",  // the file being written ("" when not recording)
    "bytes": 912000000, "seconds": 751
   }]
+ },
+ "mixer": {                            // mixer mode (API version 6; absent before)
+  "on": true,                          // mixer mode on, with at least one source and one output role
+  "program": 2, "preview": 4,          // source numbers (1-10)
+  "overlay": false,                    // the overlay stream shown over the program
+  "overlay_stream": "GFX",             // the setting: "" = none
+  "blank": false,                      // BLANK: the program black and silent (the overlay off with it)
+  "freeze": false,                     // FREEZE: the program picture held (the sound goes on)
+  "behind": false,                     // the Pi can't keep up: preview and multiview slowed down
+  "ndi": {"program": 1, "multiview": 0},  // the NDI outputs switched on, with how many receive each
+                                       // (null: not started yet)
+  "sources": [{                        // the set-up sources only
+   "source": 2, "stream": "CAM 2", "source_ip": "", "label": "Pulpit",  // label: the stream name if none set
+   "state": "live",                    // "live", "no video", "connecting", "on the network", "not found",
+                                       // "starting" or "player not running"
+   "video": "1920x1080 59.94p"
+  }],
+  "outputs": {"1": "program", "2": "multiview"},  // the outputs with a role: program, preview or multiview
+  "player": true                       // false: the player isn't running (program and preview: as last asked)
  }
 }
 ```
@@ -131,6 +158,26 @@ written with the first keyframe, so `404` until the input is sending.
 
 Output *n*'s current picture as JPEG. Asking for it keeps the player rendering thumbnails for 15 s, so the first
 request after a while may get a `404`.
+
+### `POST /api/v1/mixer`
+
+Changes what the mixer shows (API version 6). Any of:
+
+```json
+{"preview": 3, "program": 1, "cut": true, "auto": false, "overlay": "toggle", "blank": "toggle", "freeze": "toggle"}
+```
+
+They are applied in that order. `preview` and `program` are source numbers. `cut` swaps program and preview
+(instant: both are received in full all the time). `auto` swaps them too, with a crossfade (its length is set
+on the Mixer tab, 1 s by default; a cut while the program is BLANK). `overlay` and `blank` are `true`, `false` or
+`"toggle"`; `blank` makes the program black and silent, and switches the overlay off while it lasts. `freeze`
+(also `true`, `false` or `"toggle"`) holds the program picture while the sound goes on; a cut, `auto`, a new
+program or `blank` ends it. So
+`{"preview": 3, "cut": true}` puts source 3 on air at once.
+→ `200 {"ok": true, "program": 3, "preview": 1, "overlay": false, "blank": false, "freeze": false}`: what was asked for. The player applies it
+within a few milliseconds, and the status then shows it. `400` for a source that isn't set up, or a value that
+isn't true or false. `409` while mixer mode is off. The sources, labels and the outputs' roles are set up in the
+web interface only.
 
 ### `POST /api/v1/identify`
 

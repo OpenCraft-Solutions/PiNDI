@@ -1,0 +1,70 @@
+"""The page frame (header, styles, scripts) and the sign-in page."""
+import html
+
+from .hostname import device_name
+from .tls import cert_info
+from .util import esc, SERIAL
+
+
+def page(title, body, user=None, csrf=None, script="", wide=False):
+    who = ""
+    if user:
+        who = ('<div class="who">%s &middot; <form class="inline" method="post" action="/logout">'
+               '<input type="hidden" name="csrf" value="%s"><button class="small secondary">Log out</button>'
+               '</form></div>' % (html.escape(user), csrf))
+    # The device name in the tab title and header: with many units open, tabs are told apart.
+    name = device_name()
+    return ("<!doctype html><html lang=en><head><meta charset=utf-8>"
+            "<meta name=viewport content='width=device-width,initial-scale=1'>"
+            "<title>%s</title><link rel=icon href=/favicon.svg type='image/svg+xml'>"
+            "<link rel=stylesheet href=/style.css></head><body>"
+            "<header><h1>Pi<span>NDI</span> <small class=device>%s</small></h1>%s</header><main%s>%s</main>"
+            "<script src=/app.js></script>%s</body></html>") % (
+        html.escape("PiNDI · %s" % title if name.lower() == "pindi" else
+                    "%s · %s" % (name, title) if title != "PiNDI" else "%s · PiNDI" % name),
+        "" if name.lower() == "pindi" else html.escape(name), who, " class=wide" if wide else "", body,
+        "<script src=%s></script>" % script if script else "")
+
+
+LOGIN_NEXT = ("/mixer",)  # pages a sign-in may return to (else the dashboard): nothing given by a link elsewhere
+
+
+def login_page(error="", next_page=""):
+    err = '<div class="msg err">%s</div>' % esc(error) if error else ""
+    nxt = '<input type="hidden" name="next" value="%s">' % esc(next_page) if next_page in LOGIN_NEXT else ""
+    body = ('<div class="login card"><h2>Sign in</h2>%s<form method="post" action="/login">%s'
+            '<label>User</label><input type="text" name="user" autocomplete="username" autofocus required>'
+            '<label>Password</label><input type="password" name="password" autocomplete="current-password" required>'
+            '<button>Sign in</button></form>'
+            '<p class="hint">%s &middot; serial %s</p></div>' % (err, nxt, esc(device_name()), esc(SERIAL)))
+    return page("Sign in", body)
+
+
+def certificate_html(hidden):
+    """Device settings: the HTTPS certificate, how to check it, and uploading one's own."""
+    c = cert_info()
+    if not c:
+        return ""
+    back = ('<form class="inline" method="post" action="/tls/self" data-confirm="Go back to the device\'s own '
+            'certificate?">%s<button class="secondary">Use the device\'s own certificate</button></form>' % hidden
+            if not c["self"] else "")
+    return (
+        '<h2>HTTPS certificate</h2><dl><dt>Certificate</dt><dd>%s</dd><dt>For</dt><dd>%s</dd>'
+        '<dt>Valid until</dt><dd>%s</dd><dt>SHA-256 fingerprint</dt><dd><code>%s</code></dd>'
+        '<dt>Public-key pin</dt><dd><code>sha256//%s</code></dd></dl>'
+        '<details class="more"><summary>More info</summary><p class="hint">%s To make sure a client talks to '
+        'this device and not an impostor, compare the fingerprint with what the browser shows, or pin the key: '
+        '<code>curl --pinnedpubkey sha256//%s -k https://...</code> (the connection is refused if the key differs, '
+        'even with <code>-k</code>).</p></details>'
+        '<details class="cfg" id="tls-own"><summary>Install your own certificate</summary>'
+        '<form method="post" action="/tls">%s<div class="row"><div><label>Your own certificate (PEM, with any '
+        'intermediate certificates)</label><textarea name="cert" rows="4" placeholder="-----BEGIN CERTIFICATE-----"'
+        '></textarea></div><div><label>Its private key (PEM, not password-protected)</label><textarea name="key" '
+        'rows="4" placeholder="-----BEGIN PRIVATE KEY-----"></textarea></div></div><p class="hint">From your '
+        'organisation\'s certificate authority, for this device\'s name or address: browsers that trust that '
+        'authority then show no warning.</p><button class="secondary">Install certificate</button></form></details>'
+        '%s' %
+        ("Uploaded" if not c["self"] else "This device's own (self-signed); made again when its name or address "
+         "changes", esc(", ".join(c["names"]) or "-"), esc(c["until"]), esc(c["fingerprint"]), esc(c["pin"]),
+         "Browsers warn about a self-signed certificate until it is accepted." if c["self"] else "",
+         esc(c["pin"]), hidden, back))

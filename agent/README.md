@@ -1,6 +1,7 @@
 # PiNDI
 
-PiNDI turns a Raspberry Pi into an NDI display decoder and encoder:
+PiNDI turns a Raspberry Pi, or an [x86 PC](#on-an-x86-pc-experimental), into an
+NDI display decoder, encoder and mixer:
 
 - **Decoder:** each HDMI output shows an NDI stream full screen, with sound on
   HDMI or the headphone jack. It can show an [H.264 RTP](#h264-rtp) or
@@ -9,6 +10,9 @@ PiNDI turns a Raspberry Pi into an NDI display decoder and encoder:
   streams, with their audio, and so are HDMI-to-CSI-2 bridges (TC358743) on a
   camera connector. A Pi 3 or 4 can send them as H.264 RTP or SRT instead:
   free, low delay and low bandwidth, without the NDI Advanced SDK.
+- **Mixer:** a switcher for up to ten NDI sources, with preview, cuts and
+  crossfades, an overlay and a multiview, run from a Stream Deck-style keypad, a
+  keyboard or a browser.
 - **Recording:** a Pi 3 or 4 records its own inputs to a USB drive by itself,
   and is simply switched off when the show is over. See
   [Recording to a USB drive](#recording-to-a-usb-drive).
@@ -59,10 +63,61 @@ To remove PiNDI again, run `bash uninstall.sh`. It deletes PiNDI and its
 settings, and gives the system back its own boot settings, console, services
 and NetworkManager.
 
+### On an x86 PC (experimental)
+
+PiNDI also installs on a 64-bit x86 PC, such as a mini PC, running Debian 13
+without a desktop. Install it the same way as on a Pi: Debian's own boot
+loader is left as it is.
+
+- With screens connected, the PC works like a Pi: splash, outputs and mixer
+  roles on its screens. Without screens, it runs headless. After 10 s without
+  a display the mixer starts with NDI in and out only (PROGRAM, PREVIEW,
+  MULTIVIEW), the overlay included. If a display turns up
+  later, the player restarts by itself to use it. Screens on ports that don't
+  signal being plugged in (a DisplayPort-to-VGA adapter) are found within
+  5 s.
+- A PC has no serial number like a Pi's. `install.sh` makes one from the
+  machine ID and keeps it in `/etc/pindi/serial`. It names the PC's streams
+  (`OUT_<serial>`). If you clone an installed disk to another PC, give the
+  clone its own ID first: delete `/etc/pindi/serial`, run
+  `systemd-machine-id-setup` after emptying `/etc/machine-id`, and run
+  `install.sh` again.
+- H.264 streams are decoded in software (libavcodec), and NDI|HX by the NDI
+  SDK.
+- Graphics that can only show RGB pictures at the screen's size (a server's
+  onboard graphics, many AMD cards) get each picture converted and scaled by
+  the player, with the overlay over it. The log says "video as RGB, converted
+  by the player". The graphics card does this work where it can (OpenGL ES
+  3.2 through Mesa, which `install.sh` installs): the log says "gpu: pictures
+  are drawn by" and the card's name. Otherwise the CPU does it, the log says
+  why, and the pictures are the same. `PINDI_GPU=0` in `/etc/default/pindi`
+  makes the CPU do it. Graphics that show video themselves need neither.
+- What a PC can mix: a 2009 four-core Xeon (X3430) with an AMD graphics card
+  mixes ten 1080p30 sources with the overlay, a multiview screen and a program
+  screen, and sends PROGRAM, PREVIEW and MULTIVIEW at 30 fps. That takes about
+  three of its four cores and 300 MB. Most of it is the NDI library decoding
+  the program, the preview, the overlay and the ten small views.
+- Sound plays on the HDMI or DisplayPort port of the screen, found by the
+  monitor's name. If no port reports a monitor (some cards and monitors
+  don't), the first port is used. The headphone setting plays on the PC's
+  default sound device.
+- The wired network moves to systemd-networkd when Debian set it up with
+  DHCP in `/etc/network/interfaces`, so the web interface's network settings
+  apply. Any other setup (NetworkManager, netplan, a static address, Wi-Fi,
+  `interfaces.d`) is left as it is. The web interface then says so in place
+  of its network settings. Name servers set only in `/etc/resolv.conf` keep
+  working.
+- Wi-Fi and Pi cameras are Pi features. On a PC, set up Wi-Fi in the
+  operating system. The console on the first screen stays: it shows when the
+  player isn't running.
+- The keypad and the Device card show the CPU temperature from the CPU's own
+  sensor (Intel `coretemp`, AMD `k10temp`).
+- `uninstall.sh` gives back the original `/etc/network/interfaces`.
+
 ## Updating
 
 Run `bash make-update.sh` in this folder. It builds
-`pindi-update-<version>.tar.gz`, about 160 KB because the NDI SDK isn't
+`pindi-update-<version>.tar.gz`, about 400 KB because the NDI SDK isn't
 included; devices keep the SDK they have.
 
 The package is **signed**. Devices only install packages signed with the
@@ -172,9 +227,211 @@ and longer explanations under **More info**.
   without video, so the monitor sleeps. It comes back on when the stream
   appears. With **HDMI-CEC** ticked, a TV is also sent Standby and Image View
   On.
+- **Remote control (experimental, off by default):** see
+  [The TV remote](#the-tv-remote-experimental).
+- **Overlay:** see [Graphics over the video](#graphics-over-the-video-overlay).
 - **Audio:** the first two channels play at the delay you set (80 ms by
   default). If a sender's audio arrives unevenly, the delay grows automatically
   so the sound doesn't drop out.
+
+### The TV remote (experimental)
+
+With **Use the TV remote's buttons (HDMI-CEC)** ticked in an output's
+settings, the buttons of the TV's own remote can switch that output. It is
+off unless ticked, per output.
+
+1. Turn on HDMI-CEC in the TV's settings. Brands give it their own name:
+   Anynet+, SimpLink, Bravia Sync, VIERA Link and so on.
+2. Tick the box and save the output. The player restarts. PiNDI then tells the
+   TV it is a playback device called PiNDI and that it is the source to show,
+   so the TV may switch to its input.
+3. Open **Remote buttons** in the output's card and click **Add mapping**.
+   Press a button on the remote within 20 seconds. Then choose what it does:
+   - **Next source** / **Previous source**: step through the channel list.
+     With no channel list, they go through the NDI sources on the network,
+     A–Z.
+   - **Show a source…**: an NDI stream name, optionally with its source IP, or
+     an `rtp://` or `srt://` address.
+   - **Saved source (home)**: the stream in the output's settings.
+   - **Blank**: a black screen, with the sound off.
+   - **Splash screen**: the splash, with the sound off.
+
+   Press Blank or Splash screen again, or any source button, to get the
+   picture back.
+4. Click **Save remote buttons**. This takes effect straight away and
+   restarts nothing.
+
+Things to know:
+
+- **The TV decides which buttons it passes on.** Usually it passes the
+  arrows, OK, the numbers, the colour buttons and play/pause/stop. It rarely
+  passes channel and volume. If nothing shows up when you press a button, the
+  TV is keeping that button for itself.
+- A button held down acts once.
+- A source picked with the remote lasts until the player restarts. Then the
+  saved source plays again.
+- An HDMI switch, AV receiver or adapter between the Pi and the TV often stops
+  CEC from getting through.
+- The last button received is shown in the card. The log (`cec:` lines) shows
+  every button and what it did.
+
+### Graphics over the video (overlay)
+
+An output can show a second NDI stream over its video: lower thirds, a logo, a
+score. Set **Overlay stream** (and optionally its source IP) in the output's
+settings and save. The player restarts.
+
+- **Transparency comes from the sender.** The overlay stream must carry an
+  alpha channel, which says how transparent each pixel is. CasparCG, vMix,
+  OBS (with the NDI plugin), Resolume and NDI Tools can send one. This is not
+  a chroma key. A stream without alpha isn't shown, and the output's card says
+  so.
+- **The display hardware blends it** on a layer of its own, so the video
+  costs no extra time to show. Receiving the overlay still costs about as much
+  as a second stream. At 1080p60 that's a lot for a Pi 3 or 4, so send
+  graphics at 30 fps or less, or use a Pi 5.
+- The overlay keeps its own aspect ratio, full screen, and follows the
+  output's rotation and mirror.
+- It shows **over video only**. When the main stream is lost, the splash
+  comes back without the overlay, and the overlay returns with the video.
+- The overlay stream's sound is not played. The sound is the main stream's.
+- Senders of graphics often send a picture only when it changes. The last one
+  stays up for as long as the sender is connected.
+
+### Mixer mode (a switcher)
+
+A PiNDI can switch between up to 10 NDI sources, like a small vision mixer
+with cuts only. Set it up on the dashboard's **Mixer** tab:
+
+- **Sources 1-10**: a stream name, optionally its sender's IP, and a short
+  label for the buttons and the multiview.
+- **Each output's role**: **program** (what goes on air), **preview** (what a
+  cut puts on air next) or **multiview** (all sources in a grid, the program
+  framed in red and the preview in green, with their labels). An output
+  without a role plays its own stream as usual. The first set-up suggests
+  program on output 1 and multiview on output 2.
+- **Overlay** (optional): a stream with an alpha channel (lower thirds, a
+  logo), shown over the program when switched on, like an output's own
+  overlay. NDI PREVIEW and the multiview's program and preview views show it
+  too while it is on.
+- **Crossfade**: how long **AUTO** takes (0.5-3 s, 1 s by default).
+- **Frame rates**: the preview (its screens and NDI PREVIEW) at 30 pictures a
+  second by default, 15, or as received; the multiview's small views at 15 by
+  default (30, 10 or 5). They are for the operator, and fewer pictures take
+  less of the CPU. The program (its screens and NDI PROGRAM) as received by
+  default, or 30: a 1080p60 source then goes out as 1080p30, for half the
+  work. The sound is unchanged.
+- **NDI outputs** (all on by default): the mixer sends **PROGRAM** (with the
+  overlay and the sound), **PREVIEW** (with the overlay too) and **MULTIVIEW** on the network as NDI
+  sources named `<device> (PROGRAM)` and so on, for a recorder, a stream (OBS,
+  vMix) or another PiNDI. Each is 1920×1080. It is compressed only while
+  something receives it, which costs CPU: on a Pi 5, receive one or two of them
+  at a time. With the NDI outputs on, the mixer runs even without a display
+  role, as a switcher with no screens.
+
+Saving restarts the player. Then open **Open the mixer**, or go to
+`https://<device>/mixer`. Signing in there returns to the mixer. Click a
+source on the preview row, then **CUT**, or click the program row to put a
+source on air directly. **AUTO** does the same with a crossfade. **BLANK** makes
+the program black and silent (the overlay goes off with it); press it again to
+return. The keys are the keyboard's, below; with Shift, a source's key puts it
+straight on program. **FREEZE** holds the program picture (the sound goes on), for example
+while a camera is moved; press it again to go live. A cut, AUTO or BLANK ends
+it. Several
+browsers can control the mixer at once, and each follows what the others do.
+
+- **Cuts are instant.** The program and preview sources are both received in
+  full all the time, so a cut swaps them without connecting to anything (one
+  frame). Changing the preview connects to the new source, which takes a
+  moment.
+- **The multiview's program and preview views are NDI PROGRAM and PREVIEW.**
+  They are the very pictures those outputs send (with the overlay, a fade,
+  FREEZE, BLANK), made smaller, so they can't differ from what goes out. With
+  no one receiving an NDI output, or with the NDI outputs off, the picture is
+  still made the same way, just not sent.
+- **On a PC the program and preview screens show those pictures too.** Each
+  is made once in memory and handed to the screens, the multiview and NDI, so
+  all three match and the preview screen has the overlay as well. NDI is only
+  for other devices: the mixer never receives its own outputs. On a Pi the
+  program screen lays the overlay over the video in its display hardware,
+  which saves CPU (`PINDI_MIXER_COMPOSE=1` makes a Pi work like a PC).
+- **The multiview's small views cost little.** They use the low-bandwidth
+  stream every NDI sender offers (typically 640×360).
+- **Tally:** senders that show tally (cameras, NDI Tools, OBS) light red for
+  program and green for preview. The overlay's sender is on program while the
+  overlay is on, and if it is also one of the sources, its multiview tile is
+  framed red.
+- **Sound** follows the program.
+- **When the device can't keep up** (the program's receiver drops frames, or
+  memory runs short), the preview, the multiview's small views and the overlay
+  of NDI PROGRAM slow down until 30 s after it caught up; the program keeps
+  its full rate. The mixer page and the keypad's CPU screen say "behind".
+- **A program source that stops sending** stays on its last picture (no
+  splash on air); its multiview tile says "no video". A cut to a source with
+  no picture yet shows black until its first.
+- Program and preview together cost about as much as two full streams, plus
+  the multiview's small ones, plus the NDI outputs that are received. On a Pi 3 or 4, send the sources at 1080p30 or
+  less, or use a Pi 5. Sources are taken as their sender's codec gives them
+  (no conversion, even with an alpha channel); an interlaced source is noted
+  in the log and received as whole frames, which costs more.
+
+**A Stream Deck-style keypad.** A keypad with screens in its keys, plugged
+into the PiNDI, runs the mixer, no computer needed. Supported: the 15-key
+Mirabox "StreamDock" (sold as Streonor, Ajazz AKP153E and others, USB ID
+1500:3005). Its keys, as seen from the front, unless changed:
+
+| Row | Keys | Side screens |
+| --- | --- | --- |
+| Top | Sources 1-5 | CPU |
+| Middle | Sources 6-10 | Temperature and memory in use |
+| Bottom | Overlay, CUT, AUTO, BLANK, FREEZE | Network load: the busiest wired port, % of its link speed |
+
+A source key puts that source on preview. Each source key shows its label,
+framed red while on program and green while on preview, like the multiview;
+"no video" when the source isn't live. Overlay, BLANK and FREEZE light up
+while on. The side screens turn amber, then red, as the device gets near its
+limits. It can be plugged in and out at any time. `PINDI_MIXER_DECK=0` in
+`/etc/default/pindi` leaves it alone.
+
+Other keypads can be added: each model is a driver in `player/` (like
+`deck_mirabox.c`), listed in `deck_drivers[]` in `player/deck.c` (its USB ID,
+grid, picture sizes and protocol), and its USB ID goes in
+`90-pindi-deck.rules`. The default layout follows the grid: the controls on the
+bottom row, the sources on the rows above.
+
+Change any of the keys on the **Mixer** tab, under **Keypad**, while the keypad
+is plugged in: each key can be a source, a control or nothing. Each model keeps
+its own layout, and one that has not been set up starts with the default one;
+"Back to the default layout" returns to it. The side screens are fixed.
+
+**A keyboard.** Plugged into the PiNDI, a USB keyboard or number pad runs the
+mixer too:
+
+| Key | Does |
+| --- | --- |
+| 1-9, 0 | Source 1-9, 10 on preview |
+| Space | Cut |
+| T | Transition: AUTO, the crossfade |
+| O | Overlay on or off |
+| B | Blank on or off |
+| F | Freeze on or off |
+| Pause/Break | Lock the keyboard and the keypad, or unlock them |
+
+While they are locked, their other keys do nothing: the multiview goes
+dark grey, with a big padlock in its middle, and the keypad's controls say
+LOCKED (by default its bottom row). The
+web page and the API still work. The mixer unlocks itself when its last
+keyboard is unplugged, or the player restarts.
+
+Change the keys on the **Mixer** tab, under **Keyboard**: click a field and
+press the key. Keys go by their place on a US keyboard; the number pad's digits
+and Enter count as the main ones. While the mixer runs, the keyboard types
+nowhere else, so nothing reaches the console (Ctrl+Alt+Del there would restart
+the device). To log in at the console, untick the keyboard on the Mixer tab, or
+stop the player.
+
+The mixer can also be driven by the HTTP API (`POST /api/v1/mixer`, below),
+for example from Bitfocus Companion and an Elgato Stream Deck.
 
 ### Outgoing streams
 
@@ -384,6 +641,70 @@ Good to know:
 - As for RTP, there is **no discovery and no tally**, and **backup streams**
   are for NDI only.
 
+## PiNDI to PiNDI: picked by itself
+
+Between two PiNDIs nothing needs setting up: the stream is found by its NDI
+name as always, and the two pick the best way to carry it.
+
+- **The sender** (an input sent as Full NDI or NDI|HX, on a Pi 3 or 4 with
+  libsrt) also *offers* the picture as H.264 over SRT, to PiNDI decoders only.
+  The offer travels with the NDI connection, so other receivers (OBS, vMix,
+  NDI Tools...) never see it. Nothing is encoded until a PiNDI takes it: the
+  hardware encoder starts for the first and stops 10 s after the last. NDI|HX
+  inputs pass on the H.264 they already make, at no cost. Each input offers on
+  UDP port 9100 + its number (9101-9108), up to 8 decoders at a time.
+- **The decoder** (a Pi 3 or 4, which decodes H.264 in hardware) connects over
+  NDI, reads the offer, checks on the side that the sender has room, and then
+  switches to SRT. The picture stays up meanwhile. Its status shows
+  **H.264 over SRT (from a PiNDI sender)**. When SRT fails (the sender went,
+  all 8 places are taken, a firewall), it goes back to NDI by itself and tries
+  again a minute later (less often if it keeps failing, up to 16 minutes).
+
+Why: about 6 Mbit/s per screen at 1080p30 instead of 100 or more for Full
+NDI, and the decoding is done by the hardware decoder instead of the CPU.
+One sender then feeds many screens on an ordinary gigabit network, with
+no multicast or IGMP setup.
+
+**Choosing:** each output's **From other PiNDIs** (Outputs tab):
+
+| Setting | What it does |
+| --- | --- |
+| Automatic (default) | SRT where the sender offers it and this device decodes H.264 in hardware (Pi 3/4); else NDI. A Pi 5 stays on NDI, which looks better when both are decoded in software. |
+| NDI only | Never SRT: Full NDI picture quality, more bandwidth. |
+| H.264 over SRT only | Never NDI video: a sender that doesn't offer SRT shows nothing (the status says why). NDI only finds the sender. |
+
+On the sender, clear **Offer H.264 over SRT to PiNDI decoders** on the input
+card to send NDI only. A stream set as `rtp://` or `srt://` is always
+received that way, whatever these settings say.
+
+SRT costs more delay than Full NDI: 40 ms to resend lost packets (the offer
+uses 40 instead of SRT's usual 120, which a local network doesn't need), plus
+the H.264 encoder and decoder. That's fine for lobby and hallway screens.
+
+### Lip sync: screens in the room with the performers
+
+Where the picture must keep up with the live sound, such as projectors
+behind the singers, tick **Lowest delay** in the output's settings. That output then always receives Full NDI and shows
+each frame at the next refresh, whatever its other settings say.
+
+People notice a picture that trails the sound at about 45 ms, which is
+2-3 frames at 60 fps for the whole chain from camera to screen. The rest of
+the chain counts as much as PiNDI:
+
+- **The projector or TV** is often the largest delay (30-100 ms): use its
+  game or low-latency mode, turn off motion smoothing, keystone correction
+  and noise reduction, and feed it its native resolution.
+- **Send 60 fps:** every delay that is counted in frames halves.
+- **Capture:** an HDMI bridge on the camera connector or a USB 3 card sending
+  raw video (YUY2/UYVY) is quicker than a card sending MJPEG.
+- **The camera's** own processing: use its low-latency mode if it has one.
+
+Sound helps further back: it travels about 1 ft per ms, so 50 ft from the
+stage the voice arrives about 45 ms late and a picture that is 2-3 frames
+behind is in step there. The front rows and the performers are the ones who
+see the difference. To measure the whole chain, film a clap and the screen
+together in slow motion on a phone and count the frames between them.
+
 ## Recording to a USB drive
 
 Plug a USB drive into a Pi 3 or 4 and it records its own inputs, by itself:
@@ -498,6 +819,7 @@ they trust (upload it in Device settings), or a network you trust.
 | `POST /api/v1/outputs/<n>/source` | `{"stream": "CAM 2", "source_ip": "", "backup": ""}` (any subset) | Switches output *n* live and saves it |
 | `GET /api/v1/outputs/<n>/thumb.jpg` | | Output *n*'s current picture (404 for the first few seconds) |
 | `GET /api/v1/inputs/<n>/stream.sdp` | | Input *n*'s SDP file, when it is sent as H.264 RTP |
+| `POST /api/v1/mixer` | `{"preview": 3, "program": 1, "cut": true, "auto": true, "overlay": "toggle", "blank": "toggle"}` (any subset) | Mixer mode: sets preview and program, cuts or crossfades, switches the overlay and BLANK |
 | `POST /api/v1/identify` | `{"output": 1}` (0 = all) | Shows the name on the screen for 15 s |
 | `POST /api/v1/restart` | | Restarts video and outgoing streams |
 | `POST /api/v1/reboot` | | Reboots the device |
@@ -525,13 +847,17 @@ always works.
 | `/etc/default/pindi` | Settings (`PINDI_*`), documented in `pindi.conf`. Normally edited through the web interface. |
 | `/etc/pindi/ndi-config.v1.json` | NDI Discovery Server, groups, machine name, receive transport, NDI licence (readable by root and `pindi-media` only) |
 | `/etc/pindi/tls/` | The web interface's certificate and key (root and `pindi-web` only). The device's own is made again when its name or addresses change; an uploaded one is kept |
+| `/usr/local/lib/pindi/pindi-web.py`, `/usr/local/lib/pindi/web-<hash>/` | The web interface (the package in `web/`, in a folder named after its contents; the previous version's is kept until the next installation) |
 | `/usr/share/pindi/update-key.pub` | Public key that software updates must be signed with |
 | `/var/lib/pindi/previous/` | Files the last installation replaced (for a manual rollback) |
 | `/var/log/pindi-os-update.log` | Last operating-system update |
 | `/etc/sysctl.d/90-pindi-ndi.conf` | Large network buffers (Device settings) |
+| `/run/pindi/out<n>.overlay` | The overlay's state, source and picture |
 | `/run/pindi/in<n>.levels` | The capture device's audio level, one line per second |
 | `/run/pindi/in<n>.sdp` | The SDP file of an input sent as H.264 RTP |
 | `/etc/pindi/api-token` | HTTP API token |
+| `/etc/pindi/cec-remote.v1` | The TV remote's button mappings and channel lists (readable by root and `pindi-media` only) |
+| `/run/pindi/out<n>.cec` | The remote control's state and the last button received |
 | `/etc/systemd/network/20-pindi-wired.network` | Network settings |
 | `/etc/wpa_supplicant/wpa_supplicant-wlan0.conf`, `/etc/systemd/network/25-pindi-wifi.network` | Wi-Fi settings (the password is stored only as the derived WPA key) |
 | `/run/pindi/` | Live state from the player, sender and recorder (status, previews, `rec.status`, `in<n>.rec`); root never writes here |
@@ -539,6 +865,7 @@ always works.
 | `/media/pindi/PiNDI/` | Recordings, while a USB drive is in |
 | `/run/pindi-usb/drive` | The recordings drive: device, file system, label, model, size |
 | `/etc/udev/rules.d/90-pindi-usb.rules` | A USB drive plugged in starts `pindi-usb@<partition>` |
+| `/etc/udev/rules.d/90-pindi-deck.rules` | The supported Stream Deck-style keypads are open to the player, for the mixer |
 | `/var/log/journal/` | The log, kept across power cuts (`/etc/systemd/journald.conf.d/pindi.conf`) |
 
 Services: `pindi` (splash and receiver), `pindi-sender` (outgoing streams),
@@ -680,6 +1007,19 @@ PiNDI helps in two ways, under each input's **Settings**:
 
 ## Troubleshooting
 
+- **A source stays at "connecting", or says "unreachable at 169.254...":** the
+  sender announces an address this device can't reach, typically a Windows
+  PC with a second network adapter that got no address (a Wi-Fi adapter
+  next to the cable, or a cable without DHCP). The log names it ("announces
+  169.254.x.x, which this device can't reach"). Turn the unused adapter off
+  on the sender, or restart its NDI software after its network is up. If
+  the same stream is also announced at a reachable address, that one is
+  used. Or set the sender's real address as the source's IP (mixer
+  sources, the overlay, an output's source IP): PiNDI then connects to the
+  stream there, on the port it announces.
+- **Pictures stall for seconds, sound drifts later, sources reconnect:** a
+  sender on Wi-Fi. Full NDI 1080p is 100 Mbit/s or more per stream; use a
+  cable for every sender.
 - **"Power / cooling" warns about under-voltage:** use the official power
   supply (Pi 3: 2.5 A, Pi 4: 3 A, Pi 5: 5 A) and a short cable.
 - **The output says "cannot display (too big)":** the stream is larger than

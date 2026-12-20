@@ -1,0 +1,4 @@
+# make output
+*.o
+*.d
+pindi-sender
