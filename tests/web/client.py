@@ -346,6 +346,19 @@ for v in "0", "1":
     expect("buttons without a mapping: %s" % v,
            ('PINDI_OUT2_CEC_FORWARD="0"' in open(SETTINGS).read()) == (v == "0"))
 expect("the source the buttons go to is shown", "without a mapping control RACK (STICK)" in req("GET", "/")[2])
+LEARN = "/run/pindi-ctl/out2.learn"
+st, _, body = req("POST", "/cec-learn", {"csrf": csrf, "n": "2", "on": "1"})
+try:
+    until = int(open(LEARN).read())
+except (OSError, ValueError):
+    until = 0
+expect("Learn: the player keeps the next button for it: %d %s" % (st, body),
+       st == 200 and json.loads(body).get("ok") and time.time() + 15 < until < time.time() + 30)
+st, _, body = req("POST", "/cec-learn", {"csrf": csrf, "n": "2", "on": "0"})
+expect("Learn: and stops when it is done: %d" % st, st == 200 and not os.path.exists(LEARN))
+st, _, body = req("POST", "/cec-learn", {"csrf": csrf, "n": "7", "on": "1"})
+expect("Learn: not for an output without the TV remote: %d" % st, st == 400 and not os.path.exists(
+    "/run/pindi-ctl/out7.learn"))
 st, h, _ = req("POST", "/output", {"csrf": "wrong", "n": "1"})
 kind, text = flash(req("GET", "/")[2])
 expect("a form without the right CSRF token does nothing: %d %s %s %s" % (st, h.get("location"), kind, text),

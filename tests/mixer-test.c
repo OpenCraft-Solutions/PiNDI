@@ -790,6 +790,21 @@ static int test_forward(void)
     FCHECK(fwd_count == 3 && o.hold == HOLD_BLANK, "a mapped button acts here only");
     rc_receive(&o, &rc, &map, &rel);
     FCHECK(fwd_count == 3, "and so does its release");
+    unsigned seq0 = rc.seq;
+    char until[32];
+    snprintf(until, sizeof until, "%lld\n", (long long)time(NULL) + 20);
+    write_file_atomic(CTL_DIR "/out9.learn", until); /* Learn in the web interface is waiting */
+    rc_press(&o, &rc, &map, up, 2);
+    FCHECK(fwd_count == 3 && rc.seq == seq0 + 1 && rc.key == 0x01, "Learn: a button is reported, not passed on");
+    rc_receive(&o, &rc, &map, &rel);
+    rc_press(&o, &rc, &map, left, 2);
+    FCHECK(fwd_count == 3 && o.hold == HOLD_BLANK && rc.key == 0x03, "Learn: a mapped one isn't acted on");
+    rc_receive(&o, &rc, &map, &rel);
+    FCHECK(fwd_count == 3, "Learn: nor is its release passed on");
+    snprintf(until, sizeof until, "%lld\n", (long long)time(NULL) - 1);
+    write_file_atomic(CTL_DIR "/out9.learn", until);
+    FCHECK(!rc_learning(&o), "Learn: ends by itself when its time is up");
+    unlink(CTL_DIR "/out9.learn");
     FCHECK(!forward_cec(&o, power, 2) && !forward_cec(&o, vol, 2) && fwd_count == 3, "never power or volume");
     f.leader = &o;
     FCHECK(forward_cec(&f, up, 2) && fwd_count == 4, "from an output that shows another one's source");

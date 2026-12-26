@@ -10,7 +10,7 @@ from .act_output import act_output, act_output_source
 from .act_wifi import act_wifi
 from .api import act_api_token, api_post, api_token, API_TOKEN_FILE, API_TOKEN_NOTE
 from .backup import act_reset, act_restore
-from .cec import act_cec_remote
+from .cec import act_cec_learn, act_cec_remote
 from .config import BODY_MAX
 from .csi import act_csi
 from .device import act_device
@@ -153,7 +153,8 @@ ACTIONS = {
     "/api-token": lambda s, f: act_api_token(), "/restart": lambda s, f: _restart(s),
     "/reboot": lambda s, f: _reboot(s), "/tls": lambda s, f: act_tls(f), "/tls/self": lambda s, f: act_tls_self(),
     "/recording": lambda s, f: act_recording(f), "/recording/eject": lambda s, f: act_eject(),
-    "/cec-remote": lambda s, f: act_cec_remote(f), "/mixer": lambda s, f: act_mixer(f),
+    "/cec-remote": lambda s, f: act_cec_remote(f), "/cec-learn": lambda s, f: act_cec_learn(f),
+    "/mixer": lambda s, f: act_mixer(f),
     "/mixer/set": lambda s, f: act_mixer_set(f),
     "/output/source": lambda s, f: act_output_source(f, s["user"]),
 }

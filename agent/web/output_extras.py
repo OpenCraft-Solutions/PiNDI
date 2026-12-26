@@ -46,7 +46,8 @@ def cec_editor(o, hidden, cec_cfg, cec_srcs):
             n, n, esc(cec_status(n)["text"]), n, hidden, n,
             "".join(cec_row(i, k, list_id) for i, k in enumerate(cfg["keys"])),
             " hidden" if cfg["keys"] else "", esc(channels),
-            more('Add mapping waits 20 seconds for a button on the TV remote, then you choose what it does. '
+            more('Add mapping waits 20 seconds for a button on the TV remote (meanwhile that button isn&#39;t passed '
+                 'on to the source or acted on), then you choose what it does. '
                  'A button that never shows up is one the TV keeps for itself (often channel and volume). '
                  'Blank and Splash screen hold the picture back and silence the sound; press the button '
                  'again, or any source button, to get the picture back. Saved source goes back to the '

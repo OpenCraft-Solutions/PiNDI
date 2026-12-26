@@ -2,8 +2,9 @@
 import ipaddress
 import os
 import re
+import time
 
-from .config import MEDIA_GROUP, RUN_DIR
+from .config import CTL_DIR, MEDIA_GROUP, RUN_DIR
 from .outputs import outputs
 from .streams import check_stream
 from .util import log, read_kv, read_text, write_atomic
@@ -165,3 +166,26 @@ def act_cec_remote(form):
     log("output %d: remote control: %d button%s mapped, %d channel%s" % (
         n, len(keys), "" if len(keys) == 1 else "s", len(channels), "" if len(channels) == 1 else "s"))
     return ("ok", "Output %d: remote buttons saved (%d mapped)." % (n, len(keys)))
+
+
+CEC_LEARN_S = 25  # a little longer than Learn waits in the page (20 s): it is ended by the page, or by itself
+
+
+def act_cec_learn(form):
+    """Learn starts or ends waiting for a button on output n: meanwhile the player keeps the button for it (reports
+    it, but doesn't act on it or pass it to the source). JSON, for the page's fetch."""
+    try:
+        n = int(form.get("n", ""))
+    except ValueError:
+        n = 0
+    if not any(o["n"] == n and o["cec_remote"] and o["enabled"] for o in outputs()):
+        return {"json": {"error": "this output doesn't use the TV remote"}, "code": 400}
+    path = "%s/out%d.learn" % (CTL_DIR, n)
+    if form.get("on") == "1":
+        write_atomic(path, "%d\n" % (time.time() + CEC_LEARN_S))
+    else:
+        try:
+            os.remove(path)
+        except FileNotFoundError:
+            pass
+    return {"json": {"ok": True}, "code": 200}

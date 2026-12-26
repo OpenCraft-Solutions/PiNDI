@@ -263,7 +263,8 @@ off unless ticked, per output.
    TV it is a playback device called PiNDI and that it is the source to show,
    so the TV may switch to its input.
 3. Open **Remote buttons** in the output's card and click **Add mapping**.
-   Press a button on the remote within 20 seconds. Then choose what it does:
+   Press a button on the remote within 20 seconds; while it waits, that button
+   isn't passed on to the source or acted on. Then choose what it does:
    - **Next source** / **Previous source**: step through the channel list.
      With no channel list, they go through the NDI sources on the network,
      A–Z.

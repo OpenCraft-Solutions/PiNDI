@@ -216,6 +216,21 @@ static void rc_action(struct output *o, const struct rc_map *m, const struct rc_
     }
 }
 
+/* Learn in the web interface waits for a button: CTL_DIR/out<n>.learn holds until when (Unix time). Meanwhile a
+ * button is only reported (out<n>.cec), not acted on or passed to the source. */
+static bool rc_learning(const struct output *o)
+{
+    char path[64], buf[24] = "";
+    snprintf(path, sizeof path, CTL_DIR "/out%d.learn", o->n);
+    FILE *f = fopen(path, "r");
+    if (!f)
+        return false;
+    if (!fgets(buf, sizeof buf, f))
+        buf[0] = 0;
+    fclose(f);
+    return strtoll(buf, NULL, 10) > (long long)time(NULL);
+}
+
 /* A button: a mapped one acts once per press (a held button repeats its press until released). One without a mapping
  * goes to the source, with its repeats: holding it is up to the device there. msg: the CEC message's operation on. */
 static void rc_press(struct output *o, struct rc_state *r, const struct rc_map *m, const uint8_t *msg, int len)
@@ -226,16 +241,18 @@ static void rc_press(struct output *o, struct rc_state *r, const struct rc_map *
     r->last_ui = ui;
     r->released = false;
     r->last_ms = now;
+    bool learn = rc_learning(o);
     const struct rc_entry *e = NULL;
-    for (int i = 0; i < m->nkeys && !e; i++)
+    for (int i = 0; i < m->nkeys && !e && !learn; i++)
         if (m->keys[i].code == ui)
             e = &m->keys[i];
-    r->fwd = !e && forward_cec(o, msg, len);
+    r->fwd = !learn && !e && forward_cec(o, msg, len);
     if (repeat)
         return;
     r->seq++;
     r->key = ui;
-    LOG("cec: output %d: button 0x%02x%s%s", o->n, ui, e ? ": " : r->fwd ? ": to the source" : " (not mapped)",
+    LOG("cec: output %d: button 0x%02x%s%s", o->n, ui,
+        learn ? ": for Learn in the web interface" : e ? ": " : r->fwd ? ": to the source" : " (not mapped)",
         e ? rc_action_name(e->action) : "");
     if (e)
         rc_action(o, m, e);
