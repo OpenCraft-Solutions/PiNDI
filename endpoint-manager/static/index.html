@@ -147,10 +147,12 @@
         <form id="repo-form" class="row update">
           <label>Repository <input id="repo-url" size="44" autocomplete="off" spellcheck="false"></label>
           <label>Branch <input id="repo-branch" size="12" autocomplete="off" spellcheck="false"></label>
+          <label class="check"><input id="repo-prerelease" type="checkbox"> Include pre-releases</label>
           <button class="secondary">Save</button>
           <span class="muted small">Using a fork? Enter its GitHub address. Empty fields go back to the default.
             Devices only install packages signed with the key they were installed with, so a fork's releases
-            suit devices installed from the fork.</span>
+            suit devices installed from the fork. Pre-releases are release candidates, for testing: try them on a
+            spare device first.</span>
         </form>
       </div>
 

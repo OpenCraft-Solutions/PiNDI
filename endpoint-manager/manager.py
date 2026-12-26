@@ -888,8 +888,15 @@ def check_branch(branch):
     return branch
 
 
+VERSION_RE = r"[0-9]+(?:\.[0-9]+)*(?:-[0-9A-Za-z.]+)?"  # 1.9.1, 2.0.0-rc2
+
+
 def version_key(v):
-    return tuple(int(x) for x in re.findall(r"\d+", v or ""))
+    """"1.10.2" > "1.9" (numbers compared as numbers); "2.0.0-rc1" < "2.0.0-rc2" < "2.0.0", as on the devices.
+    Of a tag ("agent-v2.0.0") too."""
+    release, sep, pre = re.sub(r"^agent-v", "", (v or "").strip()).partition("-")
+    parts = tuple((0, int(p), "") if p.isdigit() else (1, 0, p) for p in re.findall(r"\d+|[^\d.+~-]+", pre))
+    return tuple(int(n) for n in re.findall(r"\d+", release)), not sep, parts
 
 
 def git(*args, timeout=60):
@@ -958,14 +965,15 @@ class Updates:
     def settings(self):
         return {"repo": self.data.get("repo") or self.origin or DEFAULT_REPO,
                 "branch": self.data.get("branch") or DEFAULT_BRANCH,
+                "prerelease": self.data.get("prerelease") is True,
                 "default_repo": self.origin or DEFAULT_REPO}
 
-    def set(self, repo, branch):
-        """Empty values go back to the defaults."""
+    def set(self, repo, branch, prerelease=False):
+        """Empty values go back to the defaults. prerelease: offer release candidates too."""
         repo = "https://github.com/%s/%s" % github_repo(repo) if repo.strip() else ""
         branch = check_branch(branch.strip()) if branch.strip() else ""
         with self.lock:
-            self.data.update(repo=repo, branch=branch)
+            self.data.update(repo=repo, branch=branch, prerelease=prerelease is True)
             write_json(self.path, self.data)
 
     def local(self):
@@ -986,18 +994,21 @@ class Updates:
     @staticmethod
     def _package(release):
         return next((a for a in release.get("assets", [])
-                     if re.match(r"^pindi-update-[0-9.]+\.tar\.gz$", a.get("name", ""))), None)
+                     if re.match(r"^pindi-update-%s\.tar\.gz$" % VERSION_RE, a.get("name", ""))), None)
 
     def latest_agent(self):
-        """The newest agent release with an update package, or None."""
-        best = None
+        """The newest agent release with an update package, or None. Pre-releases (release candidates) only
+        when the settings say so."""
+        best, pre = None, self.settings()["prerelease"]
         for r in self._api("releases?per_page=50"):
             tag = str(r.get("tag_name", ""))
-            if r.get("draft") or r.get("prerelease") or not tag.startswith("agent-v") or not self._package(r):
+            if r.get("draft") or (r.get("prerelease") and not pre) or not re.match("^agent-v%s$" % VERSION_RE, tag) \
+                    or not self._package(r):
                 continue
             if best is None or version_key(tag) > version_key(best["tag"]):
                 best = {"version": tag[7:], "tag": tag, "url": r.get("html_url", ""),
-                        "published": r.get("published_at", ""), "asset": self._package(r)["name"]}
+                        "published": r.get("published_at", ""), "asset": self._package(r)["name"],
+                        "prerelease": bool(r.get("prerelease"))}
         return best
 
     def remote_manager(self):
@@ -1032,7 +1043,7 @@ class Updates:
     def agent_package(self, tag):
         """The update package of the release tagged tag, checked against GitHub's SHA-256 when it gives one
         (the devices check its signature anyway)."""
-        if not re.match(r"^agent-v[0-9.]+$", tag or ""):
+        if not re.match("^agent-v%s$" % VERSION_RE, tag or ""):
             raise UpdateError("not an agent release")
         asset = self._package(self._api("releases/tags/" + tag))
         if not asset:
@@ -1439,7 +1450,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
                                      bool(data.get("skip_upgrade")))
                 return self.send(202, {"ok": True})
             if url.path == "/api/updates/settings":
-                self.updates.set(str(data.get("repo", "")), str(data.get("branch", "")))
+                self.updates.set(str(data.get("repo", "")), str(data.get("branch", "")), data.get("prerelease") is True)
                 return self.send(200, {"ok": True, "settings": self.updates.settings()})
             if url.path == "/api/updates/check":
                 return self.send(200, self.updates.check())

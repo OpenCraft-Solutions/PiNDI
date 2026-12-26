@@ -40,9 +40,18 @@ d = re.findall(r\"\{ .([a-z]+)., DK_\", open(\"player/deck_layout.c\").read())
 a = [k for k, _ in MIXER_DECK_ACTIONS if not k.startswith(\"src\")]
 assert sorted(d) == sorted(a), set(d) ^ set(a)"
 python3 -c "
+import importlib.util, re
 from web.update import version_key as k
+s = importlib.util.spec_from_file_location(\"manager\", \"../endpoint-manager/manager.py\")
+m = importlib.util.module_from_spec(s)
+s.loader.exec_module(m)
 v = [\"1.9.1\", \"1.10.0-rc2\", \"2.0.0-rc1\", \"2.0.0-rc2\", \"2.0.0-rc10\", \"2.0.0\", \"2.0.1\", \"2.1.0-rc1\"]
-assert sorted(reversed(v), key=k) == v, sorted(v, key=k)"
+assert sorted(reversed(v), key=k) == v, sorted(v, key=k)
+# The endpoint manager orders them the same way, of release tags too, and takes them all as versions.
+assert sorted(reversed(v), key=m.version_key) == v, sorted(v, key=m.version_key)
+assert m.version_key(\"agent-v2.0.0-rc2\") == m.version_key(\"2.0.0-rc2\")
+assert all(re.match(\"^agent-v%s$\" % m.VERSION_RE, \"agent-v\" + x) for x in v)
+assert not re.match(\"^agent-v%s$\" % m.VERSION_RE, \"agent-v2.0.0/../x\")"
 # The update package and the endpoint manager have every file install.sh takes from its folder.
 for f in $(grep -o "\$SRC/[A-Za-z0-9@._-]*\.[a-z]*" install.sh | cut -d/ -f2 | grep -v "^Install_NDI\|^sources.tar" | sort -u); do
     (eval "echo $(sed -n "/^FILES=(/,/)/p" make-update.sh | tr -d "()\n" | sed "s/^FILES=//")") | tr " " "\n" | grep -qxF "$f" ||
