@@ -127,6 +127,12 @@ branch under the same card. Devices only install packages signed with the key th
 fork's releases suit devices installed from that fork (see `agent/make-update.sh`). GitHub answers 60
 requests an hour from one address without signing in, which is plenty for a check now and then.
 
+Release candidates (GitHub pre-releases, such as `2.0.0-rc2`) are left out unless **Include pre-releases** is
+ticked under the same card. With it ticked, **Check for updates** offers the newest release, a release candidate
+or not, and marks a release candidate **pre-release**. Versions are compared as on the devices:
+`2.0.0-rc1` < `2.0.0-rc2` < `2.0.0`. Installing an older version, such as a release candidate on a device
+that has the release, needs **Allow an older version**.
+
 ## What is saved
 
 Everything the manager saves is in its data folder, outside the repository so it is never committed:

@@ -431,8 +431,11 @@ function cmpVersion(a, b) {
     const d = (x[i] || 0) - (y[i] || 0);
     if (d) return d;
   }
-  const pre = v => /^[\d.]+-/.test(v || '') ? 1 : 0; // 2.0.0-rc1 comes before 2.0.0
-  return pre(b) - pre(a);
+  // 2.0.0-rc1 comes before 2.0.0-rc2, which comes before 2.0.0
+  const pre = v => (String(v || '').split(' ')[0].match(/^[\d.]+-(.*)$/) || [])[1];
+  const p = pre(a), q = pre(b);
+  if (p === undefined || q === undefined) return (q === undefined ? 0 : 1) - (p === undefined ? 0 : 1);
+  return p.localeCompare(q, 'en', { numeric: true });
 }
 
 function renderUpdates() {
@@ -440,6 +443,7 @@ function renderUpdates() {
   if (!repoEdited) {
     $('#repo-url').value = updates.settings.repo;
     $('#repo-branch').value = updates.settings.branch;
+    $('#repo-prerelease').checked = updates.settings.prerelease;
   }
   $('#repo-url').placeholder = updates.settings.default_repo;
   const loc = updates.local, g = loc.git, job = loc.job;
@@ -452,7 +456,9 @@ function renderUpdates() {
     else if (a.error) html += `<p class="error">Agent releases: ${esc(a.error)}</p>`;
     else {
       const older = devices.filter(d => d.status && cmpVersion(d.status.device.version, a.version) < 0).length;
-      html += `<p>Newest agent: <strong>${esc(a.version)}</strong> <span class="muted small">${esc(a.published.slice(0, 10))}</span> ` +
+      html += `<p>Newest agent: <strong>${esc(a.version)}</strong> ` +
+        `${a.prerelease ? '<span class="badge warn">pre-release</span> ' : ''}` +
+        `<span class="muted small">${esc(a.published.slice(0, 10))}</span> ` +
         `<a href="${esc(a.url)}" target="_blank" rel="noopener">release notes</a> · ` +
         `${older ? `${older} device(s) run an older version` : 'every device online has it (or newer)'} ` +
         `<button type="button" class="small" id="install-release" data-tag="${esc(a.tag)}" data-version="${esc(a.version)}">` +
@@ -713,11 +719,12 @@ $('#updates-result').addEventListener('click', ev => {
     $('#log-dialog').showModal();
   }
 });
-['#repo-url', '#repo-branch'].forEach(s => $(s).addEventListener('input', () => { repoEdited = true; }));
+['#repo-url', '#repo-branch', '#repo-prerelease'].forEach(s => $(s).addEventListener('input', () => { repoEdited = true; }));
 $('#repo-form').addEventListener('submit', async ev => {
   ev.preventDefault();
   try {
-    const r = await api('POST', '/api/updates/settings', { repo: $('#repo-url').value, branch: $('#repo-branch').value });
+    const r = await api('POST', '/api/updates/settings', { repo: $('#repo-url').value, branch: $('#repo-branch').value,
+      prerelease: $('#repo-prerelease').checked });
     updates.settings = r.settings;
     repoEdited = false;
     latest = null; // it was about the other repository
