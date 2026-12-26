@@ -10,6 +10,7 @@
 #include <alsa/asoundlib.h>
 
 #include "buffer.h"
+#include "forward.h"
 #include "image.h"
 
 /* ------------------------------------------------------------------ outputs */
@@ -107,6 +108,8 @@ struct output {
     /* Remote control over HDMI-CEC (experimental, PINDI_OUT<n>_CEC_REMOTE=1): the TV remote's buttons,
      * mapped to actions in the web UI (CEC_REMOTE_FILE). The CEC thread owns the device. */
     bool cec_remote;
+    bool cec_forward;    /* buttons without a mapping go to the source (PINDI_OUT<n>_CEC_FORWARD) */
+    struct forward fwd;  /* how the source is reached (forward.c) */
     int cec_tx;          /* CEC_TX_*: standby / wake for the CEC thread to send (atomic), 0 = none */
     pthread_t cec_thr;
     bool cec_thr_started;

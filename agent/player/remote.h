@@ -25,10 +25,11 @@ struct rc_state {
     bool active;       /* we are the TV's active source (what it sends the remote's buttons to) */
     int last_ui;       /* button held: the TV repeats its press */
     bool released;
+    bool fwd;          /* the button went to the source: its release goes there too */
     uint64_t last_ms;
     unsigned seq;      /* buttons received */
     int key;           /* the last one, -1 = none yet */
-    char state[160], shown[320];
+    char state[160], shown[640];
 };
 
 void rc_load(const struct output *o, struct rc_map *m);

@@ -13,8 +13,8 @@ from .switches import write_switch
 from .util import FormError, later, log, run
 
 KEYS = ("ENABLED", "STREAM", "SOURCE_IP", "ROTATE", "MIRROR", "BANDWIDTH", "MODE", "AUDIO", "AUDIO_DELAY_MS",
-        "BACKUP_STREAM", "STANDBY_MIN", "CEC", "CEC_REMOTE", "BRIGHTNESS", "PACING", "OVERLAY", "OVERLAY_SOURCE_IP",
-        "VIA", "LOW_DELAY")
+        "BACKUP_STREAM", "STANDBY_MIN", "CEC", "CEC_REMOTE", "CEC_FORWARD", "BRIGHTNESS", "PACING", "OVERLAY",
+        "OVERLAY_SOURCE_IP", "VIA", "LOW_DELAY")
 
 
 def act_output(form):
@@ -114,6 +114,7 @@ def output_settings(form, n):
         "PINDI_OUT%d_STANDBY_MIN" % n: "" if standby == "0" else standby,
         "PINDI_OUT%d_CEC" % n: "1" if form.get("cec") == "1" else "",
         "PINDI_OUT%d_CEC_REMOTE" % n: "1" if form.get("cec_remote") == "1" else "",
+        "PINDI_OUT%d_CEC_FORWARD" % n: "0" if form.get("cec_forward") == "0" else "",
         "PINDI_OUT%d_AUDIO" % n: "" if audio == "hdmi" else audio,
         "PINDI_OUT%d_AUDIO_DELAY_MS" % n: "" if audio_delay == 80 else str(audio_delay),
     }

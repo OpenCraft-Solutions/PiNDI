@@ -13,8 +13,7 @@ static void offer_take(struct output *o, struct rx *r, uint64_t now)
 {
     LOG("ndi: output %d: taking %s as H.264 over SRT from %s", o->n, r->cur_src, r->offer_url);
     r->offer_warned = false;
-    ndi->recv_destroy(r->recv);
-    r->recv = NULL;
+    rx_recv_close(o, r);
     if (r->hx_mode) {
         hwdec_close(o, &r->hw);
         r->hx_mode = false;

@@ -5,6 +5,7 @@ from .encoders import CODECS, H264_CODECS, h264_encoder, hx_send_available, srt_
 from .env import read_env, write_env
 from .inputs import configured_inputs, inputs
 from .output_settings import default_in_stream, out_setting
+from .remote_source import apply_bluetooth, remote_source
 from .services import restart_sender
 from .streams import own_ports, rtp_dest, srt_shown, srt_url
 from .tally import I2S_PINS, led_settings, tally_address, tsl_port
@@ -12,7 +13,7 @@ from .util import FormError, later, log, valid_name
 
 KEYS = ("ENABLED", "DEVICE", "NAME", "MODE", "AUDIO", "CODEC", "RANGE", "AUDIO_SYNC", "RTP_DEST", "SRT_URL", "KBPS",
         "ANTIFLICKER", "SHUTTER", "DEFLICKER", "DEFLICKER_STRENGTH", "OFFER_SRT",
-        "LED_RED", "LED_GREEN", "LED_BLUE", "LED_COMMON", "TALLY")
+        "LED_RED", "LED_GREEN", "LED_BLUE", "LED_COMMON", "TALLY", "CEC", "REMOTE", "REMOTE_DEVICE")
 
 
 def act_outgoing(form):
@@ -40,6 +41,7 @@ def act_outgoing(form):
             return ("err", str(e))
     log("outgoing: slot %d %s" % (slot, msg))
     later(0.5, restart_sender)
+    later(0.5, apply_bluetooth)
     return ("ok", msg)
 
 
@@ -79,13 +81,15 @@ def save_input(form, inp, slot, keys):
         offer = configured_inputs(env).get(slot, {}).get("OFFER_SRT", "") != "off"
     rng, audio_sync, antiflicker, shutter, deflicker, strength = picture_settings(form)
     tally = tally_address(form)
+    remote = list(remote_source(form, slot, configured_inputs(env)))
     led = led_settings(form, slot, configured_inputs(env), I2S_PINS if csi_audio(env) else ())
     write_env(dict(zip(keys, ["1" if enabled else "0", inp["id"],
                               "" if name == default_in_stream(slot) else name, mode,
                               "" if audio == "auto" else audio, "" if codec == "speedhq" else codec,
                               "" if rng == "full" else rng, "" if audio_sync == "on" else audio_sync,
                               dest, srt, kbps, antiflicker, shutter, "" if deflicker == "off" else deflicker,
-                              "" if strength == "normal" else strength, "" if offer else "off"] + led + [tally])))
+                              "" if strength == "normal" else strength, "" if offer else "off"] + led +
+                         [tally, remote[1], remote[0], remote[2]])))
     if not enabled:
         return "%s is not sent." % inp["label"]
     if codec == "rtp":

@@ -122,6 +122,8 @@ def cec_status(n):
         text += " · last button: " + cec_key_name(code)
     if text and hold:
         text += " · " + hold
+    if text and st.get("forward"):
+        text += " · buttons without a mapping control " + st["forward"]
     return {"state": st.get("state", ""), "seq": st.get("seq", ""), "key": key,
             "name": cec_key_name(code) if code is not None else "", "text": text or "starting"}
 

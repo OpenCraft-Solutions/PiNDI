@@ -670,7 +670,7 @@ AGENT_FILES = ["VERSION", "README.md", "install.sh", "uninstall.sh", "pindi.conf
                "pindi-recorder.c", "pindi-web.py", "pindi-usb.sh", "90-pindi-usb.rules",
                "90-pindi-deck.rules", "90-pindi-keyboard.rules", "pindi.service", "pindi-sender.service",
                "pindi-web.service", "pindi-webd.service", "pindi-guard.service", "pindi-netlog.service",
-               "pindi-recorder.service", "pindi-usb@.service"]
+               "pindi-recorder.service", "pindi-usb@.service", "pindi-bt-remote.service"]
 AGENT_DIRS = ["player", "sender", "web", "web/static"]  # their source files are uploaded too
 SOURCE_TYPES = (".c", ".h", ".py", ".css", ".js", ".svg")
 

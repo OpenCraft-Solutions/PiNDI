@@ -41,6 +41,7 @@ static void srt_add_peer(struct srt_out *s, int sock, const struct sockaddr_in *
 {
     bool no = false;
     srt.setsockflag(sock, SRTO_SNDSYN, &no, sizeof no);
+    srt.setsockflag(sock, SRTO_RCVSYN, &no, sizeof no); /* (cec_out.c reads it) */
     pthread_mutex_lock(&s->mu);
     if (s->npeers == SRT_MAX_PEERS) {
         pthread_mutex_unlock(&s->mu);

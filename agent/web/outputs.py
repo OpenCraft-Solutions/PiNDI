@@ -97,6 +97,7 @@ def outputs():
             "standby": out_setting(env, n, "STANDBY_MIN", "0"),
             "cec": out_setting(env, n, "CEC", "0") == "1",
             "cec_remote": out_setting(env, n, "CEC_REMOTE", "0") == "1",
+            "cec_forward": out_setting(env, n, "CEC_FORWARD", "1") != "0",
             "rotate": out_setting(env, n, "ROTATE", "0"), "mirror": out_setting(env, n, "MIRROR", "none"),
             "brightness": out_setting(env, n, "BRIGHTNESS", "0"),
             "pacing": out_setting(env, n, "PACING", "fast"),

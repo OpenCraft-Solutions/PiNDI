@@ -31,7 +31,7 @@ OUT="pindi-update-$VERSION.tar.gz"
 FILES=(VERSION README.md install.sh uninstall.sh pindi.conf Splash.jpg update-key.pub
        pindi-recorder.c pindi-web.py pindi-usb.sh 90-pindi-*.rules
        pindi.service pindi-sender.service pindi-web.service pindi-webd.service pindi-guard.service
-       pindi-netlog.service pindi-recorder.service pindi-usb@.service)
+       pindi-netlog.service pindi-recorder.service pindi-usb@.service pindi-bt-remote.service)
 # Folders of source files go in as one archive, sources.tar, which install.sh unpacks: devices take packages of
 # at most 200 files.
 SOURCE_DIRS=(player sender web)

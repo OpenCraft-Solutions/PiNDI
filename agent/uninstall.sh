@@ -31,7 +31,7 @@ step "Stopping and removing the PiNDI services"
 # The configuration guard first (the broker's check, and at boot): it would put PiNDI's boot files back.
 for u in pindi-webd.service pindi-guard.service pindi.service pindi-sender.service pindi-web.service \
          pindi-reboot.timer pindi-os-update.timer pindi-os-update.service pindi-reboot.service \
-         pindi-netlog.service pindi-recorder.service; do
+         pindi-netlog.service pindi-recorder.service pindi-bt-remote.service; do
     systemctl disable --now "$u" >/dev/null 2>&1 || true
 done
 # A recordings drive: closed and unmounted (it can be unplugged afterwards).
@@ -47,7 +47,8 @@ rm -f /etc/systemd/system/pindi.service /etc/systemd/system/pindi-sender.service
       /etc/systemd/system/pindi-reboot.service /etc/systemd/system/pindi-os-update.timer \
       /etc/systemd/system/pindi-os-update.service /etc/systemd/system/pindi-drivers.service \
       /etc/systemd/system/pindi-guard.service /etc/systemd/system/pindi-netlog.service \
-      /etc/systemd/system/pindi-recorder.service /etc/systemd/system/pindi-usb@.service /run/pindi-guard.lock
+      /etc/systemd/system/pindi-recorder.service /etc/systemd/system/pindi-usb@.service /run/pindi-guard.lock \
+      /etc/systemd/system/pindi-bt-remote.service
 rm -f /usr/local/bin/pindi-player /usr/local/bin/pindi-sender /usr/local/bin/pindi-recorder /etc/pam.d/pindi-web
 rm -rf /usr/local/lib/pindi /usr/share/pindi /etc/pindi /var/lib/pindi /var/lib/pindi-media /run/pindi \
        /run/pindi-ctl /run/pindi-web /run/pindi-webd /run/pindi-usb

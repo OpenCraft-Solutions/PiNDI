@@ -83,7 +83,8 @@ sed -i 's/\r$//' "$SRC"/player/*.[ch] "$SRC/pindi.service" "$SRC/pindi.conf" \
     "$SRC/pindi-web.py" "$SRC"/web/*.py "$SRC"/web/static/* "$SRC/pindi-web.service" "$SRC/pindi-webd.service" \
     "$SRC"/sender/*.[ch] \
     "$SRC/pindi-sender.service" "$SRC/pindi-guard.service" "$SRC/pindi-recorder.c" "$SRC/pindi-recorder.service" \
-    "$SRC/pindi-netlog.service" "$SRC/pindi-usb@.service" "$SRC/pindi-usb.sh" "$SRC/90-pindi-usb.rules" \
+    "$SRC/pindi-netlog.service" "$SRC/pindi-bt-remote.service" "$SRC/pindi-usb@.service" "$SRC/pindi-usb.sh" \
+    "$SRC/90-pindi-usb.rules" \
     "$SRC/90-pindi-deck.rules" "$SRC/90-pindi-keyboard.rules"
 
 # (A redirection from a missing file would set off the ERR trap even after ||: a PC has no device tree.)
@@ -156,6 +157,14 @@ if [ "$PI" -eq 0 ]; then
 fi
 OPTIONAL_PACKAGES+=("libsrt1.5-gnutls|libsrt1.4-gnutls")
 OPTIONAL_WHY+=("SRT streams can't be sent or received")
+# HDMI-CEC to a captured device (the TVs' remotes control it): the sender runs libCEC's cec-client.
+OPTIONAL_PACKAGES+=("cec-utils")
+OPTIONAL_WHY+=("the TVs' remotes can't control a captured device (USB-CEC adapter)")
+# A Bluetooth remote for a captured device (pindi-bt-remote): BlueZ, and its D-Bus API from Python.
+OPTIONAL_PACKAGES+=("bluez" "python3-dbus" "python3-gi")
+OPTIONAL_WHY+=("the TVs' remotes can't control a captured device as a Bluetooth remote"
+               "the TVs' remotes can't control a captured device as a Bluetooth remote"
+               "the TVs' remotes can't control a captured device as a Bluetooth remote")
 # Recording to a USB drive: its file system is checked (and repaired) before it is mounted.
 OPTIONAL_PACKAGES+=("exfatprogs" "dosfstools")
 OPTIONAL_WHY+=("exFAT recording drives are not checked before use" "FAT32 recording drives are not checked before use")
@@ -343,7 +352,7 @@ if ! id pindi-media >/dev/null 2>&1; then
     useradd --system --user-group --home-dir /var/lib/pindi-media --no-create-home \
         --shell /usr/sbin/nologin pindi-media
 fi
-for g in video audio render gpio; do # (gpio: the tally light)
+for g in video audio render gpio dialout; do # (gpio: the tally light; dialout: a USB-CEC adapter)
     if getent group "$g" >/dev/null; then usermod -aG "$g" pindi-media; fi
 done
 
@@ -457,6 +466,8 @@ udevadm trigger --subsystem-match=hidraw --subsystem-match=input >/dev/null 2>&1
 # The network as the device saw it (links, addresses, other devices and address conflicts, NDI sources), in the
 # journal: why a device could not be reached, found out afterwards.
 put "$SRC/pindi-netlog.service" /etc/systemd/system/pindi-netlog.service 644
+# The TVs' remote buttons as a Bluetooth remote, for an input whose buttons go there (it sleeps otherwise).
+put "$SRC/pindi-bt-remote.service" /etc/systemd/system/pindi-bt-remote.service 644
 
 # NDI sends each video frame as a burst of UDP packets, one burst per receiver. The 208 KB default
 # socket buffer overflows with two receivers at 1080p: the kernel drops packets and every receiver's
@@ -536,11 +547,14 @@ systemctl try-restart systemd-resolved.service || true
 
 systemctl daemon-reload
 systemctl enable pindi.service pindi-webd.service pindi-web.service pindi-sender.service pindi-guard.service \
-    pindi-netlog.service
+    pindi-netlog.service pindi-bt-remote.service
 
 # ---------------------------------------------------------------- boot speed
 step "Optimising boot ($([ "$PI" -eq 1 ] && echo "$BOOT" || echo "a PC: its boot loader left as it is"))"
 
+# Bluetooth stays switched on while an input sends the TVs' remote buttons to a Bluetooth remote (web UI).
+BT_ON=0
+grep -qE '^PINDI_IN[0-9]+_REMOTE="?bluetooth"?$' /etc/default/pindi 2>/dev/null && BT_ON=1
 # The Pi's boot files, up to their verified copies (left unindented: config.txt's lines are written as they stand).
 # A PC has none of PiNDI's.
 if [ "$PI" -eq 1 ]; then
@@ -560,6 +574,8 @@ INITRAMFS=1
 case "$(findmnt -no SOURCE /)" in
     /dev/mmcblk*) INITRAMFS=0 ;;
 esac
+BT="dtoverlay=disable-bt"
+[ "$BT_ON" -eq 0 ] || BT="#dtoverlay=disable-bt"
 # Wi-Fi stays switched on when it was turned on in the web UI (Wi-Fi card).
 WIFI="dtoverlay=disable-wifi"
 if [ -L /etc/systemd/system/sys-subsystem-net-devices-wlan0.device.wants/wpa_supplicant@wlan0.service ]; then
@@ -601,14 +617,14 @@ auto_initramfs=$INITRAMFS
 [pi3]
 gpu_mem=128
 $WIFI
-dtoverlay=disable-bt
+$BT
 [pi4]
 gpu_mem=128
 $WIFI
-dtoverlay=disable-bt
+$BT
 [pi5]
 $WIFI-pi5
-dtoverlay=disable-bt-pi5
+$BT-pi5
 [all]
 # --- PiNDI CSI-2 begin ---
 ${CSI}# --- PiNDI CSI-2 end ---
@@ -669,9 +685,16 @@ unit_exists() { [ -n "$(systemctl list-unit-files --no-legend "$1" 2>/dev/null)"
 # A PC's Wi-Fi stays as the operating system set it up (NetworkManager starts wpa_supplicant.service).
 PI_UNITS=""
 [ "$PI" -eq 0 ] || PI_UNITS="getty@tty1.service console-setup.service keyboard-setup.service wpa_supplicant.service"
+BT_UNITS="bluetooth.service hciuart.service"
+if [ "$BT_ON" -eq 1 ]; then # the Bluetooth remote needs them
+    for u in $BT_UNITS; do
+        unit_exists "$u" && { systemctl unmask "$u" >/dev/null 2>&1; systemctl enable "$u" >/dev/null 2>&1; } || true
+    done
+    BT_UNITS=""
+fi
 for u in \
     $PI_UNITS \
-    bluetooth.service hciuart.service ModemManager.service \
+    $BT_UNITS ModemManager.service \
     NetworkManager-wait-online.service systemd-networkd-wait-online.service \
     e2scrub_reap.service udisks2.service triggerhappy.service \
     dphys-swapfile.service \
@@ -684,7 +707,7 @@ done
 # These get pulled in by other units / D-Bus even when disabled.
 PI_MASK=""
 [ "$PI" -eq 0 ] || PI_MASK="wpa_supplicant.service"
-for u in bluetooth.service hciuart.service $PI_MASK ModemManager.service \
+for u in $BT_UNITS $PI_MASK ModemManager.service \
          NetworkManager-wait-online.service apt-daily.service apt-daily-upgrade.service; do
     if unit_exists "$u"; then
         systemctl mask "$u" >/dev/null 2>&1 || true

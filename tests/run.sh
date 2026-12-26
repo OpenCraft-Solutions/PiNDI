@@ -73,8 +73,11 @@ python3 ppm2png.py /out/multiview.ppm /out/multiview.png && rm /out/multiview.pp
 src=0
 gcc -O2 -g -Wall -Wno-unused-function -pthread -o /tmp/sender-test sender-test.c -I/ndi \
     -lturbojpeg -lasound -lm -ldl && /tmp/sender-test || src=1
+btr=0
+python3 /src/tests/bt-remote-test.py || btr=1
 sh /src/tests/web/run.sh /src/agent pi
 sh /src/tests/web/run.sh /src/agent pc
 [ "$rc" = 0 ] || { echo "mixer test: FAILED"; exit 1; }
 [ "$src" = 0 ] || { echo "sender test: FAILED"; exit 1; }
+[ "$btr" = 0 ] || { echo "Bluetooth remote test: FAILED"; exit 1; }
 '

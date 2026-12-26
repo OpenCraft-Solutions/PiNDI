@@ -288,6 +288,68 @@ Things to know:
 - The last button received is shown in the card. The log (`cec:` lines) shows
   every button and what it did.
 
+#### Controlling the device the picture comes from
+
+A streaming stick, Apple TV, disc player or computer connected to one PiNDI
+can be controlled from every TV that shows it, with the TV's own remote.
+Buttons you have mapped still do what you mapped them to; all the others go to
+the PiNDI the picture comes from, and from there to the device, in one of two
+ways:
+
+- **As a Bluetooth remote** (most devices): the PiNDI pairs with the device
+  as a Bluetooth keyboard and media remote, the standard kind Android TV,
+  Google TV, Fire TV, Apple TV and computers take without installing
+  anything. It uses the Pi's own Bluetooth (a PC needs a Bluetooth adapter).
+  One input per PiNDI.
+- **Through a Pulse-Eight USB-CEC adapter**, for devices that obey HDMI-CEC:
+  capturing the picture doesn't give PiNDI the device's HDMI-CEC line, so the
+  HDMI cable goes through the adapter on its way to the capture card, and the
+  adapter's USB plug into the same PiNDI.
+
+To set it up:
+
+1. On the PiNDI that captures the device, open the input's settings and
+   choose under **Control from the TVs' remotes**, **Send the buttons to**:
+   - **A Bluetooth remote**, and what the device is (Android TV, Google TV or
+     Fire TV; Apple TV; a computer). Save. The first time, Bluetooth switches
+     on at the next reboot (PiNDI keeps it off otherwise).
+   - or the **USB-CEC adapter**, and turn on HDMI-CEC in the device's own
+     settings.
+2. Bluetooth: press **Pair** on the input's card, then pair from the device
+   within two minutes. On a Fire TV: *Settings → Controllers & Bluetooth
+   Devices → Other Bluetooth Devices → Add Bluetooth Devices*, and choose
+   **PiNDI** with the device's name. No PIN is asked. It reconnects by itself
+   after that; **Forget** removes the pairing.
+3. Try it with the **Try** buttons on the input's card: they go the way a TV's
+   buttons go.
+4. On each TV's PiNDI, tick **Use the TV remote's buttons (HDMI-CEC)** as
+   above. **Buttons you don't map** is already set to control the device. The
+   status under Remote buttons names the source while its device can be
+   controlled.
+
+Good to know:
+
+- **Volume, mute, power and input selection always stay with the TV.** They are
+  never sent, and the capturing PiNDI refuses them.
+- **Which buttons arrive is up to the TV.** Most pass the arrows, OK, Back, the
+  numbers and the play buttons over HDMI-CEC; some fewer. Holding an arrow
+  scrolls on the device.
+- On the Bluetooth remote, OK is Enter, the arrows are arrow keys, Back is the
+  device's Back (Esc on an Apple TV or a computer), and play, pause, rewind,
+  fast forward and skip are media keys.
+- It works for streams found by their NDI name (also when PiNDI carries them as
+  H.264 over SRT by itself) and for this device's own inputs. It doesn't work
+  for `rtp://` and `srt://` addresses, or on a mixer's outputs.
+- **There is no password.** Once chosen, anything on the network that can
+  receive the stream can press the device's buttons.
+- Two TVs showing the same device control the same device: the last button wins.
+- Copy protection (HDCP) can keep a capture card from showing a device's
+  picture. This doesn't change that.
+
+In `/etc/default/pindi`: `PINDI_IN<n>_REMOTE` (`bluetooth` or `cec`),
+`PINDI_IN<n>_REMOTE_DEVICE` (`android`, `apple` or `pc`), `PINDI_IN<n>_CEC`
+(the adapter) and `PINDI_OUT<n>_CEC_FORWARD=0` (don't pass buttons on).
+
 ### Graphics over the video (overlay)
 
 An output can show a second NDI stream over its video: lower thirds, a logo, a
@@ -923,6 +985,7 @@ always works.
 | `/etc/wpa_supplicant/wpa_supplicant-wlan0.conf`, `/etc/systemd/network/25-pindi-wifi.network` | Wi-Fi settings (the password is stored only as the derived WPA key) |
 | `/run/pindi/` | Live state from the player, sender and recorder (status, previews, `rec.status`, `in<n>.rec`); root never writes here |
 | `/run/pindi-ctl/` | Live switches, Identify and screens turned off (`out<n>.power`), from the web interface to the player (root only) |
+| `/run/pindi-bt/` | The Bluetooth remote's state and socket (`pindi-bt-remote`); its pairings are BlueZ's, in `/var/lib/bluetooth/` |
 | `/media/pindi/PiNDI/` | Recordings, while a USB drive is in |
 | `/run/pindi-usb/drive` | The recordings drive: device, file system, label, model, size |
 | `/etc/udev/rules.d/90-pindi-usb.rules` | A USB drive plugged in starts `pindi-usb@<partition>` |
@@ -931,7 +994,8 @@ always works.
 
 Services: `pindi` (splash and receiver), `pindi-sender` (outgoing streams),
 `pindi-recorder` (recording, while a drive is in), `pindi-usb@<partition>`
-(checks and mounts the drive), `pindi-netlog` (the network log), `pindi-web`
+(checks and mounts the drive), `pindi-netlog` (the network log),
+`pindi-bt-remote` (the Bluetooth remote, when an input uses it), `pindi-web`
 (web interface), `pindi-webd` (the web interface's privileged part),
 `pindi-os-update` (operating-system updates). Logs:
 `journalctl -u 'pindi*'` (`-b -1` for the boot before), or **View logs** in

@@ -4,6 +4,7 @@ import sys
 import threading
 
 from .broker import broker_main
+from .bt_remote import bt_main
 from .config import HTTP_PORT, PORT, WEB_USER
 from .guard import guard_main
 from .handler import Handler
@@ -21,6 +22,8 @@ def main():
         return guard_main(sys.argv[sys.argv.index("--guard") + 1:])
     if "--netlog" in sys.argv:
         return netlog_main()
+    if "--bt-remote" in sys.argv:
+        return bt_main()
     if os.geteuid() == 0:
         log("warning: the front end is running as root; it is meant to run as %s (pindi-web.service)" % WEB_USER)
     TRAFFIC.start()

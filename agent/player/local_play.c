@@ -130,6 +130,7 @@ int local_play(struct output *o, const char *path, uint64_t *switch_seen, NDIlib
     p.abuf = malloc(LOCAL_ACAP * 2 * sizeof(float));
     struct play_watch w = { .switch_seen = switch_seen, .find = find };
     int ret = 0;
+    forward_local(o, path, "this device");
     while (running && p.abuf) {
         uint64_t now = now_ms();
         if (!play_watch(o, &w, now, &ret) || !local_map(&p) || LOAD(p.lf->magic) != LOCAL_MAGIC)
@@ -151,6 +152,7 @@ int local_play(struct output *o, const char *path, uint64_t *switch_seen, NDIlib
         }
         usleep(2000);
     }
+    forward_none(o);
     audio_close(o);
     free(p.abuf);
     if (p.map)

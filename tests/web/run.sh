@@ -31,7 +31,7 @@ rm -rf /var/lib/pindi/guard # the run before's verified settings: a fresh device
 mkdir -p /etc/pindi /usr/share/pindi /run/pindi /etc/systemd/network
 cp "$AGENT/pindi.conf" /usr/share/pindi/pindi.conf
 cp "$AGENT/pindi.conf" /etc/default/pindi
-printf 'PINDI_IN1_DEVICE="/dev/v4l/by-id/usb-Test"\nPINDI_IN2_DEVICE="/dev/v4l/by-id/usb-Two"\nPINDI_IN2_LED_RED="26"\n' \
+printf 'PINDI_IN1_DEVICE="/dev/v4l/by-id/usb-Test"\nPINDI_IN2_DEVICE="/dev/v4l/by-id/usb-Two"\nPINDI_IN2_LED_RED="26"\nPINDI_IN2_CEC="/dev/serial/by-id/usb-Pulse-Eight_CEC"\nPINDI_IN2_REMOTE="cec"\n' \
     >> /etc/default/pindi # two inputs, unplugged
 tr -d '\r\n' < "$AGENT/VERSION" > /usr/share/pindi/version
 # What the player reports: two outputs, one playing, and the NDI sources it sees. A stand-in for the player's
@@ -46,6 +46,7 @@ outputs
 (while sleep 0.3; do outputs; done) &
 PLAYER=$!
 printf 'state=playing\nsource=HOST (CAM 1)\nvideo=1920x1080 59.94\n' > /run/pindi/out1.status
+printf 'state=ready\nseq=1\nkey=01\nhold=\nforward=RACK (STICK)\n' > /run/pindi/out2.cec
 printf '1920x1080@60*\n1280x720@60\n' > /run/pindi/out1.modes
 printf 'fps=59.94\n' > /run/pindi/out1.latency
 printf 'HOST (CAM 1)\t10.0.0.5:5961\nHOST (OVL)\t10.0.0.5:5962\n' > /run/pindi/sources

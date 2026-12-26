@@ -35,14 +35,17 @@ void set_audio_status(struct input *in, const char *s)
 void status(struct input *in, const char *state, const char *mode, double fps, double cam_fps, int damaged)
 {
     char buf[1280], path[64], audio[sizeof in->audio], picture[sizeof in->picture], tally[sizeof in->tally_why];
+    char cec[sizeof in->cec_state];
     pthread_mutex_lock(&in->lock);
     snprintf(audio, sizeof audio, "%s", in->audio);
     snprintf(picture, sizeof picture, "%s", in->picture);
     snprintf(tally, sizeof tally, "%s", in->tally_why);
+    snprintf(cec, sizeof cec, "%s", in->cec_state);
     pthread_mutex_unlock(&in->lock);
     snprintf(buf, sizeof buf,
-             "state=%s\ndevice=%s\nname=%s\nmode=%s\nfps=%.1f\ncam_fps=%.1f\ndamaged=%d\naudio=%s\npicture=%s\ntally=%s\n",
-             state, in->device, in->name, mode ? mode : "", fps, cam_fps, damaged, audio, picture, tally);
+             "state=%s\ndevice=%s\nname=%s\nmode=%s\nfps=%.1f\ncam_fps=%.1f\ndamaged=%d\naudio=%s\npicture=%s\ntally=%s\n"
+             "cec=%s\n",
+             state, in->device, in->name, mode ? mode : "", fps, cam_fps, damaged, audio, picture, tally, cec);
     snprintf(path, sizeof path, RUN_DIR "/in%d.status", in->n);
     write_file_atomic(path, buf);
 }

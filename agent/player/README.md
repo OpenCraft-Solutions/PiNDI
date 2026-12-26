@@ -23,7 +23,7 @@ library.
 | SRT | `srt` (probe), `srt_play`, `srt_conn` (state in `srt_session.h`), `srt_rx`, `srt_url`, `srt_lib`, `srt_offer`, `ts_demux`, `s302m`, `adec` |
 | Mixer | `mixer_start`, `mix_state`, `mix_sources`, `mix_rx`, `mix_av` (program and preview; its steps `mav_setup`, `mav_idle`, `mav_assign`, `mav_program`, `mav_connect`, `mav_capture`, `mav_fade`, `mav_overlay`, `mav_health`, state in `mav.h`), `mix_compose`, `multiview` (its steps `mv_setup`, `mv_receive`, `mv_frames`, `mv_draw`, state in `mv_state.h`), `mv_text`, `overlay_blend`, `uyvy`, `ndi_out` |
 | Keypads | `deck` (drivers, opening one), `deck_mirabox`, `deck_draw`, `deck_layout`, `deck_side`, `deck_thread` |
-| TV control | `cec`, `remote` |
+| TV control | `cec`, `remote`, `forward` (buttons without a mapping, to the source's PiNDI) |
 
 ## Adding a keypad
 

@@ -23,6 +23,9 @@
  *   PINDI_IN<n>_SHUTTER=60                     USB cameras: shutter 1/60 s (any 1/x), auto; empty = leave
  *   PINDI_IN<n>_DEFLICKER=off                  fast, slow or veryslow: even out LED flicker in the picture
  *   PINDI_IN<n>_DEFLICKER_STRENGTH=normal      strong or max: for deep flicker (camera_flicker, df_turn)
+ *   PINDI_IN<n>_REMOTE=                        the remotes of TVs showing it control the device (cec_out.c):
+ *                                              bluetooth (pindi-bt-remote), cec (PINDI_IN<n>_CEC=/dev/serial/
+ *                                              by-id/..., a USB-CEC adapter); empty = off
  *   PINDI_IN<n>_TALLY=                         its address in a switcher's TSL UMD tally (tally_net.c, also for
  *                                              PINDI_TALLY_PORT, _FROM and _PROGRAM)
  *   PINDI_IN<n>_LED_RED=, _LED_GREEN=, _LED_BLUE=   tally light: GPIO numbers of an RGB LED (tally.c)
@@ -38,6 +41,7 @@
  */
 #include "common.h"
 #include "capture_mode.h"
+#include "cec_out.h"
 #include "device.h"
 #include "eval_watch.h"
 #include "hwenc.h"
@@ -56,6 +60,7 @@ int main(void)
     watch_output();
     signal(SIGTERM, on_signal);
     signal(SIGINT, on_signal);
+    signal(SIGPIPE, SIG_IGN); /* cec-client may end while we write to it */
     read_serial();
     mkdir(RUN_DIR, 0755);
 
@@ -66,6 +71,8 @@ int main(void)
         snprintf(path, sizeof path, RUN_DIR "/in%d.status", n);
         unlink(path);
         snprintf(path, sizeof path, RUN_DIR "/in%d.sdp", n);
+        unlink(path);
+        snprintf(path, sizeof path, RUN_DIR "/in%d.cec", n);
         unlink(path);
         thumb_unlink(n);
         if (strcmp(icfg(n, "ENABLED", "0"), "1") || !*icfg(n, "DEVICE", ""))
@@ -108,6 +115,10 @@ int main(void)
         in->deflicker_strength = !strcasecmp(dfs, "strong") ? 1 : !strcasecmp(dfs, "max") ? 2 : 0;
         pthread_mutex_init(&in->lock, NULL);
         tally_settings(in);
+        snprintf(in->cec_dev, sizeof in->cec_dev, "%s", icfg(n, "CEC", ""));
+        const char *remote = icfg(n, "REMOTE", "");
+        in->remote = !strcmp(remote, "bluetooth") ? REMOTE_BT : !strcmp(remote, "cec") && *in->cec_dev ? REMOTE_CEC
+                                                                                                       : REMOTE_OFF;
     }
     if (!nin) {
         LOG("no outgoing streams configured");

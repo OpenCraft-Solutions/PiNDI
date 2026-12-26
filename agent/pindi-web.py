@@ -5,6 +5,7 @@
   pindi-web.py --broker       the broker, which makes every change (pindi-webd.service)
   pindi-web.py --guard ARGS   the configuration guard (pindi-guard.service, install.sh)
   pindi-web.py --netlog       the network log (pindi-netlog.service)
+  pindi-web.py --bt-remote    the Bluetooth remote (pindi-bt-remote.service)
 
 install.sh puts the package in a folder of its own, named after its contents, and sets WEB_DIR below to it:
 an update or a power cut then never leaves old and new modules mixed. This file is replaced last, atomically.

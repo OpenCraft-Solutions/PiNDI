@@ -15,6 +15,7 @@ struct srt_lib {
     int (*listen)(int s, int backlog);
     int (*accept)(int s, struct sockaddr *a, int *len);
     int (*connect)(int s, const struct sockaddr *a, int len);
+    int (*recvmsg)(int s, char *buf, int len);
     int (*sendmsg2)(int s, const char *buf, int len, void *mctrl);
     int (*close)(int s);
     int (*getsockstate)(int s);

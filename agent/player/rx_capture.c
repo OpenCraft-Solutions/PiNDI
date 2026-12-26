@@ -47,10 +47,13 @@ static void capture_video(struct output *o, struct rx *r, NDIlib_video_frame_v2_
     r->failed_src[0] = 0;
 }
 
-/* A PiNDI sender's offer comes with each connection: (re)try it at once. */
+/* What a PiNDI sender says with each connection: that it takes the remote's buttons, and its offer: (re)try it at
+ * once. */
 static void capture_metadata(struct output *o, struct rx *r, NDIlib_metadata_frame_t *md, uint64_t now)
 {
     char url[96];
+    if (forward_offered(md->p_data))
+        forward_ndi(o, r->recv);
     if (r->offer_ok && offer_parse(md->p_data, r->cur_url, url, sizeof url)) {
         if (strcmp(url, r->offer_url) || strcmp(r->cur_src, r->offer_src)) { /* a new offer: tried at once */
             LOG("ndi: output %d: %s offers H.264 over SRT (%s)", o->n, r->cur_src, url);

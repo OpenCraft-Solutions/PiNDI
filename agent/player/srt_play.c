@@ -62,6 +62,7 @@ static struct srt_rx *srt_rx_new(struct output *o, const char *src, bool audio_o
 
 static void srt_play_free(struct srt_play *p)
 {
+    forward_none(p->o);
     if (p->sock >= 0)
         srt.close(p->sock);
     if (p->lsock >= 0)
@@ -111,6 +112,7 @@ static void srt_read(struct srt_play *p, uint64_t recv_us, uint64_t now)
         if (n < 0 && srt.getlasterror(NULL) / 1000 == 6)
             break;
         LOG("srt: output %d: %s disconnected", o->n, p->x->from);
+        forward_none(o);
         srt.close(p->sock);
         p->sock = -1;
         p->in_eid--;

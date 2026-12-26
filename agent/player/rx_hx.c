@@ -37,7 +37,7 @@ static void hx_reconnect(struct output *o, struct rx *r, uint64_t now, bool to_h
     else
         r2 = ndi->recv_create_v3(&rc);
     if (r2) {
-        ndi->recv_destroy(r->recv);
+        rx_recv_close(o, r);
         r->recv = r2;
         r->hx_mode = to_hx;
         r->key_asked = 0;
@@ -53,8 +53,7 @@ static void hx_reconnect(struct output *o, struct rx *r, uint64_t now, bool to_h
     } else if (to_hx) {
         hwdec_close(o, &r->hw);
     } else { /* no receiver for the NDI library's decoding: reconnect from scratch */
-        ndi->recv_destroy(r->recv);
-        r->recv = NULL;
+        rx_recv_close(o, r);
         r->hx_mode = false;
     }
 }

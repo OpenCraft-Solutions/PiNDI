@@ -4,6 +4,7 @@
 #include "black.h"
 #include "capture.h"
 #include "capture_mode.h"
+#include "cec_out.h"
 #include "hwenc.h"
 #include "input.h"
 #include "local_feed.h"
@@ -55,8 +56,14 @@ void *input_thread(void *arg)
         rtp_open(&in->r, in->n, in->rtp_dest, in->name, in->audio_on, 0);
     if (in->srt)
         srt_open(&in->s, in->n, in->srt_url, in->name, in->audio_on);
+    if (in->remote && send) { /* before the offer: a decoder that takes that leaves NDI */
+        NDIlib_metadata_frame_t f = { .length = 0, .timecode = NDIlib_send_timecode_synthesize, .p_data = CEC_OFFER };
+        ndi->send_add_connection_metadata(send, &f);
+    }
     if (in->offer)
         offer_open(in, send);
+    pthread_t cthr;
+    bool cec = in->remote && !pthread_create(&cthr, NULL, cec_thread, in);
     bool athr = in->audio_on && !pthread_create(&in->athr, NULL, audio_thread, in);
     pthread_t tthr;
     bool tally = !pthread_create(&tthr, NULL, tally_thread, in);
@@ -73,6 +80,8 @@ void *input_thread(void *arg)
     free(in->black);
     if (athr)
         pthread_join(in->athr, NULL);
+    if (cec)
+        pthread_join(cthr, NULL);
     if (tally)
         pthread_join(tthr, NULL);
     rtp_close(&in->r);
