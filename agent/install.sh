@@ -7,8 +7,8 @@ if grep -q $'\r' "$0"; then sed -i 's/\r$//' "$0"; exec bash "$0" "$@"; fi #
 #   cd /home/pindi && bash install.sh [--accept-ndi-license] [--skip-upgrade] [--offline] [--no-reboot]
 #
 # Safe to run again (e.g. after changing Splash.jpg or the player in player/).
-# --offline: no apt at all (the packages must already be installed); used by the web
-# interface's software update. Without Install_NDI_SDK_v6_Linux.tar.gz next to this
+# --offline: no upgrade, and no need for internet access (used by the web interface's software
+# update); packages this version adds are installed only if the package server answers. Without Install_NDI_SDK_v6_Linux.tar.gz next to this
 # script, the NDI SDK that is already installed is kept.
 set -Eeuo pipefail
 
@@ -138,7 +138,7 @@ PACKAGES=(gcc libc6-dev pkg-config
 if [ -f "$SRC/Install_NDI_Advanced_SDK_v6_Linux.tar.gz" ]; then
     PACKAGES+=(libavcodec61)
 fi
-# Installed when apt is used, not required offline (an update package can't add them): boards without
+# Installed when apt is used; not required (a software update adds them when it can): boards without
 # a hardware H.264 decoder (Pi 5) decode H.264 RTP and SRT streams with libavcodec, also loaded at run
 # time; SRT streams need libsrt (1.5 in Bookworm and Trixie, 1.4 in Bullseye). A PC has none either.
 OPTIONAL_PACKAGES=()
@@ -160,42 +160,75 @@ OPTIONAL_WHY+=("SRT streams can't be sent or received")
 # HDMI-CEC to a captured device (the TVs' remotes control it): the sender runs libCEC's cec-client.
 OPTIONAL_PACKAGES+=("cec-utils")
 OPTIONAL_WHY+=("the TVs' remotes can't control a captured device (USB-CEC adapter)")
-# A Bluetooth remote for a captured device (pindi-bt-remote): BlueZ, and its D-Bus API from Python.
-OPTIONAL_PACKAGES+=("bluez" "python3-dbus" "python3-gi")
-OPTIONAL_WHY+=("the TVs' remotes can't control a captured device as a Bluetooth remote"
-               "the TVs' remotes can't control a captured device as a Bluetooth remote"
-               "the TVs' remotes can't control a captured device as a Bluetooth remote")
+# A Bluetooth remote for a captured device (pindi-bt-remote): BlueZ, which Raspberry Pi OS has already (the web
+# interface talks to it over D-Bus itself, so an update without internet access needs nothing more).
+OPTIONAL_PACKAGES+=("bluez")
+OPTIONAL_WHY+=("the TVs' remotes can't control a captured device as a Bluetooth remote")
 # Recording to a USB drive: its file system is checked (and repaired) before it is mounted.
 OPTIONAL_PACKAGES+=("exfatprogs" "dosfstools")
 OPTIONAL_WHY+=("exFAT recording drives are not checked before use" "FAT32 recording drives are not checked before use")
+installed() { dpkg-query -W -f='${Status}' "$1" 2>/dev/null | grep -q "install ok installed"; }
+export DEBIAN_FRONTEND=noninteractive
+APT_OPTS=(-y -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold)
+# One of OPTIONAL_PACKAGES (its alternatives a|b: the first this release has), or a message saying what is lost.
+add_optional() {
+    local pkg="" p
+    for p in ${OPTIONAL_PACKAGES[$1]//|/ }; do
+        if apt-cache show "$p" >/dev/null 2>&1; then pkg=$p; break; fi
+    done
+    if [ -z "$pkg" ] || ! apt-get "${APT_OPTS[@]}" install --no-install-recommends "$pkg"; then
+        echo "Could not install ${pkg:-${OPTIONAL_PACKAGES[$1]}}: ${OPTIONAL_WHY[$1]}." >&2
+    fi
+}
 if [ "$OFFLINE" -eq 1 ]; then
+    # A software update: nothing is upgraded, and it works without internet access. A version that needs a
+    # package the device doesn't have yet gets it when the package server answers (the downloads are time
+    # limited; an installation that started is never cut short).
     step "Checking packages (offline)"
     MISSING=()
     for p in "${PACKAGES[@]}"; do
-        dpkg-query -W -f='${Status}' "$p" 2>/dev/null | grep -q "install ok installed" || MISSING+=("$p")
+        installed "$p" || MISSING+=("$p")
     done
-    if [ "${#MISSING[@]}" -gt 0 ]; then
-        echo "Missing packages: ${MISSING[*]}" >&2
-        echo "This version needs them: run install.sh on the device with internet access." >&2
-        exit 1
+    MISSING_OPTIONAL=()
+    for i in "${!OPTIONAL_PACKAGES[@]}"; do
+        have=0
+        for p in ${OPTIONAL_PACKAGES[$i]//|/ }; do
+            if installed "$p"; then have=1; break; fi
+        done
+        [ "$have" -eq 1 ] || MISSING_OPTIONAL+=("$i")
+    done
+    if [ "${#MISSING[@]}" -gt 0 ] || [ "${#MISSING_OPTIONAL[@]}" -gt 0 ]; then
+        echo "Not installed yet: ${MISSING[*]} $(for i in "${MISSING_OPTIONAL[@]}"; do printf '%s ' "${OPTIONAL_PACKAGES[$i]}"; done)"
+        NET_OPTS=(-o Acquire::http::Timeout=20 -o Acquire::https::Timeout=20 -o Acquire::Retries=1
+                  -o DPkg::Lock::Timeout=120)
+        APT_OPTS+=("${NET_OPTS[@]}")
+        if timeout 180 apt-get "${NET_OPTS[@]}" update; then
+            if [ "${#MISSING[@]}" -gt 0 ]; then
+                apt-get "${APT_OPTS[@]}" install --no-install-recommends "${MISSING[@]}" || true
+            fi
+            for i in "${MISSING_OPTIONAL[@]}"; do add_optional "$i"; done
+        else
+            echo "The package server doesn't answer: the packages above are not installed." >&2
+        fi
+        STILL=()
+        for p in "${MISSING[@]}"; do
+            installed "$p" || STILL+=("$p")
+        done
+        if [ "${#STILL[@]}" -gt 0 ]; then
+            echo "Missing packages: ${STILL[*]}" >&2
+            echo "This version needs them: install it again while the device has internet access." >&2
+            exit 1
+        fi
     fi
 else
     step "Installing packages"
-    export DEBIAN_FRONTEND=noninteractive
-    APT_OPTS=(-y -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold)
     apt-get update
     if [ "$UPGRADE" -eq 1 ]; then
         apt-get "${APT_OPTS[@]}" full-upgrade
     fi
     apt-get "${APT_OPTS[@]}" install --no-install-recommends "${PACKAGES[@]}"
     for i in "${!OPTIONAL_PACKAGES[@]}"; do # one at a time: one that is missing doesn't stop the others
-        pkg=""
-        for p in ${OPTIONAL_PACKAGES[$i]//|/ }; do # the first this release has
-            if apt-cache show "$p" >/dev/null 2>&1; then pkg=$p; break; fi
-        done
-        if [ -z "$pkg" ] || ! apt-get "${APT_OPTS[@]}" install --no-install-recommends "$pkg"; then
-            echo "Could not install ${pkg:-${OPTIONAL_PACKAGES[$i]}}: ${OPTIONAL_WHY[$i]}." >&2
-        fi
+        add_optional "$i"
     done
 fi
 

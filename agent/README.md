@@ -49,7 +49,8 @@ or 5 has two HDMI outputs and Gigabit Ethernet.
 `install.sh` is safe to run again. Options:
 
 - `--skip-upgrade` doesn't run `apt full-upgrade`.
-- `--offline` doesn't use apt at all; the packages must already be installed.
+- `--offline` upgrades nothing and works without internet access. Packages
+  this version adds are installed only if the package server answers.
 - `--no-reboot` skips the reboot at the end. Without a reboot, restart the
   services yourself: `sudo systemctl restart pindi pindi-sender pindi-web`.
 
@@ -135,8 +136,12 @@ Install the package on a device under **System → Software update**:
 - The signature and every file's hash are checked first. Unsigned, changed or
   differently signed packages are refused, and so are older versions unless
   **Allow an older version** is ticked.
-- It installs offline, keeps all settings, shows the log live, and reboots when
-  it's done (about 2 minutes on a Pi 3).
+- It works without internet access, keeps all settings, shows the log live,
+  and reboots when it's done (about 2 minutes on a Pi 3).
+- Nothing is upgraded. If the new version uses a system package the device
+  doesn't have yet, it's installed when the device has internet access;
+  otherwise the feature that needs it waits for an update made online.
+  Required packages that can't be installed stop the update.
 - If the install fails, the files it already replaced are put back and the
   previous version keeps running; the log shows why. The previous version's
   files are also kept in `/var/lib/pindi/previous`.
