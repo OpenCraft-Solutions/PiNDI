@@ -91,9 +91,9 @@ void outputs_publish(void)
         char mode[48] = "";
         if (o->active)
             snprintf(mode, sizeof mode, "%dx%d@%d", o->W, o->H, o->mode.vrefresh);
-        len += snprintf(buf + len, sizeof buf - len, "%d\t%s\t%s\t%s\n", o->n, o->conn_name,
+        len += snprintf(buf + len, sizeof buf - len, "%d\t%s\t%s\t%s\t%s\n", o->n, o->conn_name,
                         o->disabled ? "disabled" : o->active ? "connected" : o->standby ? "standby" : "disconnected",
-                        mode);
+                        mode, o->power_off ? "off" : "on");
     }
     if (!strcmp(buf, last))
         return;

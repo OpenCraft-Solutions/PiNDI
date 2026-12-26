@@ -26,6 +26,7 @@ The API every PiNDI device serves, and that the endpoint manager is built agains
 | 5 | 2.0.0 | each output's `overlay` |
 | 6 | 2.0.0 | the mixer: `mixer` in the status, `POST /api/v1/mixer` |
 | 7 | 2.0.0 | device settings (`GET`/`POST /api/v1/settings`), a web session (`POST /api/v1/session`) |
+| 8 | 2.0.0 | screens on and off (`POST /api/v1/display`), each output's `display.power` |
 
 ## Requests
 
@@ -43,7 +44,7 @@ in 10 minutes). The token is the device's single API token, the same one shown i
 
 ```jsonc
 {
- "api_version": 7,
+ "api_version": 8,
  "device": {
   "name": "Lobby left", "ndi_name": "LOBBY-LEFT", "serial": "10000000abcd1234", "model": "Raspberry Pi 4 Model B",
   "version": "1.3.0", "ip": "192.168.1.50",
@@ -65,7 +66,8 @@ in 10 minutes). The token is the device's single API token, the same one shown i
   "source_ip": "192.168.1.21",         // "" = any sender
   "backup": "", "source": "STUDIO-A (CAM 2)", "video": "1920x1080 59.94p", "format": "Full NDI (SpeedHQ)",
   "audio": "48 kHz stereo", "latency": "2 frames",
-  "display": {"link": "connected", "mode": "1920x1080@60"},
+  "display": {"link": "connected", "mode": "1920x1080@60",
+              "power": "on"},       // "off": turned off with POST /api/v1/display (API version 8; absent before)
   "overlay": {                         // graphics with alpha over the video (API version 5; absent before)
    "stream": "GFX", "source_ip": "",   // the setting: "" = no overlay
    "state": "receiving",               // "searching", "connecting", "receiving", "not shown: no transparency
@@ -211,6 +213,16 @@ already (updates, reboots, every setting): keep it as secret as the administrato
 ### `POST /api/v1/identify`
 
 `{"output": 1}`, or 0 for all outputs. The device name, IP and serial show on the screen for 15 s.
+
+### `POST /api/v1/display`
+
+Turns screens off or on (API version 8): `{"output": 1, "on": false}`, or `"output": 0` for every output.
+Off sends the TV HDMI-CEC Standby and switches the HDMI signal off, so a monitor without HDMI-CEC sleeps too; the
+screen then stays off, whatever arrives, until it is turned on. On brings the signal back and sends the TV Image
+View On and Active Source, so it wakes and changes to this device's input. An output the mixer uses keeps its
+signal (HDMI-CEC only). The request lasts until the next boot. → `200 {"ok": true, "outputs": [1], "on": false,
+"confirmed": true}`: `confirmed` is false when the player hadn't carried it out within 2 s (not running, say).
+Each output's `display.power` in the status says which it is.
 
 ### `POST /api/v1/restart`
 

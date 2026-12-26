@@ -61,7 +61,7 @@ def dashboard(session):
         (t, t, ICONS[t], label) for t, label in TABS))
 
     parts.append(alerts())
-    parts.append(screens_card(outs))
+    parts.append(screens_card(outs, hidden))
     parts.append(sending_card(ins))
     parts.append(device_card(net, outs, ins))
 

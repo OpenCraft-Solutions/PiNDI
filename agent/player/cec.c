@@ -12,29 +12,47 @@ static void cec_dev(const struct output *o, char *dev, size_t n)
 }
 
 /* HDMI-CEC to the TV on this output's port, in the background: cec-ctl first claims a playback-device address,
- * then sends the command. With the remote control on, its thread owns the device and sends it (tx). */
-void cec_send(struct output *o, const char *cmd, int tx)
+ * then sends the command. A wake also tells everyone we are the source to show (Active Source, with the physical
+ * address cec-ctl reports), so the TV changes to our input. With the remote control on, its thread owns the device
+ * and sends both (tx). */
+static void cec_do(struct output *o, const char *cmd, int tx)
 {
-    if (!o->cec)
-        return;
     if (o->cec_remote) {
         LOG("cec: output %d: %s", o->n, cmd);
         __atomic_store_n(&o->cec_tx, tx, __ATOMIC_RELAXED);
         return;
     }
-    char dev[32], line[256];
+    char dev[32], line[768];
     cec_dev(o, dev, sizeof dev);
     if (access(dev, F_OK)) {
         LOG("cec: output %d: %s not present", o->n, dev);
         return;
     }
-    snprintf(line, sizeof line, "cec-ctl -d %s --playback -o PiNDI >/dev/null 2>&1; cec-ctl -d %s --to 0 %s "
-             ">/dev/null 2>&1", dev, dev, cmd);
+    int len = snprintf(line, sizeof line, "cec-ctl -d %s --playback -o PiNDI >/dev/null 2>&1; cec-ctl -d %s --to 0 "
+                       "%s >/dev/null 2>&1", dev, dev, cmd);
+    if (tx == CEC_TX_WAKE)
+        snprintf(line + len, sizeof line - (size_t)len, "; pa=$(cec-ctl -d %s 2>/dev/null | sed -n "
+                 "'s/^[[:space:]]*Physical Address[[:space:]]*: *\\([0-9a-f.]*\\)[[:space:]]*$/\\1/p'); "
+                 "[ -n \"$pa\" ] && [ \"$pa\" != f.f.f.f ] && cec-ctl -d %s --to 15 --active-source phys-addr=$pa "
+                 ">/dev/null 2>&1", dev, dev);
     LOG("cec: output %d: %s", o->n, cmd);
     if (fork() == 0) {
         execl("/bin/sh", "sh", "-c", line, (char *)NULL);
         _exit(1);
     }
+}
+
+/* The automatic standby and wake: only with PINDI_OUT<n>_CEC=1. */
+void cec_send(struct output *o, const char *cmd, int tx)
+{
+    if (o->cec)
+        cec_do(o, cmd, tx);
+}
+
+/* The screen turned on or off from the web interface or the API: always, that is what was asked for. */
+void cec_power(struct output *o, bool on)
+{
+    cec_do(o, on ? "--image-view-on" : "--standby", on ? CEC_TX_WAKE : CEC_TX_STANDBY);
 }
 
 void cec_tx_msg(struct rc_state *r, int to, const uint8_t *data, int len)

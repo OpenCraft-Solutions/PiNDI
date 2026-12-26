@@ -23,7 +23,7 @@ from .recording import act_eject, act_recording
 from .schedule import act_os_update_now, os_update_overdue, OS_UPDATE_OVERDUE_DAYS
 from .services import restart_media
 from .sessions import SESSIONS
-from .switches import act_identify
+from .switches import act_display, act_identify
 from .tls import act_tls, act_tls_self
 from .update import act_update, UPDATE_MAX
 from .util import later, log, read_text, run, write_atomic
@@ -145,6 +145,7 @@ ACTIONS = {
     "/network/confirm": lambda s, f: _network_confirm(s), "/network/revert": lambda s, f: _network_revert(s),
     "/password": act_password, "/device": lambda s, f: act_device(f), "/restore": lambda s, f: act_restore(f),
     "/reset": lambda s, f: act_reset(), "/identify": lambda s, f: act_identify(f),
+    "/display": lambda s, f: act_display(f),
     "/update": lambda s, f: act_update(f), "/os-update": lambda s, f: act_os_update_now(),
     "/api-token": lambda s, f: act_api_token(), "/restart": lambda s, f: _restart(s),
     "/reboot": lambda s, f: _reboot(s), "/tls": lambda s, f: act_tls(f), "/tls/self": lambda s, f: act_tls_self(),

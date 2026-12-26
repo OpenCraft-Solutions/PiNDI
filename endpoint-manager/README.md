@@ -11,7 +11,7 @@ A web GUI for many PiNDI devices ([agent/](../agent/)) at once:
   against every PiNDI display output (columns). Click a crosspoint to switch that output live. Optional previews
   show what each output shows.
 - **Admin:** find Raspberry Pis on the network and install PiNDI on them; select devices, then identify,
-  restart video, reboot, shut down (agent 1.4.0 or newer; a Pi that is shut down stays off until its power is
+  turn their screens on or off (agent 2.0.0 or newer), restart video, reboot, shut down (agent 1.4.0 or newer; a Pi that is shut down stays off until its power is
   cycled), install a software update or remove them; change common settings on all of them at once (time zone,
   daily reboot and OS update times, NDI discovery, groups and transport, network buffers, splash options; agent
   2.0.0 or newer); trust a device's new certificate; change the manager's password; get agent releases and manager updates from GitHub (or a fork).
@@ -67,6 +67,14 @@ Under **Admin**, select devices, tick the settings to change in **Change setting
 and press **Apply to selected**. Only the ticked settings are sent; everything else stays as each device has it
 (the device name is each device's own and isn't offered). Each device checks the values as its own form does,
 and the outcome shows under **Last action**. The time zone field suggests your browser's own.
+
+## Screens on and off
+
+Under **Admin**, select devices and press **Screens off** or **Screens on**: every screen of those devices turns
+off (the TV is sent HDMI-CEC Standby and the HDMI signal goes off, so a monitor without HDMI-CEC sleeps too) or
+back on (the TV wakes and changes to the PiNDI's input). A screen turned off stays off, even when video arrives,
+until it is turned on; a reboot turns it back on. **Devices** and **Monitor** mark screens that are off. For one
+screen, open the device (**Devices**) and use **Turn screen off / on** on its Screens tab. Agent 2.0.0 or newer.
 
 ## Finding and adding devices
 

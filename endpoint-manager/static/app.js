@@ -127,7 +127,8 @@ function renderMonitor() {
 
   const outRows = online.flatMap(d => (d.status.outputs || []).map(o =>
     `<tr><td>${esc(devName(d))}</td><td>${o.n} <span class="muted">${esc(o.connector)}</span></td>` +
-    `<td><span class="dot ${!o.enabled ? '' : playing(o) ? 'ok' : 'warn'}"></span> ${esc(o.enabled ? o.state : 'disabled')}</td>` +
+    `<td><span class="dot ${!o.enabled ? '' : playing(o) ? 'ok' : 'warn'}"></span> ${esc(o.enabled ? o.state : 'disabled')}` +
+    `${screenOff(o) ? ' <span class="badge">turned off</span>' : ''}</td>` +
     `<td>${esc(o.source || o.target)}</td><td>${esc(o.video)}</td><td>${esc(o.latency)}</td></tr>`));
   $('#out-table').innerHTML = '<thead><tr><th>Device</th><th>Output</th><th>State</th><th>Source</th><th>Video</th>' +
     '<th>Latency</th></tr></thead><tbody>' + (outRows.join('') || '<tr><td colspan="6" class="muted">None</td></tr>') + '</tbody>';
@@ -305,10 +306,15 @@ async function route(btn) {
 // ------------------------------------------------------------------ devices: a card each, opening its own pages
 
 let cardsHtml = '';
+// A screen turned off on the device (Screens off, or its own Turn screen off): agent 2.0.0 and newer say so.
+const screenOff = o => !!(o.display && o.display.power === 'off');
+
 function renderDevices() {
   const html = devices.map(d => {
     const s = d.status, outs = (s && s.outputs) || [], o = outs.find(x => x.enabled);
-    const what = !d.online ? esc(d.error) : o ? `${esc(o.state)}${o.source ? ' · <b>' + esc(o.source) + '</b>' : ''}` : 'no screen';
+    const off = outs.filter(x => x.enabled && screenOff(x)).length;
+    const what = !d.online ? esc(d.error) : (o ? `${esc(o.state)}${o.source ? ' · <b>' + esc(o.source) + '</b>' : ''}` : 'no screen') +
+      (off ? ` · <span class="badge">${off === outs.filter(x => x.enabled).length ? 'screens off' : off + ' screen(s) off'}</span>` : '');
     return `<a class="dev-card${d.online ? '' : ' offline'}" href="/d/${esc(d.id)}/">` +
       `<div class="dev-pv">${d.online && o ? `<img data-dev="${esc(d.id)}" data-n="${o.n}" alt="">` : esc(d.online ? 'No screen' : 'Offline')}</div>` +
       `<div class="dev-name"><span>${esc(devName(d))}</span>${deviceBadge(d)}</div>` +
@@ -399,7 +405,8 @@ async function bulk(action) {
     'each stays off until its power is unplugged and plugged back in.')) return;
   try {
     await api('POST', '/api/bulk', { action, ids });
-    toast(`${action} sent to ${ids.length} device(s).`);
+    const what = { screens_on: 'Screens on', screens_off: 'Screens off' }[action] || action;
+    toast(`${what} sent to ${ids.length} device(s): see Last action.`);
   } catch (e) {
     toast(e.message, true);
   }

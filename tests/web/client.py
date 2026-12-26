@@ -144,7 +144,8 @@ for path in ("/mixer/state", "/api/status", "/backup", "/update/log"):
 _, _, dash = req("GET", "/")
 csrf = re.search(r'name="csrf" value="([^"]+)"', dash).group(1)
 # Every form as it is (a few need a file, a password or the device itself: below or not here).
-SKIP = {"/logout", "/reboot", "/restart", "/update", "/reset", "/restore", "/password", "/os-update", "/tls"}
+SKIP = {"/logout", "/reboot", "/restart", "/update", "/reset", "/restore", "/password", "/os-update", "/tls",
+        "/display"}  # /display: its button says on or off (below)
 sent = []
 for action, fields in forms(dash):
     if action in SKIP:
@@ -182,6 +183,23 @@ req("POST", "/output/source", {"csrf": csrf, "n": "1", "pick": "300.1.1.1\tCAM 3
 expect("/output/source refuses a wrong address", flash(req("GET", "/")[2])[0] == "err")
 req("POST", "/output/source", {"csrf": csrf, "n": "9", "pick": "\tCAM 3"})
 expect("/output/source refuses an unknown output", flash(req("GET", "/")[2])[0] == "err")
+
+# Screens off and on: each screen's button, and every screen at once on the Overview (the stand-in player confirms)
+expect("the screens' power buttons", dash.count('action="display"') == 3 and ">Turn screen off</button>" in dash and
+       "All screens off" in dash)
+req("POST", "/display", {"csrf": csrf, "n": "1", "on": "0"})
+page = req("GET", "/")[2]
+expect("/display turns a screen off: %s %s" % flash(page), flash(page) == ("ok", "Output 1 turned off.") and
+       open("/run/pindi-ctl/out1.power").read() == "off\n" and ">Turn screen on</button>" in page and
+       "turned off</span>" in page)
+req("POST", "/display", {"csrf": csrf, "n": "0", "on": "1"})
+page = req("GET", "/")[2]
+expect("/display turns every screen on: %s %s" % flash(page), flash(page) == ("ok", "Every screen turned on.") and
+       not os.path.exists("/run/pindi-ctl/out1.power") and ">Turn screen on</button>" not in page)
+req("POST", "/display", {"csrf": csrf, "n": "9", "on": "0"})
+expect("/display refuses an unknown output", flash(req("GET", "/")[2])[0] == "err")
+req("POST", "/display", {"csrf": csrf, "n": "1", "on": "maybe"})
+expect("/display refuses neither on nor off", flash(req("GET", "/")[2])[0] == "err")
 mixer = {"csrf": csrf, "on": "1", "src1": "CAM 1", "src2": "CAM 2", "ndi_program": "1", "keyboard": "1"}
 for keys, want in (({"key_cut": "Enter", "key_src2": ""}, ("ok", "Mixer saved")),
                    ({"key_cut": "t"}, ("err", "set for both")), ({"key_cut": "blah"}, ("err", "Unknown key"))):
@@ -281,6 +299,22 @@ token = json.loads(body).get("token", "")
 st, _, body = req("GET", "/api/v1/status", headers={"Authorization": "Bearer " + token})
 expect("/api/v1/status with the token: %d" % st, st == 200 and "outputs" in json.loads(body))
 auth = {"Authorization": "Bearer " + token, "Content-Type": "application/json"}
+
+# Screens off and on through the API, and what the status says
+st, _, body = req("POST", "/api/v1/display", json.dumps({"output": 2, "on": False}), auth)
+expect("POST /api/v1/display turns a screen off: %d %s" % (st, body),
+       st == 200 and json.loads(body) == {"ok": True, "outputs": [2], "on": False, "confirmed": True})
+status = json.loads(req("GET", "/api/v1/status", headers=auth)[2])
+expect("the status says which screen is off: %s" % [o["display"] for o in status["outputs"]],
+       status["api_version"] >= 8 and [o["display"]["power"] for o in status["outputs"]] == ["on", "off"])
+st, _, body = req("POST", "/api/v1/display", json.dumps({"output": 0, "on": True}), auth)
+expect("POST /api/v1/display turns every screen on: %d %s" % (st, body),
+       st == 200 and json.loads(body).get("outputs") == [1, 2] and json.loads(body).get("confirmed") is True)
+for bad, code in (({"output": 1, "on": "no"}, 400), ({"output": 9, "on": True}, 404), ({"output": "x", "on": True}, 400)):
+    st, _, body = req("POST", "/api/v1/display", json.dumps(bad), auth)
+    expect("POST /api/v1/display refuses %s: %d %s" % (bad, st, body), st == code)
+st, _, _ = req("POST", "/api/v1/display", json.dumps({"output": 0, "on": False}))
+expect("POST /api/v1/display without the token: %d" % st, st == 401)
 
 # The device settings as data, for the endpoint manager (several devices at once)
 st, _, body = req("GET", "/api/v1/settings", headers=auth)
