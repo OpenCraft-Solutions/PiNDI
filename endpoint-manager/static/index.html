@@ -2,7 +2,13 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#0b0f14">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="PiNDI">
+<link rel="manifest" href="manifest.webmanifest">
 <title>PiNDI Manager</title>
 <link rel="icon" href="favicon.svg" type="image/svg+xml">
 <link rel="stylesheet" href="style.css">
@@ -23,15 +29,23 @@
   <header class="top">
     <span class="brand">Pi<span>NDI</span> <small>Manager</small></span>
     <nav>
-      <a href="#monitor" data-page="monitor">Monitoring</a>
-      <a href="#matrix" data-page="matrix">Video matrix</a>
-      <a href="#admin" data-page="admin">Admin</a>
+      <a href="#devices" data-page="devices"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="2" y="4" width="20" height="13" rx="2"/><path d="M8 21h8M12 17v4"/></svg><span>Devices</span></a>
+      <a href="#monitor" data-page="monitor"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 3v18h18"/><path d="M7 15l4-5 3 3 5-6"/></svg><span>Monitoring</span></a>
+      <a href="#matrix" data-page="matrix"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="2"/><path d="M3 9h18M3 15h18M9 3v18M15 3v18"/></svg><span>Video matrix</span></a>
+      <a href="#admin" data-page="admin"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3M4.9 4.9 7 7M17 17l2.1 2.1M4.9 19.1 7 17M17 7l2.1-2.1"/></svg><span>Admin</span></a>
     </nav>
     <span class="who"><span id="updated" class="muted"></span><button id="logout" class="link">Sign out</button></span>
   </header>
   <div id="banner" class="banner" hidden>You're still using the default password. <a href="#admin">Change it under Admin → Manager.</a></div>
 
   <main>
+    <section id="page-devices" class="page">
+      <div id="dev-cards" class="dev-cards"></div>
+      <div id="dev-empty" class="card hint" hidden>No devices yet. Add them under <a href="#admin">Admin</a>.</div>
+      <p class="muted small">Tap a device to open its own pages (screens, inputs, settings), signed in by the
+        manager.</p>
+    </section>
+
     <section id="page-monitor" class="page">
       <div id="tiles" class="tiles"></div>
       <div id="empty-hint" class="card hint" hidden>No devices yet. Add them under <a href="#admin">Admin</a>.</div>
@@ -87,6 +101,38 @@
             The device login is only used for agents older than 1.3.0, which take updates through their web page.</span>
         </form>
       </div>
+
+      <form class="card" id="settings-form">
+        <div class="card-head"><h2>Change settings on the selected devices</h2>
+          <span id="settings-count" class="muted">0 selected</span></div>
+        <p class="muted small">Tick what to change: the rest stays as each device has it. The outcome shows under
+          Last action above. Needs PiNDI 2.0.0 or newer on the device.</p>
+        <div class="settings-grid">
+          <label class="check"><input type="checkbox" data-set="timezone"> Time zone</label>
+          <input name="timezone" list="tz-list" autocomplete="off" spellcheck="false" disabled>
+          <label class="check"><input type="checkbox" data-set="reboot_at"> Reboot every day at</label>
+          <span><input name="reboot_at" type="time" disabled> <span class="muted small">empty: never</span></span>
+          <label class="check"><input type="checkbox" data-set="os_update_at"> Install OS updates every day at</label>
+          <span><input name="os_update_at" type="time" disabled> <span class="muted small">empty: never</span></span>
+          <label class="check"><input type="checkbox" data-set="discovery"> NDI Discovery Server</label>
+          <input name="discovery" placeholder="empty: mDNS" autocomplete="off" disabled>
+          <label class="check"><input type="checkbox" data-set="recv_groups"> NDI groups to receive from</label>
+          <input name="recv_groups" placeholder="Public" autocomplete="off" disabled>
+          <label class="check"><input type="checkbox" data-set="send_groups"> NDI groups to send to</label>
+          <input name="send_groups" placeholder="Public" autocomplete="off" disabled>
+          <label class="check"><input type="checkbox" data-set="transport"> NDI receive transport</label>
+          <select name="transport" disabled><option value="tcp">TCP (recommended)</option>
+            <option value="udp">UDP (the NDI default)</option></select>
+          <label class="check"><input type="checkbox" data-set="net_buffers"> Large network buffers</label>
+          <select name="net_buffers" disabled><option value="1">On (recommended)</option><option value="">Off</option></select>
+          <label class="check"><input type="checkbox" data-set="splash_info"> IP, serial and status on the splash</label>
+          <select name="splash_info" disabled><option value="1">Show</option><option value="">Hide</option></select>
+          <label class="check"><input type="checkbox" data-set="frame_timeout"> Splash when a source stops for 10 s</label>
+          <select name="frame_timeout" disabled><option value="1">Yes</option><option value="">No: keep the last picture</option></select>
+        </div>
+        <datalist id="tz-list"></datalist>
+        <button>Apply to selected</button>
+      </form>
 
       <div class="card" id="updates-card">
         <div class="card-head">

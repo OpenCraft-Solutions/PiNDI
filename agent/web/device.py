@@ -3,9 +3,9 @@ import os
 import re
 
 from .env import read_env, write_env
-from .hostname import hostname_for, set_hostname
+from .hostname import device_name, hostname_for, set_hostname
 from .ndi_config import ndi_settings, TRANSPORTS, write_ndi_settings
-from .schedule import set_os_update_time, set_reboot_time
+from .schedule import os_update_time, reboot_time, set_os_update_time, set_reboot_time
 from .services import restart_media
 from .timezone import current_timezone, timezones
 from .tls import ensure_cert
@@ -105,3 +105,34 @@ def act_device(form):
         restart_media()
     later(0.5, apply)
     return ("ok", "Device settings saved. Video and outgoing streams are restarting.")
+
+
+FLAGS = ("net_buffers", "splash_info", "frame_timeout")  # check boxes in the form, true/false in the API
+
+
+def device_settings():
+    """The Device settings form's values (GET /api/v1/settings). The NDI licence is left out: it is per device."""
+    env = read_env()
+    ns = ndi_settings()
+    return {"name": device_name(), "timezone": current_timezone(), "discovery": ns["discovery"],
+            "recv_groups": ns["recv_groups"], "send_groups": ns["send_groups"], "transport": ns["transport"],
+            "net_buffers": env.get("PINDI_NET_BUFFERS") != "0", "reboot_at": reboot_time(),
+            "os_update_at": os_update_time(), "splash_info": env.get("PINDI_SPLASH_INFO") != "0",
+            "frame_timeout": (env.get("PINDI_FRAME_TIMEOUT_MS") or "0") not in ("", "0")}
+
+
+def api_settings(data):
+    """POST /api/v1/settings: change the settings given, keep the rest (checked as the form is): (code, result)."""
+    current = device_settings()
+    unknown = sorted(k for k in data if k not in current)
+    if unknown:
+        return 400, {"error": "unknown setting: %s" % ", ".join(unknown)}
+    form = dict(current, **data)
+    for k in FLAGS:
+        v = form[k]
+        form[k] = "1" if v is True or str(v).lower() in ("1", "true", "on", "yes") else ""
+    form = {k: v if k in FLAGS else str(v if v is not None else "").strip() for k, v in form.items()}
+    kind, msg = act_device(form)
+    if kind != "ok":
+        return 400, {"error": msg}
+    return 200, {"ok": True, "message": msg, "settings": device_settings()}

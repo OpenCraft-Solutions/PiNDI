@@ -16,13 +16,13 @@ el.textContent=s.state;el.className='mix-state'+(s.state==='live'?' live':'');})
 function keyName(c){return c.replace(/^(Key|Digit)/,'').replace(/^Numpad(\d|Enter)$/,'$1').toLowerCase();}
 function say(t){msg.textContent=t||'';}
 function send(p){if(busy)return;busy=true;var f=new URLSearchParams(p);f.set('csrf',csrf);
-fetch('/mixer/set',{method:'POST',credentials:'same-origin',body:f}).then(function(r){
-if(r.redirected||r.status===401){location.href='/login?next=/mixer';return null;}
+fetch('mixer/set',{method:'POST',credentials:'same-origin',body:f}).then(function(r){
+if(r.redirected||r.status===401){location.href='login?next=/mixer';return null;}
 return r.json().then(function(d){if(!r.ok){say(d.error||('Error '+r.status));return null;}say('');return d;});})
 .then(function(d){if(d)show(d);}).catch(function(){say('No answer from the device.');})
 .then(function(){busy=false;});}
-function poll(){if(document.hidden)return;fetch('/mixer/state',{credentials:'same-origin'}).then(function(r){
-if(r.status===401){location.href='/login?next=/mixer';return null;}return r.ok?r.json():null;})
+function poll(){if(document.hidden)return;fetch('mixer/state',{credentials:'same-origin'}).then(function(r){
+if(r.status===401){location.href='login?next=/mixer';return null;}return r.ok?r.json():null;})
 .then(function(d){if(d&&!busy)show(d);}).catch(function(){});}
 root.addEventListener('click',function(e){var b=e.target.closest('.mix-src');if(b){var p={};p[b.dataset.bus]=b.dataset.src;send(p);}});
 cut.addEventListener('click',function(){send({cut:'1'});});

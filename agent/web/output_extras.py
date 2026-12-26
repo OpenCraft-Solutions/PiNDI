@@ -32,7 +32,7 @@ def cec_editor(o, hidden, cec_cfg, cec_srcs):
     return (
         '<details class="cfg" id="out%d-cec"><summary>Remote buttons (experimental)</summary>'
         '<p class="status">Remote control: <span data-k="out%d.cec">%s</span></p>'
-        '<form method="post" action="/cec-remote" data-cec="%d">%s<input type="hidden" name="n" value="%d">'
+        '<form method="post" action="cec-remote" data-cec="%d">%s<input type="hidden" name="n" value="%d">'
         '<div class="cec-rows">%s</div><p class="hint cec-none"%s>No buttons mapped yet.</p>'
         '<button type="button" class="secondary" data-cec-add>Add mapping</button>'
         '<label>Channel list for Next / Previous (optional)</label>'
@@ -91,6 +91,6 @@ def mix_note(n, mix_roles, mix_names):
     """An output with a mixer role: what it shows instead of its own stream."""
     if n not in mix_roles:
         return ""
-    return ('<p class="msg warn">Mixer mode: this output shows the %s (<a href="/mixer">open the mixer</a>, '
+    return ('<p class="msg warn">Mixer mode: this output shows the %s (<a href="mixer">open the mixer</a>, '
             '<a href="#mixer">set up</a>). Its own stream settings below are not used.</p>' %
             esc(mix_names[mix_roles[n]].split(": ")[1]))

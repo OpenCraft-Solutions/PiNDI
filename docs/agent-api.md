@@ -25,6 +25,7 @@ The API every PiNDI device serves, and that the endpoint manager is built agains
 | 4 | 1.7.0 | H.264 RTP and SRT: `rtp://` and `srt://` output streams, the inputs' `codec`, `rtp_dest` and `srt_url`, their SDP files |
 | 5 | 2.0.0 | each output's `overlay` |
 | 6 | 2.0.0 | the mixer: `mixer` in the status, `POST /api/v1/mixer` |
+| 7 | 2.0.0 | device settings (`GET`/`POST /api/v1/settings`), a web session (`POST /api/v1/session`) |
 
 ## Requests
 
@@ -42,7 +43,7 @@ in 10 minutes). The token is the device's single API token, the same one shown i
 
 ```jsonc
 {
- "api_version": 6,
+ "api_version": 7,
  "device": {
   "name": "Lobby left", "ndi_name": "LOBBY-LEFT", "serial": "10000000abcd1234", "model": "Raspberry Pi 4 Model B",
   "version": "1.3.0", "ip": "192.168.1.50",
@@ -178,6 +179,34 @@ program or `blank` ends it. So
 within a few milliseconds, and the status then shows it. `400` for a source that isn't set up, or a value that
 isn't true or false. `409` while mixer mode is off. The sources, labels and the outputs' roles are set up in the
 web interface only.
+
+### `GET /api/v1/settings`
+
+The Device settings form's values (API version 7; the NDI licence, which is per device, is left out):
+
+```json
+{"name": "Lobby", "timezone": "Europe/Berlin", "discovery": "", "recv_groups": "", "send_groups": "",
+ "transport": "tcp", "net_buffers": true, "reboot_at": "04:30", "os_update_at": "", "splash_info": true,
+ "frame_timeout": false}
+```
+
+`transport` is `tcp` or `udp`; `reboot_at` and `os_update_at` are `HH:MM` or `""` (never). Several servers or
+groups are comma separated.
+
+### `POST /api/v1/settings`
+
+Any subset of the keys above; the rest stay as they are. The values are checked as the form checks them, and
+the video restarts only when something it uses changed (the name, NDI settings, network buffers, splash).
+→ `200 {"ok": true, "message": "Device settings saved.", "settings": {...}}`, `400 {"error": "..."}` for a wrong
+value or an unknown key. The endpoint manager changes several devices at once this way.
+
+### `POST /api/v1/session`
+
+A session for the device's web interface, signed in as its first administrator (API version 7):
+→ `200 {"session": "...", "user": "pindi"}`. Send it as the cookie `pindi_session`. The endpoint manager opens the
+device's pages through itself this way, so nobody signs in to each device: it sends `X-Forwarded-Prefix: /d/<id>`,
+and the pages' links (relative, under `<base href>`) follow that path. The token allows as much as a sign-in
+already (updates, reboots, every setting): keep it as secret as the administrator's password.
 
 ### `POST /api/v1/identify`
 

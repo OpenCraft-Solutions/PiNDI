@@ -873,6 +873,9 @@ they trust (upload it in Device settings), or a network you trust.
 | `POST /api/v1/update` | the signed update package itself (`?downgrade=1` allows an older version) | Installs it like **System → Software update**, then reboots |
 | `GET /api/v1/update` | | `{"state": "running" / "failed" / "done" / "", "log": "..."}` |
 | `POST /api/v1/token` | `{"user": "...", "password": "..."}`, no token | The API token, for an administrator's user and password (same lockouts as signing in) |
+| `GET /api/v1/settings` | | Device settings (name, time zone, NDI discovery, groups, transport, network buffers, daily reboot and OS update times, splash options) as JSON |
+| `POST /api/v1/settings` | `{"timezone": "Europe/Berlin", "reboot_at": "04:30"}` (any subset) | Changes those device settings, checked as the form checks them |
+| `POST /api/v1/session` | | A web interface session (cookie `pindi_session`) as the device's administrator: the endpoint manager opens the device's pages with it |
 
 The full reference is in [docs/agent-api.md](../docs/agent-api.md).
 

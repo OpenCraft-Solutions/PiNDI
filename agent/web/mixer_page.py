@@ -51,14 +51,14 @@ def mixer_settings_html(hidden, outs, srcs):
                 for v, t in MIXER_ROLES)) for o in outs) or '<p class="hint">No display outputs reported.</p>'
     st = mixer_state(cfg)
     status = ('<p class="status">On: program <b>%s</b>, preview <b>%s</b>, overlay %s. '
-              '<a class="button" href="/mixer">Open the mixer</a></p>' % (
+              '<a class="button" href="mixer">Open the mixer</a></p>' % (
                   esc(next((s["label"] for s in st["sources"] if s["source"] == st["program"]), "-")),
                   esc(next((s["label"] for s in st["sources"] if s["source"] == st["preview"]), "-")),
                   "on" if st["overlay"] else "off") if st["on"] else
               '<p class="hint">Mixer mode is off: every output plays its own stream.</p>')
     return (
         '<section class="card" id="mixer" data-pane="mixer"><h2>Mixer <span class="badge%s">%s</span></h2>%s'
-        '<form method="post" action="/mixer">%s'
+        '<form method="post" action="mixer">%s'
         '<label class="check"><input type="checkbox" name="on" value="1"%s> Mixer mode '
         '<span class="hint">(switch between the sources below; the outputs show the program, preview or '
         'multiview)</span></label>'
@@ -124,7 +124,7 @@ def mixer_page(session):
     st, keys = mixer_state(cfg), cfg["keys"]
     if not st["on"]:
         body = ('<section class="card"><h2>Mixer</h2><p>Mixer mode is off, or has no sources or outputs set up.</p>'
-                '<a class="button" href="/#mixer">Set up the mixer</a></section>')
+                '<a class="button" href="./#mixer">Set up the mixer</a></section>')
         return page("Mixer", body, session["user"], session["csrf"])
 
     def bus(name):
@@ -136,7 +136,7 @@ def mixer_page(session):
     body = (
         '<div id="mixer" data-csrf="%s" data-keys="%s"><div class="mix-top"><h2>Mixer</h2><span class="mix-msg" id="mix-msg" '
         'role="status"></span><span class="mix-behind" id="mix-behind" hidden>The Pi is behind: preview and '
-        'multiview slowed down</span><a href="/#mixer" class="mix-setup">Set up</a></div>'
+        'multiview slowed down</span><a href="./#mixer" class="mix-setup">Set up</a></div>'
         '<div class="mix-bus"><h3>Program</h3><div class="mix-row" data-row="program">%s</div></div>'
         '<div class="mix-bus"><h3>Preview</h3><div class="mix-row" data-row="preview">%s</div></div>'
         '<div class="mix-actions"><button type="button" class="mix-cut" id="mix-cut">CUT</button>'
@@ -152,4 +152,4 @@ def mixer_page(session):
                     esc(", ".join("%s %s" % (keys[a].capitalize(), name.lower()) for a, name, _ in MIXER_KEY_ACTIONS
                                   if keys[a] and a != "lock" and (not a.startswith("src") or a == "src1"))),
                     "" if st["player"] else ' <span class="warn">The player is not running.</span>'))
-    return page("Mixer", body, session["user"], session["csrf"], script="/mixer.js", wide=True)
+    return page("Mixer", body, session["user"], session["csrf"], script="mixer.js", wide=True)

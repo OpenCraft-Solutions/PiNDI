@@ -47,8 +47,8 @@ def dashboard(session):
     if session.get("net") is not None:  # the broker's pending network change
         parts.append(
             '<div class="msg warn"><b>New network settings are active.</b> They will be undone in '
-            '<span id="countdown">%d</span> s unless you keep them.<form method="post" action="/network/confirm">'
-            '%s<button>Keep these settings</button> <button class="secondary" formaction="/network/revert">'
+            '<span id="countdown">%d</span> s unless you keep them.<form method="post" action="network/confirm">'
+            '%s<button>Keep these settings</button> <button class="secondary" formaction="network/revert">'
             'Undo now</button></form></div>' % (session["net"], hidden))
 
     net = live_network()

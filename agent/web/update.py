@@ -193,14 +193,14 @@ def update_page(session):
     text = {"running": "Installing&hellip; do not switch the device off.",
             "failed": "The update failed; the previous version is still running. See the log.",
             "done": "Installed. The device is rebooting.", "": "No update has run since the last reboot."}
-    body = ('<section class="card"><nav class="top"><a href="/">&larr; Back</a></nav><h2>Software update</h2>'
+    body = ('<section class="card"><nav class="top"><a href="./">&larr; Back</a></nav><h2>Software update</h2>'
             '<p><span data-k="update_state" class="state">%s</span></p><pre class="log" id="update-log">%s</pre>'
             '</section>' % (text[state], esc(read_text(UPDATE_LOG)[-20000:])))
     return page("Update", body, session["user"], session["csrf"])
 
 
 def os_update_page(session):
-    body = ('<section class="card"><nav class="top"><a href="/">&larr; Back</a></nav><h2>OS update log</h2>'
+    body = ('<section class="card"><nav class="top"><a href="./">&larr; Back</a></nav><h2>OS update log</h2>'
             '<p>%s</p><pre class="log">%s</pre></section>' %
             (os_update_text(), esc(read_text(OS_UPDATE_LOG)[-20000:] or "No OS update has run from this device.")))
     return page("OS updates", body, session["user"], session["csrf"])

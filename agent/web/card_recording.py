@@ -17,7 +17,7 @@ def recording_card(hidden):
         for i in rec["inputs"]) or '<p class="hint">No inputs set up yet.</p>'
     eject = ""
     if rec["drive"]:
-        eject = ('<form method="post" action="/recording/eject" data-confirm="Stop recording and unmount the drive? '
+        eject = ('<form method="post" action="recording/eject" data-confirm="Stop recording and unmount the drive? '
                  'Recording starts again when a drive is plugged in.">%s<button class="secondary">Stop recording and '
                  'eject the drive</button></form>' % hidden)
     return (
@@ -25,7 +25,7 @@ def recording_card(hidden):
         '<dl><dt>State</dt><dd><span data-k="rec.state" class="state">%s</span></dd>'
         '<dt>Drive</dt><dd data-k="rec.drive">%s</dd>%s</dl>%s'
         '<details class="cfg" id="rec-cfg"><summary>Settings</summary>'
-        '<form method="post" action="/recording">%s'
+        '<form method="post" action="recording">%s'
         '<label class="check"><input type="checkbox" name="on" value="1"%s> Record automatically when a USB drive is '
         'plugged in</label>'
         '<h3 class="group">Inputs to record</h3>%s'

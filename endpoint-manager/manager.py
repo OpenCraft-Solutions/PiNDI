@@ -476,8 +476,28 @@ class Fleet:
 
 
 BULK = {"reboot": ("POST", "/api/v1/reboot", None), "restart": ("POST", "/api/v1/restart", None),
-        "identify": ("POST", "/api/v1/identify", {"output": 0}), "shutdown": ("POST", "/api/v1/shutdown", None)}
-BULK_API = {"shutdown": 3}  # the api_version an action needs, where above 1
+        "identify": ("POST", "/api/v1/identify", {"output": 0}), "shutdown": ("POST", "/api/v1/shutdown", None),
+        "settings": ("POST", "/api/v1/settings", None)}
+BULK_API = {"shutdown": 3, "settings": 7}  # the api_version an action needs, where above 1
+API_AGENT = {2: "1.3.0", 3: "1.4.0", 7: "2.0.0"}  # the agent that brought it
+# Device settings changed on several devices at once (not the name, which is each device's own).
+SETTINGS_TEXT = ("timezone", "discovery", "recv_groups", "send_groups", "transport", "reboot_at", "os_update_at")
+SETTINGS_FLAGS = ("net_buffers", "splash_info", "frame_timeout")
+
+
+def bulk_settings(data):
+    """The settings to send, from the browser's: only known keys, text as text and flags as true/false."""
+    out = {}
+    for k, v in (data or {}).items():
+        if k in SETTINGS_TEXT and isinstance(v, str) and len(v) <= 300:
+            out[k] = v.strip()
+        elif k in SETTINGS_FLAGS and isinstance(v, bool):
+            out[k] = v
+        else:
+            raise ValueError("unknown setting or value: %s" % k)
+    if not out:
+        raise ValueError("choose the settings to change")
+    return out
 
 
 def web_update(fleet, dev_id, package, downgrade, login):
@@ -492,7 +512,7 @@ def web_update(fleet, dev_id, package, downgrade, login):
         web.close()
 
 
-def run_bulk(fleet, action, ids, package=None, downgrade=False, login=None):
+def run_bulk(fleet, action, ids, package=None, downgrade=False, login=None, body=None):
     """In the background: each device's outcome shows in its "action"."""
     def one(dev_id):
         fleet.set_action(dev_id, action, "running", "uploading the package" if package else "")
@@ -503,10 +523,12 @@ def run_bulk(fleet, action, ids, package=None, downgrade=False, login=None):
             elif package is not None:
                 r = web_update(fleet, dev_id, package, downgrade, login)
             elif fleet.api_version(dev_id) < BULK_API.get(action, 1):
-                raise DeviceError("needs PiNDI 1.4.0 or newer on the device: update it first")
+                raise DeviceError("needs PiNDI %s or newer on the device: update it first" %
+                                  API_AGENT[BULK_API[action]])
             else:
-                method, path, body = BULK[action]
-                r = fleet.call(dev_id, method, path, body)
+                method, path, fixed = BULK[action]
+                r = fleet.call(dev_id, method, path, body if body is not None else fixed,
+                               timeout=30 if action == "settings" else DEVICE_TIMEOUT)
             fleet.set_action(dev_id, action, "ok", r.get("message", ""))
         except DeviceError as e:
             fleet.set_action(dev_id, action, "failed", str(e))
@@ -1153,17 +1175,66 @@ class Auth:
         return ""
 
 
+# ---------------------------------------------------------------- the devices' pages, through the manager
+
+PROXY_BODY_MAX = 64 * 1024 * 1024  # a software update from the device's page (base64, in a form)
+PROXY_TIMEOUT = 20
+PROXY_PATH = re.compile(r"^/d/([0-9a-f]{12})(/.*)?$")
+
+
+class DeviceSessions:
+    """Each manager session's sessions on the devices' web interfaces (POST /api/v1/session with the device's
+    API token): the browser never sees them, nor signs in to a device."""
+
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.items = {}
+
+    def get(self, fleet, manager_token, dev_id, renew=False):
+        key = (manager_token, dev_id)
+        with self.lock:
+            if not renew and key in self.items:
+                return self.items[key]
+        version = fleet.api_version(dev_id)
+        if version == 0:
+            raise DeviceError("the device hasn't answered the manager yet: is it on?")
+        if version < 7:
+            raise DeviceError("this device runs an older PiNDI: update it to 2.0.0 or newer to open its pages "
+                              "from the manager")
+        session = fleet.call(dev_id, "POST", "/api/v1/session", {}).get("session", "")
+        if not session:
+            raise DeviceError("the device gave no session")
+        with self.lock:
+            self.items[key] = session
+        return session
+
+    def drop(self, manager_token):
+        with self.lock:
+            self.items = {k: v for k, v in self.items.items() if k[0] != manager_token}
+
+
+def proxy_error(dev_name, address, message):
+    """A small page in the agent's colours when a device's pages can't be opened."""
+    return ("<!doctype html><html lang=en><head><meta charset=utf-8><meta name=viewport "
+            "content='width=device-width,initial-scale=1'><title>%s</title><link rel=stylesheet href=/style.css>"
+            "</head><body><main><div class='card'><h2>%s</h2><p>%s</p><p><a href='/'>&lsaquo; All devices</a>"
+            " &middot; <a href='https://%s/' target=_blank rel=noopener>open the device directly</a></p></div>"
+            "</main></body></html>" % (html.escape(dev_name), html.escape(dev_name), html.escape(message),
+                                       html.escape(address))).encode()
+
+
 # ---------------------------------------------------------------- web server
 
 class Handler(http.server.BaseHTTPRequestHandler):
     server_version = "PiNDI-Manager/" + VERSION
     fleet = auth = scanner = installer = updates = None
+    device_sessions = DeviceSessions()
 
     def log_message(self, fmt, *args):
         pass
 
     def send(self, code, body, ctype="application/json", headers=()):
-        data = json.dumps(body).encode() if ctype == "application/json" else body
+        data = body if isinstance(body, bytes) else json.dumps(body).encode() if ctype == "application/json" else body
         self.send_response(code)
         self.send_header("Content-Type", ctype)
         self.send_header("Content-Length", str(len(data)))
@@ -1199,8 +1270,64 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return None
         return data
 
+    def proxy(self, method, url):
+        """/d/<id>/...: the device's own web interface, signed in with the manager's session on it. Its links are
+        relative to the prefix it is told (X-Forwarded-Prefix); its redirects are put under it here. A form's
+        CSRF token is the device's, and the manager's cookie is SameSite=Strict: no cross-site requests."""
+        m = PROXY_PATH.match(url.path)
+        token = self.session()
+        if not m or not self.auth.valid(token):
+            return self.redirect("/")
+        dev_id, sub = m.group(1), m.group(2)
+        if not sub:
+            return self.redirect("/d/%s/" % dev_id)
+        try:
+            dev = self.fleet.get(dev_id)
+        except DeviceError:
+            return self.redirect("/")
+        body = None
+        if method == "POST":
+            body = self.body(PROXY_BODY_MAX)
+            if body is None:
+                return
+        path = sub + ("?" + url.query if url.query else "")
+        prefix = "/d/" + dev_id
+        try:
+            for attempt in (0, 1):
+                session = self.device_sessions.get(self.fleet, token, dev_id, renew=attempt > 0)
+                status, data, headers = device_request(
+                    dev["address"], dev["fingerprint"], method, path, body=body,
+                    ctype=self.headers.get("Content-Type", "application/x-www-form-urlencoded"),
+                    timeout=UPDATE_TIMEOUT if body and len(body) > BODY_MAX else PROXY_TIMEOUT,
+                    headers={"Cookie": "pindi_session=" + session, "X-Forwarded-Prefix": prefix})
+                expired = status == 401 or status in (302, 303) and headers.get("Location", "").startswith("/login")
+                if not expired:
+                    break
+                if method != "GET":  # the form's CSRF token was the old session's: open the page again
+                    self.device_sessions.get(self.fleet, token, dev_id, renew=True)
+                    return self.redirect(prefix + "/")
+        except DeviceError as e:
+            return self.send(502, proxy_error(dev.get("name") or dev["address"], dev["address"], str(e)),
+                             "text/html; charset=utf-8")
+        out = []
+        location = headers.get("Location", "")
+        if location:
+            out.append(("Location", prefix + location if location.startswith("/") else location))
+        for k in ("Content-Disposition", "Content-Security-Policy"):
+            if headers.get(k):
+                out.append((k, headers[k]))
+        self.send(status, data, headers.get("Content-Type", "application/octet-stream"), out)
+
+    def redirect(self, where):
+        self.send_response(303)
+        self.send_header("Location", where)
+        self.send_header("Content-Length", "0")
+        self.end_headers()
+
     def do_GET(self):
         url = urllib.parse.urlparse(self.path)
+        if url.path.startswith("/d/"):
+            return self.proxy("GET", url)
         if not url.path.startswith("/api/"):
             return self.static(url.path)
         if not self.auth.valid(self.session()):
@@ -1240,6 +1367,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
 
     def do_POST(self):
         url = urllib.parse.urlparse(self.path)
+        if url.path.startswith("/d/"):
+            return self.proxy("POST", url)  # the device's own forms, with the device's CSRF token
         # Cross-site forms can't set custom headers: together with the SameSite cookie, no CSRF.
         if self.headers.get("X-PiNDI-Manager") != "1":
             return self.send(403, {"error": "missing X-PiNDI-Manager header"})
@@ -1266,6 +1395,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
         try:
             if url.path == "/api/logout":
                 self.auth.logout(token)
+                self.device_sessions.drop(token)
                 return self.send(200, {"ok": True}, headers=[("Set-Cookie", "pindi_manager=; Path=/; Max-Age=0")])
             if url.path == "/api/password":
                 err = self.auth.change(str(data.get("current", "")), str(data.get("new", "")), token)
@@ -1290,6 +1420,11 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 if action not in BULK or not ids:
                     return self.send(400, {"error": "choose devices and an action"})
                 run_bulk(self.fleet, action, ids)
+                return self.send(202, {"ok": True})
+            if url.path == "/api/settings":
+                if not ids:
+                    return self.send(400, {"error": "select the devices first"})
+                run_bulk(self.fleet, "settings", ids, body=bulk_settings(data.get("settings")))
                 return self.send(202, {"ok": True})
             if url.path == "/api/discover":
                 self.scanner.start(str(data.get("network", "")))
@@ -1343,7 +1478,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return self.send(404, b"Not found", "text/plain")
         with open(full, "rb") as f:
             data = f.read()
-        ctype = mimetypes.guess_type(full)[0] or "application/octet-stream"
+        ctype = ("application/manifest+json" if full.endswith(".webmanifest") else
+                 mimetypes.guess_type(full)[0] or "application/octet-stream")
         self.send(200, data, ctype + ("; charset=utf-8" if ctype.startswith("text/") or ctype.endswith("javascript")
                                       else ""),
                   [("Content-Security-Policy", "default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'")])

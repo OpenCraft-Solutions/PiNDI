@@ -60,9 +60,18 @@ FRONT=$!
 trap 'kill $BROKER $FRONT 2>/dev/null || true' EXIT
 RC=0
 python3 "$(dirname "$0")/${PINDI_WEB_CLIENT:-client.py}" 8443 || RC=1
+: > /tmp/manager.log
+if [ -z "$PINDI_WEB_CLIENT" ] && [ -f "$AGENT/../endpoint-manager/manager.py" ]; then
+    # The endpoint manager with this device: its pages through the manager, settings in bulk.
+    rm -rf /tmp/manager-data
+    python3 "$AGENT/../endpoint-manager/manager.py" --port 8090 --data /tmp/manager-data > /tmp/manager.log 2>&1 &
+    MANAGER=$!
+    python3 "$(dirname "$0")/manager.py" 8090 127.0.0.1:8443 || RC=1
+    kill $MANAGER 2>/dev/null || true
+fi
 python3 "$AGENT/pindi-web.py" --guard check > /tmp/guard.log 2>&1 || { echo "web: the guard's check failed"; RC=1; }
-if grep -l Traceback /tmp/broker.log /tmp/front.log /tmp/guard.log; then
-    cat /tmp/broker.log /tmp/front.log /tmp/guard.log
+if grep -l Traceback /tmp/broker.log /tmp/front.log /tmp/guard.log /tmp/manager.log; then
+    cat /tmp/broker.log /tmp/front.log /tmp/guard.log /tmp/manager.log
     RC=1
 fi
 [ "$RC" = 0 ] && echo "web ($AS): ok"

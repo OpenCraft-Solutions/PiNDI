@@ -17,7 +17,7 @@ from .device import act_device
 from .guard_store import GuardError
 from .lockout import ADDRESS_LOCK, LOGIN_LOCK, WELL_KNOWN_PASSWORDS
 from .network import act_network, NET
-from .pam import check_password, is_admin
+from .pam import admin_user, check_password, is_admin
 from .password import act_password
 from .recording import act_eject, act_recording
 from .schedule import act_os_update_now, os_update_overdue, OS_UPDATE_OVERDUE_DAYS
@@ -189,10 +189,23 @@ def op_api_post(token="", ip="", path="", data=None):
     if not token_ok(token):
         api_failure(ip)
         return [401, {"error": "missing or wrong API token"}]
+    if path == "/api/v1/session":
+        return op_api_session(ip)
     try:
         return list(api_post(str(path), data if isinstance(data, dict) else {}))
     except GuardError as e:  # a change that did not read back from the card as written
         return [500, {"ok": False, "error": str(e)}]
+
+
+def op_api_session(ip):
+    """POST /api/v1/session: a web interface session for the holder of the API token, as an administrator. The
+    endpoint manager opens the device's pages through itself with it, so nobody signs in to each device. (The
+    token already allows as much: updates, reboots, every setting.)"""
+    user = admin_user()
+    if not user:
+        return [500, {"error": "no administrator account on the device"}]
+    log("api: web session for %s (endpoint manager) from %s" % (user, ip))
+    return [200, {"session": SESSIONS.create(user), "user": user}]
 
 
 def op_http_token(token="", ip=""):

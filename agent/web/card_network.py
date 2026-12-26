@@ -25,7 +25,7 @@ def network_card(hidden, net):
         except ValueError:
             pass
     return (
-        '<section class="card" id="network" data-pane="network"><h2>Network</h2><form method="post" action="/network">%s'
+        '<section class="card" id="network" data-pane="network"><h2>Network</h2><form method="post" action="network">%s'
         '<div class="radio"><label><input type="radio" name="mode" value="dhcp" %s> Automatic (DHCP)</label>'
         '<label><input type="radio" name="mode" value="static" id="mode-static" %s> Static IP</label></div>'
         '<div id="static-fields"><div class="row"><div><label>IP address</label>'
@@ -59,11 +59,11 @@ def wifi_card(hidden, secrets):
     ssids = secrets["ssids"]
     reboot = ""
     if wifi_needs_reboot():
-        reboot = ('<form method="post" action="/reboot" data-confirm="Reboot the device now?">%s'
+        reboot = ('<form method="post" action="reboot" data-confirm="Reboot the device now?">%s'
                   '<button class="secondary">Reboot now</button></form>' % hidden)
     return (
         '<section class="card" id="wifi" data-pane="network"><h2>Wi-Fi</h2><dl><dt>Status</dt><dd>%s</dd></dl>'
-        '<form method="post" action="/wifi">%s'
+        '<form method="post" action="wifi">%s'
         '<label class="check"><input type="checkbox" name="enabled" value="1"%s> Wi-Fi on <span class="hint">'
         '(off: the Wi-Fi hardware is switched off, so the device starts faster)</span></label>'
         '<div class="row"><div><label>Network name (SSID)</label><input type="text" name="ssid" value="%s" '

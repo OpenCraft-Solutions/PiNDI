@@ -58,7 +58,7 @@ def input_card(i, slot, hidden, sending):
         '<p class="status">Status: <span data-k="%sstate" class="state%s">%s</span>%s</p>%s%s'
         '<details class="cfg" id="in-%s"><summary>Settings</summary>'
         '<p class="hint">Device: <code>%s</code></p>'
-        '<form method="post" action="/outgoing">%s<input type="hidden" name="device" value="%s">'
+        '<form method="post" action="outgoing">%s<input type="hidden" name="device" value="%s">'
         '<input type="hidden" name="slot" value="%d">'
         '<label class="check"><input type="checkbox" name="enabled" value="1"%s> Send this input</label>'
         '<div class="row"><div><label>Stream name</label><input type="text" name="name" value="%s" '

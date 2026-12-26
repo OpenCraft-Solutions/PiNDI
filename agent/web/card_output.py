@@ -70,7 +70,7 @@ def show_picker(o, hidden, srcs):
         cur = bool(current) and s is current[0]
         opts.append('<option value="%s\t%s"%s>%s</option>' % (esc(ip if cur else s["ip"]), esc(s["stream"]),
                     " selected" if cur else "", esc(s["name"])))
-    return ('<form class="pick" method="post" action="/output/source">%s<input type="hidden" name="n" value="%d">'
+    return ('<form class="pick" method="post" action="output/source">%s<input type="hidden" name="n" value="%d">'
             '<label for="pick-%d">Show</label><div class="pickrow"><select id="pick-%d" name="pick">%s</select>'
             '<button>Show</button></div></form>' % (hidden, n, n, n, "".join(opts)))
 
@@ -86,7 +86,7 @@ def output_card(o, hidden, shared):
         '<section class="card" id="out%d" data-pane="outputs"><h2>Output %d &middot; %s %s</h2>%s'
         '<div class="screen">%s%s</div>%s'
         '<details class="cfg" id="out%d-cfg"><summary>Settings</summary>'
-        '<form method="post" action="/output">%s<input type="hidden" name="n" value="%d">'
+        '<form method="post" action="output">%s<input type="hidden" name="n" value="%d">'
         '<label class="check"><input type="checkbox" name="enabled" value="1"%s> Enabled '
         '<span class="hint">(off: no NDI is received and this HDMI port is switched off)</span></label>'
         '<h3 class="group">Source</h3><div class="row">'
@@ -114,7 +114,7 @@ def output_card(o, hidden, shared):
         '<div><label>Audio delay (ms)</label><input type="number" name="audio_delay" min="20" max="1000" '
         'step="10" value="%s"></div></div>%s%s'
         '<button>Save output %d</button> '
-        '<button class="secondary" formaction="/identify" name="identify" value="1">Identify</button> '
+        '<button class="secondary" formaction="identify" name="identify" value="1">Identify</button> '
         '<button class="secondary" name="reset" value="1">Reset to default</button></form></details>%s</section>' %
         (n, n, esc(o["connector"]), badge, mix_note(n, shared["mix_roles"], shared["mix_names"]),
          status[0], "" if n in shared["mix_roles"] else show_picker(o, hidden, shared["ov_srcs"]), status[1],

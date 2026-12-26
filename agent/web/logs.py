@@ -151,9 +151,9 @@ def logs_page(session, query):
         info = ('<dl><dt>Boot</dt><dd>%s</dd><dt>Ended</dt><dd%s>%s</dd></dl>' % (
             esc(boot_label(sel)), "" if clean else ' class="warn"', esc(ended)))
     body = (
-        '<section class="card"><nav class="top"><a href="/">&larr; Back</a><a href="/diagnostics">Download '
+        '<section class="card"><nav class="top"><a href="./">&larr; Back</a><a href="diagnostics">Download '
         'diagnostics</a></nav><h2>Log</h2>'
-        '<form method="get" action="/logs"><div class="row"><div><label>Boot</label><select name="boot">%s</select>'
+        '<form method="get" action="logs"><div class="row"><div><label>Boot</label><select name="boot">%s</select>'
         '</div><div><label>Show</label><select name="lines">%s</select></div></div>'
         '<label class="check"><input type="checkbox" name="kernel" value="1"%s> Kernel messages too <span '
         'class="hint">(network links, USB devices, power)</span></label>'
