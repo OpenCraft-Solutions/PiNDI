@@ -105,6 +105,8 @@ bool srt_call_state(struct srt_play *p, uint64_t now)
         p->warned = false;
         memset(&p->prev, 0, sizeof p->prev);
         LOG("srt: output %d: connected to %s", o->n, p->x->from);
+        if (p->offer)
+            forward_srt(o, p->sock);
     } else if (st > SRTS_CONNECTED || now - p->connect_at > 5000) {
         char why[96];
         snprintf(why, sizeof why, "%s", srt_why(p->sock));

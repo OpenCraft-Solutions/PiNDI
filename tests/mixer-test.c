@@ -31,6 +31,7 @@
 #include "../agent/player/deck_thread.c"
 #include "../agent/player/device.c"
 #include "../agent/player/display.c"
+#include "../agent/player/forward.c"
 #include "../agent/player/frame.c"
 #include "../agent/player/h264_rx.c"
 #include "../agent/player/h264_sps.c"
@@ -737,6 +738,89 @@ static void deck_lay(int rows, int cols, struct deck_look *l)
     deck_layout(keys, rows * cols, l);
 }
 
+/* The TV remote's buttons without a mapping, to the source's PiNDI (forward.c): what is sent, and over which way. */
+static char fwd_text[200];
+static int fwd_count, fwd_sock;
+static bool f_recv_metadata(NDIlib_recv_instance_t r, const NDIlib_metadata_frame_t *m)
+{
+    (void)r;
+    fwd_count++;
+    snprintf(fwd_text, sizeof fwd_text, "%s", m->p_data);
+    return true;
+}
+static void f_free_metadata(NDIlib_recv_instance_t r, const NDIlib_metadata_frame_t *m) { (void)r; (void)m; }
+static int f_srt_send(int s, const char *buf, int len, void *ctl)
+{
+    (void)ctl;
+    fwd_sock = s;
+    snprintf(fwd_text, sizeof fwd_text, "%.*s", len, buf);
+    return len;
+}
+#define FWD(m) "<pindi_cec version=\"1\" message=\"" m "\"/>"
+#define FCHECK(c, what) \
+    do { if (c) printf("ok   forward: %s\n", what); else { printf("FAIL forward: %s\n", what); bad++; } } while (0)
+static int test_forward(void)
+{
+    static struct output o, f;
+    static struct rx r;
+    static struct rc_state rc = { .fd = -1, .la = 4, .last_ui = -1 };
+    static struct rc_map map = { .nkeys = 1, .keys = { { .code = 0x03, .action = RC_BLANK } } };
+    int bad = 0;
+    char name[256];
+    o.n = 9;
+    o.cec_forward = f.cec_forward = true;
+    pthread_mutex_init(&o.lock, NULL);
+    const uint8_t up[] = { 0x44, 0x01 }, left[] = { 0x44, 0x03 }, power[] = { 0x44, 0x40 }, vol[] = { 0x44, 0x41 };
+    FCHECK(forward_offered("<pindi_cec version=\"1\"/>") && !forward_offered(FWD("44:01")) && !forward_offered(NULL) &&
+           !forward_offered("<ndi_product/>"), "an input that takes buttons is recognised");
+    forward_new(&o, "RACK (STICK)");
+    FCHECK(!forward_cec(&o, up, 2) && !forward_to(&o, name, sizeof name), "nothing to a source that didn't say so");
+    r.recv = (NDIlib_recv_instance_t)&r;
+    NDIlib_metadata_frame_t md = { .p_data = (char *)"<pindi_cec version=\"1\"/>" };
+    capture_metadata(&o, &r, &md, now_ms());
+    FCHECK(forward_to(&o, name, sizeof name) && !strcmp(name, "RACK (STICK)"), "its name for the web interface");
+    rc_press(&o, &rc, &map, up, 2);
+    FCHECK(!strcmp(fwd_text, FWD("44:01")) && fwd_count == 1, "a button without a mapping goes over NDI");
+    rc_press(&o, &rc, &map, up, 2);
+    FCHECK(fwd_count == 2 && rc.seq == 1, "held: its repeats too, counted as one press");
+    struct cec_msg rel = { .len = 2, .msg = { 0x04, CEC_MSG_USER_CONTROL_RELEASED } };
+    rc_receive(&o, &rc, &map, &rel);
+    FCHECK(!strcmp(fwd_text, FWD("45")) && fwd_count == 3, "and its release");
+    rc_press(&o, &rc, &map, left, 2);
+    FCHECK(fwd_count == 3 && o.hold == HOLD_BLANK, "a mapped button acts here only");
+    rc_receive(&o, &rc, &map, &rel);
+    FCHECK(fwd_count == 3, "and so does its release");
+    FCHECK(!forward_cec(&o, power, 2) && !forward_cec(&o, vol, 2) && fwd_count == 3, "never power or volume");
+    f.leader = &o;
+    FCHECK(forward_cec(&f, up, 2) && fwd_count == 4, "from an output that shows another one's source");
+    o.cec_forward = false;
+    FCHECK(!forward_cec(&o, up, 2), "off: nothing");
+    o.cec_forward = true;
+    struct srt_lib keep = srt;
+    srt.sendmsg2 = f_srt_send;
+    forward_none(&o); /* the NDI connection closes, the offer over SRT is played */
+    FCHECK(!forward_cec(&o, up, 2), "nothing while there is no connection");
+    forward_srt(&o, 77);
+    FCHECK(forward_cec(&o, up, 2) && fwd_sock == 77 && fwd_count == 4 && !strcmp(fwd_text, FWD("44:01")), "over SRT");
+    forward_new(&o, "OTHER (CAM)");
+    forward_srt(&o, 78);
+    FCHECK(!forward_cec(&o, up, 2), "not over SRT to another source");
+    srt = keep;
+    unlink("/tmp/pindi-in1.cec");
+    forward_local(&o, "/tmp/pindi-in1.local", "this device");
+    FCHECK(!forward_to(&o, name, sizeof name) && !forward_cec(&o, up, 2), "an input here without an adapter: nothing");
+    struct sockaddr_un a = { .sun_family = AF_UNIX, .sun_path = "/tmp/pindi-in1.cec" };
+    int s = socket(AF_UNIX, SOCK_DGRAM | SOCK_NONBLOCK, 0);
+    char got[200] = "";
+    bool ok = !bind(s, (struct sockaddr *)&a, sizeof a) && forward_to(&o, name, sizeof name) &&
+              forward_cec(&o, up, 2) && recv(s, got, sizeof got - 1, 0) > 0;
+    FCHECK(ok && !strcmp(got, FWD("44:01")), "with one: through its socket");
+    close(s);
+    unlink(a.sun_path);
+    unlink(RUN_DIR "/out9.cec");
+    return bad;
+}
+
 int main(void)
 {
     setvbuf(stdout, NULL, _IOLBF, 0);
@@ -756,6 +840,8 @@ int main(void)
     fake.recv_set_tally = f_set_tally;
     fake.recv_get_no_connections = f_conns;
     fake.recv_get_performance = f_perf;
+    fake.recv_send_metadata = f_recv_metadata;
+    fake.recv_free_metadata = f_free_metadata;
     fake.send_create = f_send_create;
     fake.send_destroy = f_send_destroy;
     fake.send_get_no_connections = f_send_conns;
@@ -772,6 +858,7 @@ int main(void)
     start_ms = now_ms();
     if (pipe2(wake_pipe, O_CLOEXEC | O_NONBLOCK))
         return 1;
+    fails += test_forward();
 
     setenv("PINDI_MIXER", "1", 1);
     setenv("PINDI_MIXER_SRC1", "CAM 1", 1);

@@ -1,9 +1,12 @@
 /* Sender test without a capture device: the decode workers (worker_frame) turn captured frames into this device's
  * own display picture (the local feed) and NDI's, and publish them in order. Raw UYVY and YUYV, MJPEG at 4:2:2 and
  * 4:2:0, damaged frames, frames nobody takes, and a black picture. Then the tally: TSL UMD messages, and from fake switchers over NDI, UDP and TCP.
+ * And the TVs' remote buttons from decoders, over NDI, SRT and this device's socket, to a fake cec-client and to
+ * the Bluetooth remote's socket.
  * Every module is included here, as one unit, so the test can reach the sender's internal (static) parts: a new
  * module goes in this list too. */
 #define main sender_main
+#define BT_REMOTE_SOCKET "/tmp/pindi-bt-test.sock"
 #include "../agent/sender/alt_send.c"
 #include "../agent/sender/audio.c"
 #include "../agent/sender/audio_card.c"
@@ -18,6 +21,7 @@
 #include "../agent/sender/cap_start.c"
 #include "../agent/sender/capture.c"
 #include "../agent/sender/capture_mode.c"
+#include "../agent/sender/cec_out.c"
 #include "../agent/sender/common.c"
 #include "../agent/sender/csi.c"
 #include "../agent/sender/csi_graph.c"
@@ -409,12 +413,222 @@ static void test_tally(void)
     ndi = NULL;
 }
 
+/* HDMI-CEC: a cec-client (fake) that writes down what it is told, and buttons from decoders. */
+#define BTN(m) "<pindi_cec version=\"1\" message=\"" m "\"/>"
+static char cec_dir[] = "/tmp/pindi-cec-XXXXXX";
+
+static int parsed(const char *s)
+{
+    uint8_t msg[16];
+    return cec_parse(s, strlen(s), msg);
+}
+
+static const char *cec_log(void)
+{
+    static char buf[8192];
+    char path[64];
+    snprintf(path, sizeof path, "%s/log", cec_dir);
+    FILE *f = fopen(path, "r");
+    size_t n = f ? fread(buf, 1, sizeof buf - 1, f) : 0;
+    buf[n] = 0;
+    if (f)
+        fclose(f);
+    return buf;
+}
+
+static bool cec_told(const char *what)
+{
+    for (int i = 0; i < 150; i++, usleep(20000))
+        if (strstr(cec_log(), what))
+            return true;
+    return false;
+}
+
+static bool cec_is(const char *what)
+{
+    for (int i = 0; i < 150; i++, usleep(20000)) {
+        pthread_mutex_lock(&in.lock);
+        bool is = strstr(in.cec_state, what) != NULL;
+        pthread_mutex_unlock(&in.lock);
+        if (is)
+            return true;
+    }
+    return false;
+}
+
+static char *fake_md; /* the next metadata from a receiver */
+static NDIlib_frame_type_e fake_send_capture(NDIlib_send_instance_t s, NDIlib_metadata_frame_t *md, uint32_t ms)
+{
+    (void)s;
+    (void)ms;
+    char *p = __atomic_exchange_n(&fake_md, NULL, __ATOMIC_ACQ_REL);
+    if (!p)
+        return NDIlib_frame_type_none;
+    md->p_data = p;
+    return NDIlib_frame_type_metadata;
+}
+static void fake_free_md(NDIlib_send_instance_t s, const NDIlib_metadata_frame_t *md) { (void)s; (void)md; }
+
+static void cec_local(const char *m)
+{
+    struct sockaddr_un a = { .sun_family = AF_UNIX, .sun_path = RUN_DIR "/in1.cec" };
+    int fd = socket(AF_UNIX, SOCK_DGRAM, 0);
+    if (sendto(fd, m, strlen(m), 0, (struct sockaddr *)&a, sizeof a) < 0)
+        perror(a.sun_path);
+    close(fd);
+}
+
+static void test_cec(void)
+{
+    CHECK(parsed(BTN("44:01")) == 2 && parsed(BTN("45")) == 1 && parsed(BTN("41:24")) == 2 &&
+              parsed(BTN("42:03")) == 2 && parsed(BTN("44:67:01:02")) == 4,
+          "cec: buttons, their release, play and deck control are taken");
+    CHECK(!parsed(BTN("44:40")) && !parsed(BTN("44:41")) && !parsed(BTN("44:43")) && !parsed(BTN("44:6c")) &&
+              !parsed(BTN("44:34")) && !parsed(BTN("44:69")), "cec: power, volume, mute and input selection never");
+    CHECK(!parsed(BTN("36")) && !parsed(BTN("04")) && !parsed(BTN("82:10:00")) && !parsed(BTN("44")) &&
+              !parsed(BTN("45:01")), "cec: no other message (standby, active source, ...)");
+    CHECK(!parsed("") && !parsed(BTN("")) && !parsed(BTN("44:01\n36")) && !parsed(BTN("44:1")) &&
+              !parsed(CEC_OFFER) && !parsed("<pindi_cec version=\"1\" message=\"44:01") &&
+              !parsed("<pindi_cec version=\"1\" message=\"44:") &&
+              !parsed(BTN("44:67:01:02:03:04:05:06:07:08:09:0a:0b:0c:0d:0e")), "cec: malformed ones are refused");
+
+    char path[128], env[4096];
+    if (!mkdtemp(cec_dir) || (mkdir(RUN_DIR, 0755) && errno != EEXIST)) {
+        CHECK(false, "cec: no folder for the test: %s", strerror(errno));
+        return;
+    }
+    snprintf(path, sizeof path, "%s/cec-client", cec_dir);
+    FILE *f = fopen(path, "w");
+    fprintf(f, "#!/bin/sh\necho \"args $*\" >> %s/log\necho 'waiting for input'\n"
+               "while read -r l; do echo \"$l\" >> %s/log\n"
+               "[ \"$l\" = 'tx 0f:85' ] && printf 'TRAFFIC: [  12]\\t>> 8f:82:10:00\\n'\ndone\n", cec_dir, cec_dir);
+    fchmod(fileno(f), 0755);
+    fclose(f);
+    char *keep = strdup(getenv("PATH"));
+    snprintf(env, sizeof env, "%s:%s", cec_dir, keep);
+    setenv("PATH", env, 1);
+
+    memset(&in, 0, sizeof in);
+    in.n = 1;
+    pthread_mutex_init(&in.lock, NULL);
+    in.remote = REMOTE_CEC;
+    snprintf(in.cec_dev, sizeof in.cec_dev, "/nonexistent/adapter");
+    static NDIlib_v6 fake;
+    fake.send_capture = fake_send_capture;
+    fake.send_free_metadata = fake_free_md;
+    ndi = &fake;
+    in.send = (NDIlib_send_instance_t)&fake;
+    pthread_t thr;
+    pthread_create(&thr, NULL, cec_thread, &in);
+    CHECK(cec_is("not connected"), "cec: no adapter: \"%s\"", in.cec_state);
+    running = 0;
+    pthread_join(thr, NULL);
+    running = 1;
+
+    bool srt_ok = srt_open(&in.s, 1, "srt://:19471", "CAM", false);
+    snprintf(in.cec_dev, sizeof in.cec_dev, "/dev/null"); /* stands in for the adapter */
+    pthread_create(&thr, NULL, cec_thread, &in);
+    CHECK(cec_is("CEC address 8"), "cec: the device's address from what it says: \"%s\"", in.cec_state);
+    CHECK(cec_told("args -t x -o PiNDI -d 9 /dev/null"), "cec: cec-client is started on the adapter, as a TV");
+    cec_local(BTN("44:40"));
+    cec_local(BTN("44:01"));
+    cec_local(BTN("45"));
+    CHECK(cec_told("tx 08:45") && strstr(cec_log(), "tx 08:44:01\ntx 08:45\n") && !strstr(cec_log(), "44:40"),
+          "cec: a button from this device's display, and its release; power is not passed on");
+    __atomic_store_n(&fake_md, (char *)BTN("44:02"), __ATOMIC_RELEASE);
+    CHECK(cec_told("tx 08:44:02"), "cec: a button over NDI");
+    if (srt_ok) {
+        struct sockaddr_in a = { .sin_family = AF_INET, .sin_port = htons(19471),
+                                 .sin_addr.s_addr = htonl(INADDR_LOOPBACK) };
+        int c = -1, k = -1;
+        for (int i = 0; i < 50 && k < 0; i++) { /* (until the sender listens) */
+            c = srt.create_socket();
+            k = srt.connect(c, (struct sockaddr *)&a, sizeof a);
+            if (k < 0) {
+                srt.close(c);
+                usleep(50000);
+            }
+        }
+        const char *m = BTN("44:03");
+        bool sent = k >= 0 && srt.sendmsg2(c, m, (int)strlen(m), NULL) == (int)strlen(m);
+        CHECK(sent && cec_told("tx 08:44:03"), "cec: a button over an SRT receiver's connection");
+        if (k >= 0)
+            srt.close(c);
+    } else {
+        CHECK(false, "cec: the sender can't listen for SRT: %s", in.s.state);
+    }
+    size_t before = strlen(cec_log());
+    for (int i = 0; i < 200; i++) /* a flood of different buttons */
+        cec_local(i % 2 ? BTN("44:04") : BTN("44:05"));
+    cec_local(BTN("45"));
+    for (int i = 0; i < 100 && !strstr(cec_log() + before, "tx 08:45\n"); i++)
+        usleep(20000);
+    size_t sent = (strlen(cec_log()) - before) / strlen("tx 08:44:04\n");
+    CHECK(sent >= 5 && sent <= 2 * CEC_PER_SECOND + 2, "cec: a flood is held back (%zu of 200 sent)", sent);
+    CHECK(strstr(cec_log() + before, "tx 08:45\n"), "cec: but the release comes through");
+    running = 0;
+    pthread_join(thr, NULL);
+    CHECK(access(RUN_DIR "/in1.cec", F_OK), "cec: its socket is gone at the end");
+    srt_close(&in.s);
+    running = 1;
+    setenv("PATH", "/nonexistent", 1);
+    pthread_create(&thr, NULL, cec_thread, &in);
+    CHECK(cec_is("not installed"), "cec: without cec-client: \"%s\"", in.cec_state);
+    running = 0;
+    pthread_join(thr, NULL);
+    running = 1;
+    setenv("PATH", keep, 1);
+    free(keep);
+    unlink(path);
+    snprintf(path, sizeof path, "%s/log", cec_dir);
+    unlink(path);
+    rmdir(cec_dir);
+
+    /* The Bluetooth remote: the same buttons, as "key ..." to its socket; no cec-client. */
+    in.remote = REMOTE_BT;
+    unlink(BT_REMOTE_SOCKET);
+    pthread_create(&thr, NULL, cec_thread, &in);
+    CHECK(cec_is("Bluetooth remote"), "bluetooth: ready: \"%s\"", in.cec_state);
+    cec_local(BTN("44:01"));
+    CHECK(cec_is("not running"), "bluetooth: its service not there: \"%s\"", in.cec_state);
+    struct sockaddr_un ba = { .sun_family = AF_UNIX, .sun_path = BT_REMOTE_SOCKET };
+    int bs = socket(AF_UNIX, SOCK_DGRAM, 0);
+    struct timeval tv = { .tv_sec = 2 };
+    setsockopt(bs, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof tv);
+    bool bound = !bind(bs, (struct sockaddr *)&ba, sizeof ba);
+    usleep(200000); /* (past the 150 ms in which the same button again counts as held) */
+    cec_local(BTN("44:40"));
+    cec_local(BTN("44:01"));
+    cec_local(BTN("45"));
+    char got[2][64] = { "", "" };
+    for (int i = 0; i < 2; i++) {
+        ssize_t n = bound ? recv(bs, got[i], sizeof got[i] - 1, 0) : -1;
+        got[i][n > 0 ? n : 0] = 0;
+    }
+    CHECK(bound && !strcmp(got[0], "key 44:01") && !strcmp(got[1], "key 45"),
+          "bluetooth: a button and its release go to the remote, power doesn't (\"%s\", \"%s\")", got[0], got[1]);
+    CHECK(cec_is("passing buttons"), "bluetooth: says so: \"%s\"", in.cec_state);
+    __atomic_store_n(&fake_md, (char *)BTN("44:02"), __ATOMIC_RELEASE);
+    ssize_t n = bound ? recv(bs, got[0], sizeof got[0] - 1, 0) : -1;
+    got[0][n > 0 ? n : 0] = 0;
+    CHECK(!strcmp(got[0], "key 44:02"), "bluetooth: a button over NDI (\"%s\")", got[0]);
+    running = 0;
+    pthread_join(thr, NULL);
+    running = 1;
+    close(bs);
+    unlink(BT_REMOTE_SOCKET);
+    in.remote = REMOTE_OFF;
+    ndi = NULL;
+}
+
 int main(void)
 {
+    signal(SIGPIPE, SIG_IGN); /* as the sender's main() */
     setvbuf(stdout, NULL, _IOLBF, 0);
     test_raw();
     test_mjpeg();
     test_tsl();
+    test_cec();
     test_tally(); /* the last: it stops the sender's threads */
     printf("%s: %d failure%s\n", fails ? "FAILED" : "PASSED", fails, fails == 1 ? "" : "s");
     return fails != 0;

@@ -11,8 +11,7 @@ void rx_no_monitor(struct output *o, struct rx *r, uint64_t now)
 {
     if (r->recv) {
         LOG("ndi: output %d: monitor gone, disconnecting %s", o->n, r->cur_src);
-        ndi->recv_destroy(r->recv);
-        r->recv = NULL;
+        rx_recv_close(o, r);
         rx_audio_reset(o, r);
     }
     status_set(o, "no monitor", "", "", "");

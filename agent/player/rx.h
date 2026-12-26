@@ -69,6 +69,7 @@ void rx_cleanup(struct output *o, struct rx *r);
 void rx_set_extra_ips(struct output *o, struct rx *r);
 void rx_new_finder(struct output *o, struct rx *r);
 void rx_make_finder(struct rx *r, uint64_t now);
+void rx_recv_close(struct output *o, struct rx *r);
 void rx_disconnect(struct output *o, struct rx *r);
 void rx_audio_reset(struct output *o, struct rx *r);
 void rx_wake(struct output *o);

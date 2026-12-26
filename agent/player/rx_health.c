@@ -82,8 +82,7 @@ void rx_lost(struct output *o, struct rx *r, uint64_t now, NDIlib_frame_type_e t
     LOG("ndi: output %d: lost %s", o->n, r->cur_src);
     if (!r->got_frame)
         snprintf(r->failed_src, sizeof r->failed_src, "%s", r->cur_src);
-    ndi->recv_destroy(r->recv);
-    r->recv = NULL;
+    rx_recv_close(o, r);
     if (*o->backup && r->got_frame) {
         r->splash_at = now + 6000; /* hold the picture while the other stream takes over */
         if (!r->on_backup)

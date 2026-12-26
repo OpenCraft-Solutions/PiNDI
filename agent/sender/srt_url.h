@@ -27,8 +27,8 @@
 #define TS_PCR_DELAY 13500      /* the PCR runs 150 ms behind the capture clock: room for capture and encoding */
 #define TS_AUDIO_MAX 960        /* frames per audio PES (20 ms) */
 #define SRT_EAGAIN_MAJOR 6      /* SRT_EASYNCSND, SRT_ECONGEST...: the send buffer is full, nothing broke */
-enum { SRTS_CONNECTED = 5, SRTO_SNDSYN = 1, SRTO_LATENCY = 23, SRTO_PASSPHRASE = 26, SRTO_IPTOS = 30,
-       SRTO_CONNTIMEO = 36, SRTO_STREAMID = 46, SRT_EPOLL_IN = 1, SRT_EPOLL_ERR = 8 };
+enum { SRTS_CONNECTED = 5, SRTO_SNDSYN = 1, SRTO_RCVSYN = 2, SRTO_LATENCY = 23, SRTO_PASSPHRASE = 26,
+       SRTO_IPTOS = 30, SRTO_CONNTIMEO = 36, SRTO_STREAMID = 46, SRT_EPOLL_IN = 1, SRT_EPOLL_ERR = 8 };
 
 struct srt_url {
     bool listen;

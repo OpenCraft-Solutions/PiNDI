@@ -49,6 +49,9 @@ struct input {
     char picture[256];     /* status line: camera settings and deflicker (lock) */
     uint64_t frame_ms;     /* when the device last gave a frame (LOAD/STORE) */
     int tally;             /* TALLY_*: what a switcher does with it (LOAD/STORE; tally_thread) */
+    int remote;            /* REMOTE_*: where the TVs' remote buttons go (PINDI_IN<n>_REMOTE; cec_out.c) */
+    char cec_dev[256];     /* PINDI_IN<n>_CEC: the USB-CEC adapter to the device, for REMOTE_CEC */
+    char cec_state[128];   /* what it does (lock) */
     int tally_said[2];     /* the same from each source, TALLY_FROM_* (tally_lock) */
     int tally_address;     /* PINDI_IN<n>_TALLY: its address in TSL UMD tally (tally_net.c), -1 = none */
     pthread_mutex_t tally_lock;

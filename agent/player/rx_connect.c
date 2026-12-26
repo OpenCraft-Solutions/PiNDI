@@ -37,6 +37,7 @@ void rx_connect(struct output *o, struct rx *r, uint64_t now, const NDIlib_sourc
     };
     snprintf(r->cur_src, sizeof r->cur_src, "%s", pick->p_ndi_name);
     snprintf(r->cur_url, sizeof r->cur_url, "%s", pick->p_url_address ? pick->p_url_address : "");
+    forward_new(o, r->cur_src);
     r->recv = ndi->recv_create_v3(&rc);
     if (r->recv && r->hx_mode) { /* a new connection starts with the NDI library's decoding */
         hwdec_close(o, &r->hw);

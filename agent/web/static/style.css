@@ -141,3 +141,9 @@ a.button{align-items:center;justify-content:center}@media(max-width:600px){a.but
 form.power{grid-column:2;margin-top:10px}
 form.power .hint{display:block;margin-top:4px}
 @media(max-width:600px){form.power{grid-column:1}}
+/* An input's remote buttons: Bluetooth's state and pairing, and the Try buttons. */
+.remote-box{margin:8px 0 4px;display:grid;gap:6px}
+.remote-box form.inline{margin-left:4px}
+.bt-state.ok{color:var(--ok)}.bt-state.warn{color:var(--warn)}
+.remote-pad{display:flex;flex-wrap:wrap;align-items:center;gap:6px}
+.remote-pad button{margin:0;min-width:40px}

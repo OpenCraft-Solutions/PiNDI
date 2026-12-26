@@ -55,7 +55,7 @@ def configured_inputs(env):
     for key, val in env.items():
         m = re.match(r"^PINDI_IN(\d+)_(DEVICE|ENABLED|NAME|MODE|AUDIO|AUDIO_SYNC|CODEC|RANGE|RTP_DEST|SRT_URL|KBPS|"
                      r"ANTIFLICKER|SHUTTER|DEFLICKER|DEFLICKER_STRENGTH|RECORD|OFFER_SRT|"
-                     r"LED_RED|LED_GREEN|LED_BLUE|LED_COMMON|TALLY)$", key)
+                     r"LED_RED|LED_GREEN|LED_BLUE|LED_COMMON|TALLY|CEC|REMOTE|REMOTE_DEVICE)$", key)
         if m:
             slots.setdefault(int(m.group(1)), {})[m.group(2)] = val
     return {n: s for n, s in slots.items() if s.get("DEVICE")}
@@ -79,7 +79,8 @@ def inputs():
                         deflicker=s.get("DEFLICKER", "off"),
                         deflicker_strength=s.get("DEFLICKER_STRENGTH", "normal"),
                         offer_srt=s.get("OFFER_SRT", "") != "off", led=led_of(s),
-                        tally=s.get("TALLY", "")))
+                        tally=s.get("TALLY", ""), cec_adapter=s.get("CEC", ""), remote=s.get("REMOTE", ""),
+                        remote_device=s.get("REMOTE_DEVICE") or "android"))
     for dev, slot in by_dev.items():
         s = conf[slot]
         cam = ""
@@ -96,7 +97,8 @@ def inputs():
                     "deflicker": s.get("DEFLICKER", "off"),
                     "deflicker_strength": s.get("DEFLICKER_STRENGTH", "normal"),
                     "offer_srt": s.get("OFFER_SRT", "") != "off", "led": led_of(s),
-                    "tally": s.get("TALLY", "")})
+                    "tally": s.get("TALLY", ""), "cec_adapter": s.get("CEC", ""), "remote": s.get("REMOTE", ""),
+                    "remote_device": s.get("REMOTE_DEVICE") or "android"})
     for i in out:
         st = read_kv("%s/in%d.status" % (RUN_DIR, i["slot"])) if i["slot"] else {}
         i["state"] = st.get("state", "") if i["enabled"] else "off"
@@ -108,5 +110,6 @@ def inputs():
         i["damaged"] = st.get("damaged", "0")
         i["audio"] = st.get("audio", "") if i["enabled"] else ""
         i["tally_problem"] = st.get("tally", "") if i["enabled"] else ""
+        i["cec"] = st.get("cec", "") if i["enabled"] and i["remote"] else ""  # where its buttons go, how it goes
         i["picture"] = st.get("picture", "") if i["enabled"] else ""
     return out

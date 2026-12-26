@@ -14,6 +14,7 @@
  * CEC_REMOTE_FILE, one line per mapping, tab separated:
  *   <output> key <UI command code, hex> <source|next|previous|home|blank|splash> [<stream> <source IP>]
  *   <output> channel <stream> <source IP>     (Next / Previous go through these; none: the visible sources)
+ * Other buttons go to the device the picture comes from, if it takes them (forward.c).
  * The last button received is in /run/pindi/out<n>.cec (seq counts them), for the web UI's Learn. */
 
 enum { RC_SOURCE = 1, RC_NEXT, RC_PREVIOUS, RC_HOME, RC_BLANK, RC_SPLASH };
@@ -71,15 +72,16 @@ void rc_load(const struct output *o, struct rc_map *m)
 /* CEC thread: /run/pindi/out<n>.cec for the web UI, when it changed. */
 void rc_publish(struct output *o, struct rc_state *r)
 {
-    char buf[320], path[64];
+    char buf[640], path[64], to[256] = "";
+    forward_to(o, to, sizeof to);
     pthread_mutex_lock(&o->lock);
     int hold = o->hold;
     pthread_mutex_unlock(&o->lock);
     char key[8] = ""; /* "" = no button yet */
     if (r->key >= 0)
         snprintf(key, sizeof key, "%02x", (unsigned)r->key & 0xffu); /* a CEC key code is one byte */
-    snprintf(buf, sizeof buf, "state=%s\nseq=%u\nkey=%s\nhold=%s\n", r->state, r->seq, key,
-             hold == HOLD_BLANK ? "blank" : hold == HOLD_SPLASH ? "splash" : "");
+    snprintf(buf, sizeof buf, "state=%s\nseq=%u\nkey=%s\nhold=%s\nforward=%s\n", r->state, r->seq, key,
+             hold == HOLD_BLANK ? "blank" : hold == HOLD_SPLASH ? "splash" : "", to);
     if (!strcmp(buf, r->shown))
         return;
     snprintf(r->shown, sizeof r->shown, "%s", buf);
@@ -214,23 +216,27 @@ static void rc_action(struct output *o, const struct rc_map *m, const struct rc_
     }
 }
 
-/* A button: once per press (a held button repeats its press until released). */
-static void rc_press(struct output *o, struct rc_state *r, const struct rc_map *m, int ui)
+/* A button: a mapped one acts once per press (a held button repeats its press until released). One without a mapping
+ * goes to the source, with its repeats: holding it is up to the device there. msg: the CEC message's operation on. */
+static void rc_press(struct output *o, struct rc_state *r, const struct rc_map *m, const uint8_t *msg, int len)
 {
+    int ui = msg[1];
     uint64_t now = now_ms();
     bool repeat = ui == r->last_ui && !r->released && now - r->last_ms < 800;
     r->last_ui = ui;
     r->released = false;
     r->last_ms = now;
-    if (repeat)
-        return;
-    r->seq++;
-    r->key = ui;
     const struct rc_entry *e = NULL;
     for (int i = 0; i < m->nkeys && !e; i++)
         if (m->keys[i].code == ui)
             e = &m->keys[i];
-    LOG("cec: output %d: button 0x%02x%s%s", o->n, ui, e ? ": " : " (not mapped)", e ? rc_action_name(e->action) : "");
+    r->fwd = !e && forward_cec(o, msg, len);
+    if (repeat)
+        return;
+    r->seq++;
+    r->key = ui;
+    LOG("cec: output %d: button 0x%02x%s%s", o->n, ui, e ? ": " : r->fwd ? ": to the source" : " (not mapped)",
+        e ? rc_action_name(e->action) : "");
     if (e)
         rc_action(o, m, e);
     rc_publish(o, r);
@@ -247,10 +253,20 @@ void rc_receive(struct output *o, struct rc_state *r, const struct rc_map *m, co
     switch (op) {
     case CEC_MSG_USER_CONTROL_PRESSED:
         if (msg->len >= 3)
-            rc_press(o, r, m, msg->msg[2]);
+            rc_press(o, r, m, msg->msg + 1, (int)msg->len - 1);
         break;
     case CEC_MSG_USER_CONTROL_RELEASED:
         r->released = true;
+        if (r->fwd)
+            forward_cec(o, msg->msg + 1, 1);
+        r->fwd = false;
+        break;
+    case CEC_MSG_PLAY: /* some TVs send these for their play, pause and stop buttons */
+    case CEC_MSG_DECK_CONTROL:
+        if (!bcast && (msg->len != 3 || !forward_cec(o, msg->msg + 1, 2))) {
+            uint8_t d[] = { CEC_MSG_FEATURE_ABORT, (uint8_t)op, CEC_OP_ABORT_INCORRECT_MODE };
+            cec_tx_msg(r, from, d, sizeof d);
+        }
         break;
     case CEC_MSG_GIVE_OSD_NAME:
         if (!bcast) {

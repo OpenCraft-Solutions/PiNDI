@@ -81,3 +81,13 @@ document.addEventListener('keydown',function(e){if(!e.target.matches||!e.target.
 /^(Tab|Shift|Control|Alt|Meta|CapsLock|NumLock)/.test(e.code))return;e.preventDefault();
 var k=e.code.replace(/^(Key|Digit)/,'').replace(/^Numpad(\d|Enter)$/,'$1').toLowerCase();
 e.target.value=k==='backspace'||k==='delete'?'':k.charAt(0).toUpperCase()+k.slice(1);});
+/* The TVs' remote buttons of an input: the kind of device only for a Bluetooth remote; the Try buttons send one
+ * through the sender, the way a TV's button goes (remote/test). */
+document.addEventListener('change',function(e){if(!e.target.matches('select[data-remote]'))return;
+var b=e.target.closest('form').querySelector('[data-remote-bt]');if(b)b.hidden=e.target.value!=='bluetooth';});
+document.addEventListener('click',function(e){var b=e.target.closest('[data-remote-key]');if(!b)return;
+var pad=b.closest('[data-remote-slot]'),said=pad.querySelector('[data-remote-said]'),c=document.querySelector('input[name=csrf]');
+var f=new URLSearchParams({csrf:c?c.value:'',slot:pad.dataset.remoteSlot,key:b.dataset.remoteKey});
+fetch('remote/test',{method:'POST',credentials:'same-origin',body:f}).then(function(r){
+if(r.redirected){location.reload();return null;}return r.json();}).then(function(d){if(!d)return;
+said.textContent=d.ok?'sent: '+b.title:(d.error||'not sent');}).catch(function(){said.textContent='no answer from the device';});});

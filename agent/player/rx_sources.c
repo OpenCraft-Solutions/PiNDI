@@ -48,8 +48,7 @@ bool rx_watch_sources(struct output *o, struct rx *r, uint64_t now)
         snprintf(r->left_url, sizeof r->left_url, "%s", r->cur_url);
         snprintf(r->left_src, sizeof r->left_src, "%s", r->cur_src);
         r->left_at = now;
-        ndi->recv_destroy(r->recv);
-        r->recv = NULL;
+        rx_recv_close(o, r);
         audio_close(o);
         r->splash_at = now + 6000; /* keep the picture until the stream's first frame */
         r->search_since = now;

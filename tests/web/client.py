@@ -5,6 +5,7 @@ import http.client
 import json
 import os
 import re
+import socket
 import ssl
 import sys
 import time
@@ -287,6 +288,64 @@ else:
     req("POST", "/csi", {"csrf": csrf, "cam1": "2", "audio": "CAM1"})
     got = light(led_red="18")
     expect("a light on HDMI audio's pin: %s %s" % got, got[0] == "err" and "I2S" in got[1])
+
+
+def control(dev, device="/dev/v4l/by-id/usb-Test", **more):
+    """Send an input's form with the TVs' remote buttons going to dev ("", "bluetooth" or an adapter): the message."""
+    req("POST", "/outgoing", dict({"csrf": csrf, "device": device, "name": "CAM", "remote": dev}, **more))
+    return flash(req("GET", "/")[2])
+
+
+ADAPTER, SETTINGS = "/dev/serial/by-id/usb-Pulse-Eight_CEC", "/etc/default/pindi"  # (input 2 has it: run.sh)
+expect("a USB-CEC adapter that is gone is still shown", "usb-Pulse-Eight_CEC (not connected)" in req("GET", "/")[2])
+got = control(ADAPTER, "/dev/v4l/by-id/usb-Two")
+expect("and kept: %s %s" % got, got[0] == "ok" and 'PINDI_IN2_CEC="%s"' % ADAPTER in open(SETTINGS).read() and
+       'PINDI_IN2_REMOTE="cec"' in open(SETTINGS).read())
+for dev in ("/dev/sda", ADAPTER):
+    got = control(dev)
+    expect("input 1 with the adapter %s: %s %s" % ((dev,) + got), got[0] == "err" and "USB-CEC" in got[1])
+got = control("", "/dev/v4l/by-id/usb-Two")
+expect("control off: %s %s" % got, got[0] == "ok" and ADAPTER not in open(SETTINGS).read() and
+       "PINDI_IN2_REMOTE" not in open(SETTINGS).read())
+
+# The Bluetooth remote: one input per device, the kind of device, pairing, and the Try buttons through the sender
+got = control("bluetooth", enabled="1", remote_device="apple")
+expect("input 1 to a Bluetooth remote: %s %s" % got, got[0] == "ok" and 'PINDI_IN1_REMOTE="bluetooth"' in
+       open(SETTINGS).read() and 'PINDI_IN1_REMOTE_DEVICE="apple"' in open(SETTINGS).read())
+got = control("bluetooth", "/dev/v4l/by-id/usb-Two")
+expect("not a second one: %s %s" % got, got[0] == "err" and "Input 1" in got[1])
+got = control("bluetooth", enabled="1", remote_device="toaster")
+expect("an unknown kind of device: %s %s" % got, got[0] == "err")
+page = req("GET", "/")[2]
+expect("the input's card: Bluetooth, Pair and the Try buttons", 'action="bt/pair"' in page and
+       'data-remote-key="select"' in page and 'data-remote-slot="1"' in page)
+req("POST", "/bt/pair", {"csrf": csrf})
+got = flash(req("GET", "/")[2])
+expect("Pair without the remote's service: %s %s" % got, got[0] == "err" and "running yet" in got[1])
+listen = socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM)  # stands in for the sender's socket for input 1
+try:
+    os.unlink("/run/pindi/in1.cec")
+except FileNotFoundError:
+    pass
+listen.bind("/run/pindi/in1.cec")
+listen.settimeout(2)
+st, _, body = req("POST", "/remote/test", {"csrf": csrf, "slot": "1", "key": "select"})
+heard = [listen.recv(200).decode() for _ in range(2)] if st == 200 else []
+expect("a Try button goes through the sender, pressed and let go: %d %s %s" % (st, body, heard),
+       st == 200 and heard == ['<pindi_cec version="1" message="44:00"/>', '<pindi_cec version="1" message="45"/>'])
+listen.close()
+os.unlink("/run/pindi/in1.cec")
+st, _, body = req("POST", "/remote/test", {"csrf": csrf, "slot": "1", "key": "power"})
+expect("not a button it doesn't have: %d" % st, st == 400)
+st, _, body = req("POST", "/remote/test", {"csrf": csrf, "slot": "1", "key": "up"})
+expect("the sender not there: %d %s" % (st, body), st == 503)
+got = control("", enabled="1")
+expect("Bluetooth remote off: %s %s" % got, got[0] == "ok" and "PINDI_IN1_REMOTE=" not in open(SETTINGS).read())
+for v in "0", "1":
+    req("POST", "/output", {"csrf": csrf, "n": "2", "enabled": "1", "cec_remote": "1", "cec_forward": v})
+    expect("buttons without a mapping: %s" % v,
+           ('PINDI_OUT2_CEC_FORWARD="0"' in open(SETTINGS).read()) == (v == "0"))
+expect("the source the buttons go to is shown", "without a mapping control RACK (STICK)" in req("GET", "/")[2])
 st, h, _ = req("POST", "/output", {"csrf": "wrong", "n": "1"})
 kind, text = flash(req("GET", "/")[2])
 expect("a form without the right CSRF token does nothing: %d %s %s %s" % (st, h.get("location"), kind, text),

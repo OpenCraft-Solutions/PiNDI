@@ -19,8 +19,8 @@ bool srt_load(void)
                 snprintf(srt.name, sizeof srt.name, "%s", libs[i]);
 #define SRT_SYM(f) (*(void **)&srt.f = lib ? dlsym(lib, "srt_" #f) : NULL)
         srt.ok = SRT_SYM(startup) && SRT_SYM(create_socket) && SRT_SYM(setsockflag) && SRT_SYM(bind) &&
-                 SRT_SYM(listen) && SRT_SYM(accept) && SRT_SYM(connect) && SRT_SYM(recvmsg) && SRT_SYM(close) &&
-                 SRT_SYM(getsockstate) && SRT_SYM(getlasterror_str) && SRT_SYM(getlasterror) &&
+                 SRT_SYM(listen) && SRT_SYM(accept) && SRT_SYM(connect) && SRT_SYM(recvmsg) && SRT_SYM(sendmsg2) &&
+                 SRT_SYM(close) && SRT_SYM(getsockstate) && SRT_SYM(getlasterror_str) && SRT_SYM(getlasterror) &&
                  SRT_SYM(epoll_create) && SRT_SYM(epoll_add_usock) && SRT_SYM(epoll_wait) &&
                  SRT_SYM(epoll_release) && SRT_SYM(bstats) && SRT_SYM(setloglevel);
         SRT_SYM(getrejectreason);

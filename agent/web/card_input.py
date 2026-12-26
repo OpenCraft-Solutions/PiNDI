@@ -4,6 +4,7 @@ import re
 from .input_capture_fields import capture_fields
 from .input_stream_fields import watch_line
 from .output_settings import default_in_stream
+from .remote_source import remote_fields, remote_panel
 from .tally import tally_fields
 from .util import esc
 
@@ -55,7 +56,7 @@ def input_card(i, slot, hidden, sending):
                    'alt="What input %d captures now"></div>' % (slot, slot, slot))
     return (
         '<section class="card" data-pane="inputs">%s<h2>%s <span class="badge%s">%s</span></h2>'
-        '<p class="status">Status: <span data-k="%sstate" class="state%s">%s</span>%s</p>%s%s'
+        '<p class="status">Status: <span data-k="%sstate" class="state%s">%s</span>%s</p>%s%s%s'
         '<details class="cfg" id="in-%s"><summary>Settings</summary>'
         '<p class="hint">Device: <code>%s</code></p>'
         '<form method="post" action="outgoing">%s<input type="hidden" name="device" value="%s">'
@@ -66,9 +67,9 @@ def input_card(i, slot, hidden, sending):
         '<button>Save</button> %s</form></details></section>' %
         (preview, esc(i["label"]), " on" if i["present"] else "", "connected" if i["present"] else "not connected",
          k, " onair" if "ON AIR" in state else " playing" if state.startswith("sending") else "",
-         esc(state), live, watch_line(i, sending),
+         esc(state), live, watch_line(i, sending), remote_panel(i, slot, hidden),
          '<label class="check"><input type="checkbox" data-preview="in%d"> Preview <span class="hint">(a still '
          'every 2 s while this page is open)</span></label>' % slot if preview else "",
          esc(re.sub(r"\W+", "-", i["id"]).strip("-")), esc(i["id"]), hidden,
          esc(i["id"]), slot, " checked" if i["enabled"] else "", esc(i["name"]), esc(default_in_stream(slot)),
-         fields, tally_fields(i), remove))
+         fields, tally_fields(i) + remote_fields(i), remove))

@@ -38,7 +38,7 @@ void rx_cleanup(struct output *o, struct rx *r)
     if (r->rtp_probe >= 0)
         close(r->rtp_probe);
     if (r->recv)
-        ndi->recv_destroy(r->recv);
+        rx_recv_close(o, r);
     audio_close(o);
     if (r->find)
         ndi->find_destroy(r->find);
@@ -68,10 +68,17 @@ void rx_make_finder(struct rx *r, uint64_t now)
     r->find_created = r->last_match = now;
 }
 
-void rx_disconnect(struct output *o, struct rx *r)
+/* Every receiver of the output's ends here: the remote's buttons go back over it (forward.c). */
+void rx_recv_close(struct output *o, struct rx *r)
 {
+    forward_none(o);
     ndi->recv_destroy(r->recv);
     r->recv = NULL;
+}
+
+void rx_disconnect(struct output *o, struct rx *r)
+{
+    rx_recv_close(o, r);
     audio_close(o);
 }
 

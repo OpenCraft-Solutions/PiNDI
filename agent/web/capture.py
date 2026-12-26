@@ -4,11 +4,13 @@ import re
 import subprocess
 
 
-def stable_path(dev, by_port=False):
-    """/dev/v4l/by-id (or by-path) link for /dev/videoN, so the setting survives re-plugging.
+def stable_path(dev, by_port=False, kind="v4l"):
+    """/dev/v4l/by-id (or by-path) link for /dev/videoN, so the setting survives re-plugging
+    (kind "serial": /dev/serial's, for a serial port).
     by_port: by-path only. Identical cards without a serial number share one by-id link, which
     then points at either of them; the USB port tells them apart."""
-    for d in ("/dev/v4l/by-path",) if by_port else ("/dev/v4l/by-id", "/dev/v4l/by-path"):
+    for d in ("by-path",) if by_port else ("by-id", "by-path"):
+        d = "/dev/%s/%s" % (kind, d)
         try:
             for name in sorted(os.listdir(d)):
                 p = os.path.join(d, name)

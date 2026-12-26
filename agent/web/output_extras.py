@@ -3,6 +3,8 @@ from .cec import CEC_ACTIONS, cec_key_name, cec_status
 from .util import esc
 from .widgets import more, options
 
+CEC_FORWARDS = [("1", "Control the device the picture comes from"), ("0", "Do nothing")]
+
 
 def cec_row(i, k, list_id):
     """One button mapping of the remote's editor (k None: the template for a new one)."""
@@ -59,12 +61,16 @@ def remote_box(o):
     """Output settings: the remote control's opt-in (off by default; saving it restarts the player)."""
     return ('<h3 class="group">Remote control</h3><label class="check"><input type="checkbox" name="cec_remote" '
             'value="1"%s> Use the TV remote&#39;s buttons (HDMI-CEC) <span class="badge">experimental</span>'
-            '</label>%s' % (" checked" if o["cec_remote"] else "", more(
+            '</label><label>Buttons you don&#39;t map</label><select name="cec_forward">%s</select>%s' % (
+                " checked" if o["cec_remote"] else "", options(CEC_FORWARDS, "1" if o["cec_forward"] else "0"), more(
                 'The TV passes some of its remote&#39;s buttons on, over HDMI-CEC, to the device on the input '
                 'it shows (HDMI-CEC must be on in the TV&#39;s settings: Anynet+, SimpLink, Bravia Sync, ...). '
                 'Which ones is up to the TV: usually the arrows, OK, the numbers, the colour and play buttons; '
                 'rarely channel and volume. With this on, PiNDI tells the TV it is the source to show, so the '
-                'TV may switch to its input. Map the buttons under Remote buttons once saved.')))
+                'TV may switch to its input. Map the buttons under Remote buttons once saved. The '
+                'others go to the device the picture comes from, if it is an input of a PiNDI that passes them on '
+                'to it: as a Bluetooth remote, or through a USB-CEC adapter (chosen there, under Control from the '
+                'TVs&#39; remotes).')))
 
 
 def overlay_box(o, ov_srcs):
