@@ -81,7 +81,7 @@ def watch_line(i, sending):
     if i["codec"] == "rtp":
         m = re.match(r"^(\d+)\.[\d.]+:(\d+)$", i.get("rtp_dest", ""))
         if i.get("sdp"):
-            links.append('<a href="/in%d.sdp">SDP file</a> for VLC, ffmpeg or OBS' % i["slot"])
+            links.append('<a href="in%d.sdp">SDP file</a> for VLC, ffmpeg or OBS' % i["slot"])
         if m:
             multicast = 224 <= int(m.group(1)) <= 239
             url = "rtp://%s" % i["rtp_dest"] if multicast else "rtp://:%s" % m.group(2)

@@ -62,7 +62,7 @@ class Forms(html.parser.HTMLParser):
     def handle_starttag(self, tag, a):
         a = dict(a)
         if tag == "form" and (a.get("method") or "").lower() == "post":
-            self.cur = [a.get("action"), []]
+            self.cur = [urllib.parse.urljoin("/", a.get("action") or ""), []]
             self.forms.append(self.cur)
         elif self.cur is None or not a.get("name") and tag != "option":
             return
@@ -280,6 +280,41 @@ expect("an API token for a sign-in: %d" % st, st == 200 and "token" in json.load
 token = json.loads(body).get("token", "")
 st, _, body = req("GET", "/api/v1/status", headers={"Authorization": "Bearer " + token})
 expect("/api/v1/status with the token: %d" % st, st == 200 and "outputs" in json.loads(body))
+auth = {"Authorization": "Bearer " + token, "Content-Type": "application/json"}
+
+# The device settings as data, for the endpoint manager (several devices at once)
+st, _, body = req("GET", "/api/v1/settings", headers=auth)
+settings = json.loads(body) if st == 200 else {}
+expect("/api/v1/settings: %d %s" % (st, body[:200]), st == 200 and "timezone" in settings and
+       settings.get("splash_info") in (True, False))
+st, _, body = req("POST", "/api/v1/settings", json.dumps({"reboot_at": "04:30", "splash_info": False}), auth)
+got = json.loads(body).get("settings", {})
+expect("POST /api/v1/settings changes what is given: %d %s" % (st, body[:300]),
+       st == 200 and got.get("reboot_at") == "04:30" and got.get("splash_info") is False and
+       got.get("name") == settings.get("name") and got.get("transport") == settings.get("transport"))
+st, _, body = req("POST", "/api/v1/settings", json.dumps({"reboot_at": "25:00"}), auth)
+expect("POST /api/v1/settings refuses a wrong value: %d %s" % (st, body), st == 400 and "04:30" in body)
+st, _, body = req("POST", "/api/v1/settings", json.dumps({"colour": "red"}), auth)
+expect("POST /api/v1/settings refuses an unknown setting: %d %s" % (st, body), st == 400 and "colour" in body)
+st, _, body = req("GET", "/api/v1/settings")
+expect("/api/v1/settings without the token: %d" % st, st == 401)
+
+# A web session for the token's holder, and the pages under a proxy's path (the endpoint manager)
+st, _, body = req("POST", "/api/v1/session", "{}", auth)
+sess = json.loads(body).get("session", "") if st == 200 else ""
+expect("/api/v1/session: %d %s" % (st, body[:100]), st == 200 and sess and json.loads(body).get("user"))
+saved = dict(cookie)
+cookie.clear()
+cookie["pindi_session"] = sess
+st, _, page = req("GET", "/", headers={"X-Forwarded-Prefix": "/d/abc123"})
+expect("the API's session opens the pages, under the proxy's path: %d" % st,
+       st == 200 and "<base href='/d/abc123/'>" in page and "All devices" in page and 'action="output"' in page)
+st, _, page = req("GET", "/", headers={"X-Forwarded-Prefix": "/d/<x>"})
+expect("a prefix that isn't a plain path is ignored", st == 200 and "<base href='/'>" in page)
+cookie.clear()
+cookie.update(saved)
+st, _, body = req("POST", "/api/v1/session", "{}", {"Content-Type": "application/json"})
+expect("/api/v1/session without the token: %d" % st, st == 401)
 
 _, _, backup = req("GET", "/backup")
 st, _, _ = req("POST", "/restore", {"csrf": csrf, "backup": backup})

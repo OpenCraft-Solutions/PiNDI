@@ -14,8 +14,9 @@ let devices = [];
 let history = {};
 let discover = null;
 const scanSelected = new Set();
-let page = 'monitor';
+let page = 'devices';
 let pollTimer = null;
+const PAGES = ['devices', 'monitor', 'matrix', 'admin'];
 const selected = new Set();
 const busy = new Set(); // matrix crosspoints being switched
 
@@ -301,6 +302,29 @@ async function route(btn) {
   }
 }
 
+// ------------------------------------------------------------------ devices: a card each, opening its own pages
+
+let cardsHtml = '';
+function renderDevices() {
+  const html = devices.map(d => {
+    const s = d.status, outs = (s && s.outputs) || [], o = outs.find(x => x.enabled);
+    const what = !d.online ? esc(d.error) : o ? `${esc(o.state)}${o.source ? ' · <b>' + esc(o.source) + '</b>' : ''}` : 'no screen';
+    return `<a class="dev-card${d.online ? '' : ' offline'}" href="/d/${esc(d.id)}/">` +
+      `<div class="dev-pv">${d.online && o ? `<img data-dev="${esc(d.id)}" data-n="${o.n}" alt="">` : esc(d.online ? 'No screen' : 'Offline')}</div>` +
+      `<div class="dev-name"><span>${esc(devName(d))}</span>${deviceBadge(d)}</div>` +
+      `<div class="dev-line">${what}</div>` +
+      `<div class="dev-line">${esc(d.address)}${s ? ' · ' + esc(s.device.model || '') + ' · ' + esc(s.device.version || '') : ''}</div></a>`;
+  }).join('');
+  if (html !== cardsHtml) $('#dev-cards').innerHTML = cardsHtml = html; // unchanged: keep the previews
+  $('#dev-empty').hidden = devices.length > 0;
+  $$('#dev-cards img[data-dev]').forEach(img => {
+    const next = new Image();
+    next.onload = () => { img.src = next.src; img.classList.remove('missing'); };
+    next.onerror = () => img.classList.add('missing');
+    next.src = `/api/thumb?id=${encodeURIComponent(img.dataset.dev)}&n=${img.dataset.n}&t=${Date.now()}`;
+  });
+}
+
 // ------------------------------------------------------------------ admin
 
 function renderAdmin() {
@@ -314,7 +338,7 @@ function renderAdmin() {
       const action = a ? `<span class="badge ${a.state === 'ok' ? 'ok' : a.state === 'failed' ? 'bad' : 'warn'}">` +
         `${esc(a.action)}: ${esc(a.state)}</span> <span class="muted small">${esc(a.message)} · ${ago(a.t)}</span>` : '';
       return `<tr><td><input type="checkbox" data-sel="${esc(d.id)}" aria-label="Select ${esc(devName(d))}" ${selected.has(d.id) ? 'checked' : ''}></td>` +
-        `<td>${esc(devName(d))}</td><td>${esc(d.address)}</td><td>${esc(d.serial)}</td>` +
+        `<td><a href="/d/${esc(d.id)}/">${esc(devName(d))}</a></td><td>${esc(d.address)}</td><td>${esc(d.serial)}</td>` +
         `<td>${esc(s ? s.device.version : '–')}</td><td>${deviceBadge(d)}</td>` +
         `<td>${up ? `<span class="badge ${up === 'failed' ? 'bad' : up === 'done' ? 'ok' : 'warn'}">${updateText[up] || esc(up)}</span>` : ''}` +
         `${s && s.api_version >= 2 ? ` <button class="link small" data-log="${esc(d.id)}">log</button>` : ''}</td>` +
@@ -322,6 +346,7 @@ function renderAdmin() {
         `<td>${d.cert_changed ? `<button class="small danger" data-trust="${esc(d.id)}" title="New SHA-256 fingerprint: ${esc(d.cert_changed)}">Trust new certificate</button>` : ''}</td></tr>`;
     }).join('') || '<tr><td colspan="9" class="muted">No devices yet: add one below.</td></tr>') + '</tbody>';
   $('#sel-count').textContent = `${selected.size} selected`;
+  $('#settings-count').textContent = `${selected.size} selected`;
   $('#manager-info').textContent = `Signed in as ${session.user}. Manager ${session.version}.`;
 }
 
@@ -510,7 +535,7 @@ async function updateManager() {
 function render() {
   $$('header nav a').forEach(a => a.classList.toggle('active', a.dataset.page === page));
   $$('.page').forEach(p => p.classList.toggle('active', p.id === 'page-' + page));
-  ({ monitor: renderMonitor, matrix: renderMatrix, admin: () => { renderAdmin(); renderDiscover(); renderUpdates(); } })[page]();
+  ({ devices: renderDevices, monitor: renderMonitor, matrix: renderMatrix, admin: () => { renderAdmin(); renderDiscover(); renderUpdates(); } })[page]();
 }
 
 async function refresh() {
@@ -546,11 +571,37 @@ async function start() {
   $('#login').hidden = true;
   $('#app').hidden = false;
   $('#banner').hidden = !session.default_password;
-  page = (location.hash || '#monitor').slice(1);
-  if (!['monitor', 'matrix', 'admin'].includes(page)) page = 'monitor';
+  page = (location.hash || '#devices').slice(1);
+  if (!PAGES.includes(page)) page = 'devices';
   await refresh().catch(e => toast(e.message, true));
   schedule();
 }
+
+// Bulk settings: a ticked setting is sent, the rest stays as each device has it.
+const TZ = (() => { try { return Intl.supportedValuesOf('timeZone'); } catch (e) { return []; } })();
+$('#tz-list').innerHTML = TZ.map(z => `<option value="${esc(z)}">`).join('');
+$('#settings-form [name=timezone]').value = Intl.DateTimeFormat().resolvedOptions().timeZone || '';
+$('#settings-form').addEventListener('change', ev => {
+  const key = ev.target.dataset.set;
+  if (key) $(`#settings-form [name=${key}]`).disabled = !ev.target.checked;
+});
+$('#settings-form').addEventListener('submit', async ev => {
+  ev.preventDefault();
+  const ids = [...selected];
+  const settings = {};
+  $$('#settings-form [data-set]:checked').forEach(c => {
+    const v = $(`#settings-form [name=${c.dataset.set}]`).value;
+    settings[c.dataset.set] = ['net_buffers', 'splash_info', 'frame_timeout'].includes(c.dataset.set) ? v === '1' : v;
+  });
+  if (!ids.length) return toast('Select devices first (in the list above).', true);
+  if (!Object.keys(settings).length) return toast('Tick the settings to change.', true);
+  try {
+    await api('POST', '/api/settings', { ids, settings });
+    toast(`Settings sent to ${ids.length} device(s): the outcome shows under Last action.`);
+  } catch (e) {
+    toast(e.message, true);
+  }
+});
 
 function formData(form) {
   return Object.fromEntries(new FormData(form).entries());
@@ -558,7 +609,7 @@ function formData(form) {
 
 window.addEventListener('hashchange', () => {
   const p = location.hash.slice(1);
-  if (['monitor', 'matrix', 'admin'].includes(p) && session) {
+  if (PAGES.includes(p) && session) {
     page = p;
     render();
     if (p !== 'matrix') refresh().catch(() => {});

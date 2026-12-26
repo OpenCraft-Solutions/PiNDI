@@ -14,6 +14,7 @@ from .broker_client import broker
 from .cec import cec_status
 from .config import BODY_MAX, REQUEST_TIMEOUT, RUN_DIR, WEB_RUN
 from .dashboard import dashboard
+from .device import device_settings
 from .env import read_env
 from .health import health
 from .inputs import configured_inputs
@@ -22,7 +23,7 @@ from .mixer import mixer_state
 from .mixer_page import mixer_page
 from .network import live_network
 from .outputs import outputs
-from .pages import LOGIN_NEXT, login_page, manifest, page
+from .pages import LOGIN_NEXT, login_page, manifest, page, set_prefix
 from .recording import recording
 from .static import CSS, FAVICON, JS, MIXER_JS
 from .traffic import TRAFFIC
@@ -141,6 +142,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
     # --- routes
     def do_GET(self):
         path = urllib.parse.urlparse(self.path).path
+        set_prefix(self.headers.get("X-Forwarded-Prefix"))
         if path == "/style.css":
             return self.send(200, CSS, "text/css")
         if path == "/app.js":
@@ -156,6 +158,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 return self.send(401, json.dumps({"error": "missing or wrong API token"}), "application/json")
             if path == "/api/v1/status":
                 return self.send(200, json.dumps(api_status(), indent=1), "application/json")
+            if path == "/api/v1/settings":
+                return self.send(200, json.dumps(device_settings(), indent=1), "application/json")
             if path == "/api/v1/update":
                 return self.send(200, json.dumps({"state": update_state(), "log": read_text(UPDATE_LOG)[-20000:]}),
                                  "application/json")
@@ -228,6 +232,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
 
     def do_POST(self):
         path = urllib.parse.urlparse(self.path).path
+        set_prefix(self.headers.get("X-Forwarded-Prefix"))
         if path == "/api/v1/token":  # the one API request without a token: a sign-in instead
             raw = self.body()
             data = None if raw is None else self.api_data(raw)

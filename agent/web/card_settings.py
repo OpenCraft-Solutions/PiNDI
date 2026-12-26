@@ -25,7 +25,7 @@ def device_settings_card(hidden):
              "after 30 minutes." if not ns["vendor_id"] else "Licensed: NDI|HX runs without a time limit."))
     return (
         '<section class="card" id="settings" data-pane="system"><h2>Device settings</h2>'
-        '<form method="post" action="/device">%s'
+        '<form method="post" action="device">%s'
         '<div class="row"><div><label>Device name</label><input type="text" name="name" value="%s" maxlength="63" '
         'required><span class="hint block">In NDI source names, and the host name %s.local.</span></div>'
         '<div><label>Time zone</label><select name="timezone">%s</select></div></div>'
@@ -72,7 +72,7 @@ def device_settings_card(hidden):
 def password_card(hidden, user):
     return (
         '<section class="card" id="password" data-pane="system"><h2>Password</h2>'
-        '<form method="post" action="/password">%s'
+        '<form method="post" action="password">%s'
         '<label>Current password</label><input type="password" name="current" autocomplete="current-password" required>'
         '<div class="row"><div><label>New password</label><input type="password" name="new" '
         'autocomplete="new-password" required></div><div><label>Repeat new password</label>'

@@ -5,6 +5,7 @@ import re
 import secrets
 
 from .config import ENV_FILE, RUN_DIR
+from .device import api_settings
 from .env import read_env, write_env
 from .guard_store import guard_base, guard_lock
 from .health import health, metrics, version
@@ -35,7 +36,7 @@ API_TOKEN_FILE = "/etc/pindi/api-token"
 #     their SDP files.
 # 5 = overlays: each output's "overlay" (stream, source_ip, state, source, video).
 # 6 = mixer: POST /api/v1/mixer (preview, program, cut, overlay), "mixer" in the status.
-API_VERSION = 6
+API_VERSION = 7
 
 
 def api_token(create=True):
@@ -124,6 +125,11 @@ def api_post(path, data):
     m = re.match(r"^/api/v1/outputs/(\d+)/source$", path)
     if m:
         return set_source(int(m.group(1)), data, "api")
+    if path == "/api/v1/settings":
+        code, result = api_settings(data)
+        if code == 200:
+            log("api: device settings changed (%s)" % ", ".join(sorted(data)))
+        return code, result
     if path == "/api/v1/mixer":
         code, result = mixer_apply(data)
         if code == 200:

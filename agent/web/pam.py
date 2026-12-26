@@ -93,6 +93,16 @@ def check_password(user, password):
     return rc == 0
 
 
+def admin_user():
+    """An administrator to sign a session in as (the first member of the admin group), or "" if none."""
+    try:
+        group = grp.getgrnam(ADMIN_GROUP)
+    except KeyError:
+        return ""
+    users = list(group.gr_mem) + sorted(p.pw_name for p in pwd.getpwall() if p.pw_gid == group.gr_gid)
+    return next((u for u in users if is_admin(u)), "")
+
+
 def is_admin(user):
     try:
         entry = pwd.getpwnam(user)

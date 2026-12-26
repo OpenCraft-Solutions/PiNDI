@@ -43,10 +43,10 @@ def connectors_html(hidden):
         '<details class="cfg" id="csi"%s><summary>Camera connectors%s</summary><p class="hint">An '
         'HDMI-to-CSI-2 bridge (Toshiba TC358743 boards, e.g. C779 or C790) on a camera connector works as an '
         'input like a USB capture card, once it is set up here and the device has restarted.</p>%s'
-        '<form method="post" action="/csi">%s<div class="row">%s</div>'
+        '<form method="post" action="csi">%s<div class="row">%s</div>'
         '<button>Save</button></form>%s</details>' % (
             " open" if restart else "", " &middot; restart needed" if restart else "",
             more('4 lanes need a board and ribbon cable with all four.'), hidden, "".join(selects),
-            '<form method="post" action="/reboot" data-confirm="Reboot the device now?">%s<button '
+            '<form method="post" action="reboot" data-confirm="Reboot the device now?">%s<button '
             'class="secondary">Reboot now</button></form>' % hidden if restart else ""))
     return connectors

@@ -21,7 +21,7 @@ s.form.querySelectorAll('.srt-only').forEach(function(el){el.hidden=s.value!=='s
 s.form.querySelectorAll('.h264-only').forEach(function(el){el.hidden=s.value!=='rtp'&&s.value!=='srt';});
 s.form.querySelectorAll('.ndi-only').forEach(function(el){el.hidden=s.value==='rtp'||s.value==='srt';});});}
 document.addEventListener('change',function(e){if(e.target.name==='mode')sync();if(e.target.name==='codec')codecs();});
-function poll(){fetch('/api/status',{credentials:'same-origin'}).then(function(r){return r.ok?r.json():null})
+function poll(){fetch('api/status',{credentials:'same-origin'}).then(function(r){return r.ok?r.json():null})
 .then(function(d){if(!d)return;document.querySelectorAll('[data-k]').forEach(function(el){
 var k=el.dataset.k;if(!(k in d))return;var v=d[k];el.textContent=v||'-';
 if(/(state|\.rec)$/.test(k))el.className='state'+(/ON AIR/.test(v||'')?' onair':/^(playing|sending|recording)/.test(v||'')?' playing':'');
@@ -34,7 +34,7 @@ function cecLearn(b){var row=b.closest('.cec-row'),f=b.closest('form'),n=f.datas
 key=row.querySelector('input[name^=key_]'),t0=Date.now(),seq=null,old=lab.textContent;
 function busy(on){f.querySelectorAll('[data-cec-learn]').forEach(function(x){x.disabled=on;});}
 function done(t){lab.textContent=t;busy(false);}
-busy(true);(function tick(){fetch('/api/status',{credentials:'same-origin'}).then(function(r){return r.ok?r.json():null})
+busy(true);(function tick(){fetch('api/status',{credentials:'same-origin'}).then(function(r){return r.ok?r.json():null})
 .then(function(d){var s=d?d['out'+n+'.cec_seq']:null,k=d?d['out'+n+'.cec_key']:'';
 if(seq!==null&&s!==seq&&k){var dup=false;f.querySelectorAll('input[name^=key_]').forEach(function(o){
 if(o!==key&&o.value===k)dup=true;});if(dup){done(old);alert(d['out'+n+'.cec_name']+' is already mapped.');return;}
@@ -53,7 +53,7 @@ e.target.closest('.cec-row').querySelectorAll('.cec-src').forEach(function(i){i.
 /* Previews on view only (not on another tab, not an input's that is switched off). */
 function thumbs(){document.querySelectorAll('img[data-thumb]').forEach(function(i){
 if(document.hidden||!i.offsetParent)return;var n=new Image();n.onload=function(){i.src=n.src;i.classList.remove('none');};
-n.onerror=function(){i.classList.add('none');};n.src='/thumb/'+i.dataset.thumb+'.jpg?'+Date.now();});}
+n.onerror=function(){i.classList.add('none');};n.src='thumb/'+i.dataset.thumb+'.jpg?'+Date.now();});}
 thumbs();setInterval(thumbs,2000);
 /* An input's preview: per browser, off until switched on. */
 function kept(k){try{return localStorage.getItem(k);}catch(e){return null;}}
@@ -67,7 +67,7 @@ var uf=document.getElementById('update-file');if(uf)uf.addEventListener('change'
 var f=uf.files[0],b=document.getElementById('update-button');b.disabled=true;if(!f)return;
 var r=new FileReader();r.onload=function(){document.getElementById('update-data').value=r.result;b.disabled=false;};
 r.readAsDataURL(f);});
-var ul=document.getElementById('update-log');if(ul)setInterval(function(){fetch('/update/log',{credentials:'same-origin'})
+var ul=document.getElementById('update-log');if(ul)setInterval(function(){fetch('update/log',{credentials:'same-origin'})
 .then(function(r){return r.ok?r.json():null}).then(function(d){if(!d)return;var end=ul.scrollTop+ul.clientHeight>=ul.scrollHeight-20;
 ul.textContent=d.log;if(end)ul.scrollTop=ul.scrollHeight;var t={running:'Installing… do not switch the device off.',
 failed:'The update failed; the previous version is still running. See the log.',done:'Installed. The device is rebooting.'};

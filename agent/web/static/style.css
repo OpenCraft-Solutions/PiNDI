@@ -134,3 +134,4 @@ stroke-linecap:round;stroke-linejoin:round}
 }
 .thumb:not([src]){visibility:hidden}
 @media(max-width:600px){label.check{flex-wrap:wrap}label.check .hint{flex-basis:100%;padding-left:28px}}
+a.button{align-items:center;justify-content:center}@media(max-width:600px){a.button{display:inline-flex}.who a.button{min-height:34px;padding:6px 12px}}

@@ -45,7 +45,7 @@ def tally_html(env, hidden):
         '<details class="cfg" id="tally"><summary>Tally from a switcher%s</summary><p class="hint">NDI switchers '
         'and the PiNDI mixer tell this device over NDI what is on air: nothing to set up. Other switchers can send '
         'it as <b>TSL UMD</b>, the standard tally protocol (3.1, 4.0 or 5.0, over UDP or TCP). It also works for '
-        'inputs sent as H.264 RTP or SRT.</p><form method="post" action="/tally">%s<div class="row">'
+        'inputs sent as H.264 RTP or SRT.</p><form method="post" action="tally">%s<div class="row">'
         '<div><label>Port</label><input type="number" name="port" min="1024" max="65535" value="%s" '
         'placeholder="Off"><span class="hint block">Empty: off. Any free port, e.g. %s: set the switcher to the '
         'same one.</span></div>'
