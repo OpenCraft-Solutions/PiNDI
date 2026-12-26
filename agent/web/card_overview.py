@@ -1,4 +1,4 @@
-"""The Overview tab: the Device card and what each output shows and each input sends."""
+"""The Overview tab: alerts, what each screen shows, what each input sends, and the device."""
 from .clock import clock_text
 from .health import health, ndi_info, version
 from .hostname import device_name, ndi_host_name
@@ -43,30 +43,55 @@ def device_card(net, outs, ins):
         ("Outputs", "%d display output%s" % (len(outs), "" if len(outs) == 1 else "s")),
         ("Inputs", "%d capture device%s" % (len(ins), "" if len(ins) == 1 else "s")),
     ]
-    return ('<section class="card" data-pane="overview"><h2>Device</h2><dl>%s</dl>'
+    return ('<section class="card" data-pane="overview"><h2>This device</h2><dl>%s</dl>'
                  '<details class="cfg" id="device-more"><summary>More details</summary><dl>%s</dl></details>'
                  '</section>' % ("".join("<dt>%s</dt><dd>%s</dd>" % r for r in rows),
                                  "".join("<dt>%s</dt><dd>%s</dd>" % r for r in details)))
 
 
-def glance_card(outs, ins):
-    """At a glance: what each output shows and each input sends (their cards are on their own tabs)."""
-    glance = ['<tr><td>Output %d &middot; %s</td><td data-k="out%d.source">%s</td><td><span data-k="out%d.state" '
-              'class="state%s">%s</span></td></tr>' %
-              (o["n"], esc(o["connector"]), o["n"], esc(o["source"] or "-"), o["n"],
-               " playing" if o["state"].startswith("playing") else "", esc(o["state"]))
-              if o["enabled"] else '<tr><td>Output %d &middot; %s</td><td>-</td><td>disabled</td></tr>' %
-              (o["n"], esc(o["connector"])) for o in outs]
-    glance += ['<tr><td>%s</td><td>%s</td><td><span data-k="in%d.state" class="state%s">%s</span></td></tr>' %
-               (esc(i["label"]), esc(i["name"] or default_in_stream(i["slot"])) if i["slot"] else "-", i["slot"] or 0,
-                " onair" if "ON AIR" in i["state"] else " playing" if i["state"].startswith("sending") else "",
-                esc(i["state"] or ("starting" if i["enabled"] else "off")))
-               for i in ins]
+def alerts():
+    """Problems worth seeing first (power, cooling)."""
+    hw = health()[1]
+    return ('<div class="msg warn" data-pane="overview"><b>Power / cooling:</b> %s</div>' % esc(hw)
+            if hw != "OK" else "")
+
+
+def screens_card(outs):
+    """What each output shows: a preview tile per screen (a tap opens its card on the Screens tab)."""
+    if not outs:
+        return ""
+    tiles = []
+    for o in outs:
+        n = o["n"]
+        k = "out%d." % n
+        if not o["enabled"]:
+            tiles.append('<a class="tile off" href="#out%d"><div class="preview"></div><div class="tile-t">'
+                         '<b>Output %d</b> <span class="hint">%s</span></div><div class="hint">Switched off</div></a>'
+                         % (n, n, esc(o["connector"])))
+            continue
+        tiles.append(
+            '<a class="tile" href="#out%d"><div class="preview"><img class="thumb" data-thumb="%d" alt=""></div>'
+            '<div class="tile-t"><b>Output %d</b> <span class="hint">%s</span></div>'
+            '<div><span data-k="%sstate" class="state%s">%s</span></div><div class="src hint" data-k="%ssource">%s'
+            '</div></a>' %
+            (n, n, n, esc(o["connector"]), k, " playing" if o["state"].startswith("playing") else "",
+             esc(o["state"]), k, esc(o["source"] or "-")))
+    return ('<section class="card" data-pane="overview"><h2>Screens</h2><div class="tiles">%s</div></section>' %
+            "".join(tiles))
+
+
+def sending_card(ins):
+    """What each input sends, and the recording."""
+    rows = ['<tr><td>%s</td><td>%s</td><td><span data-k="in%d.state" class="state%s">%s</span></td></tr>' %
+            (esc(i["label"]), esc(i["name"] or default_in_stream(i["slot"])) if i["slot"] else "-", i["slot"] or 0,
+             " onair" if "ON AIR" in i["state"] else " playing" if i["state"].startswith("sending") else "",
+             esc(i["state"] or ("starting" if i["enabled"] else "off")))
+            for i in ins]
     rec = recording()
     if rec["encoder"] and (rec["drive"] or rec["inputs"]):
-        glance.append('<tr><td>Recording</td><td data-k="rec.drive">%s</td><td><span data-k="rec.state" '
-                      'class="state">%s</span></td></tr>' % (esc(rec["drive_text"]), esc(rec["state"])))
-    if glance:
-        return ('<section class="card" data-pane="overview"><h2>Outputs and inputs</h2><table>%s</table>'
-                     '</section>' % "".join(glance))
-    return ""
+        rows.append('<tr><td>Recording</td><td data-k="rec.drive">%s</td><td><span data-k="rec.state" '
+                    'class="state">%s</span></td></tr>' % (esc(rec["drive_text"]), esc(rec["state"])))
+    if not rows:
+        return ""
+    return ('<section class="card" data-pane="overview"><h2><a href="#inputs">Inputs</a></h2><table>%s</table>'
+            '</section>' % "".join(rows))

@@ -86,39 +86,44 @@ def api_status():
             "mixer": mixer_state()}
 
 
+def set_source(n, data, who):
+    """Switch output n live to data's stream, source_ip and backup (those left out stay as they are):
+    (code, result). The API and the web page's Show picker both come here. who: for the log."""
+    if n not in [o["n"] for o in outputs()]:
+        return 404, {"error": "unknown output"}
+    with guard_lock():
+        # Fields left out keep their value - from the verified settings, never a damaged file.
+        base = read_env(guard_base(ENV_FILE))
+        stream = str(data.get("stream", out_setting(base, n, "STREAM"))).strip()
+        source_ip = str(data.get("source_ip", out_setting(base, n, "SOURCE_IP"))).strip()
+        backup = str(data.get("backup", out_setting(base, n, "BACKUP_STREAM"))).strip()
+        err = check_stream(stream) or check_stream(backup, backup=True)
+        if err:
+            return 400, {"error": err}
+        if source_ip:
+            try:
+                source_ip = str(ipaddress.IPv4Address(source_ip))
+            except ValueError:
+                return 400, {"error": "source_ip must be an IPv4 address or empty"}
+        err = port_clash(base, n, stream, source_ip)
+        if err:
+            return 400, {"error": err}
+        keys = {"PINDI_OUT%d_STREAM" % n: "" if stream == default_out_stream(n) else stream,
+                "PINDI_OUT%d_SOURCE_IP" % n: source_ip, "PINDI_OUT%d_BACKUP_STREAM" % n: backup}
+        if n == 1:
+            keys.update({"PINDI_STREAM": "", "PINDI_SOURCE_IP": ""})
+        write_env(keys)
+    write_switch(n, keys["PINDI_OUT%d_STREAM" % n], source_ip, backup)
+    log("%s: output %d -> %s from %s" % (who, n, srt_shown(stream) or default_out_stream(n), source_ip or "any"))
+    return 200, {"ok": True, "output": n, "stream": stream or default_out_stream(n), "source_ip": source_ip,
+                 "backup": backup}
+
+
 def api_post(path, data):
     """(code, result) for POST /api/v1/..."""
     m = re.match(r"^/api/v1/outputs/(\d+)/source$", path)
     if m:
-        n = int(m.group(1))
-        if n not in [o["n"] for o in outputs()]:
-            return 404, {"error": "unknown output"}
-        with guard_lock():
-            # Fields left out keep their value - from the verified settings, never a damaged file.
-            base = read_env(guard_base(ENV_FILE))
-            stream = str(data.get("stream", out_setting(base, n, "STREAM"))).strip()
-            source_ip = str(data.get("source_ip", out_setting(base, n, "SOURCE_IP"))).strip()
-            backup = str(data.get("backup", out_setting(base, n, "BACKUP_STREAM"))).strip()
-            err = check_stream(stream) or check_stream(backup, backup=True)
-            if err:
-                return 400, {"error": err}
-            if source_ip:
-                try:
-                    source_ip = str(ipaddress.IPv4Address(source_ip))
-                except ValueError:
-                    return 400, {"error": "source_ip must be an IPv4 address or empty"}
-            err = port_clash(base, n, stream, source_ip)
-            if err:
-                return 400, {"error": err}
-            keys = {"PINDI_OUT%d_STREAM" % n: "" if stream == default_out_stream(n) else stream,
-                    "PINDI_OUT%d_SOURCE_IP" % n: source_ip, "PINDI_OUT%d_BACKUP_STREAM" % n: backup}
-            if n == 1:
-                keys.update({"PINDI_STREAM": "", "PINDI_SOURCE_IP": ""})
-            write_env(keys)
-        write_switch(n, keys["PINDI_OUT%d_STREAM" % n], source_ip, backup)
-        log("api: output %d -> %s from %s" % (n, srt_shown(stream) or default_out_stream(n), source_ip or "any"))
-        return 200, {"ok": True, "output": n, "stream": stream or default_out_stream(n), "source_ip": source_ip,
-                     "backup": backup}
+        return set_source(int(m.group(1)), data, "api")
     if path == "/api/v1/mixer":
         code, result = mixer_apply(data)
         if code == 200:

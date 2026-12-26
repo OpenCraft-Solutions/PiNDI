@@ -1,4 +1,4 @@
-"""The Outputs tab: one card per display output, its status and its settings."""
+"""The Screens tab: one card per display output - what it shows, a picker to change that, its settings."""
 from .cec import read_cec_remote
 from .choices import (audio_choices, BANDWIDTHS, BRIGHTNESSES, MIRRORS, mode_choices, PACINGS, ROTATIONS,
                       STANDBYS, VIAS)
@@ -28,30 +28,51 @@ def output_cards(outs, hidden):
 
 
 def output_status(o):
-    """What the output shows now: a preview and its state, source, format, audio and latency."""
+    """What the output shows now: a preview, its state and source in a line, the rest folded away."""
     n = o["n"]
     k = "out%d." % n
-    status_rows = "" if not o["enabled"] else (
-        '<div class="preview"><img class="thumb" data-thumb="%d" alt="What output %d shows now" '
-        'src="/thumb/%d.jpg"></div>' % (n, n, n) +
-        '<dl><dt>State</dt><dd><span data-k="%sstate" class="state%s">%s</span></dd>'
-        '<dt>Looking for</dt><dd data-k="%starget">%s</dd>'
-        '<dt>Connected to</dt><dd data-k="%ssource">%s</dd>'
-        '<dt>Source</dt><dd data-k="%svideo">%s</dd>'
-        '<dt>Output</dt><dd data-k="%sshown">%s</dd>'
-        '<dt>Format</dt><dd data-k="%sformat">%s</dd>'
-        '<dt>Audio</dt><dd data-k="%saudio">%s</dd>'
-        '<dt>Latency</dt><dd><span data-k="%slatency">%s</span>%s</dd>%s</dl>' %
-        (k, " playing" if o["state"].startswith("playing") else "", esc(o["state"]), k, esc(o["target"]),
-         k, esc(o["source"] or "-"), k, esc(o["video"] or "-"), k, esc(o["shown"] or "-"),
-         k, esc(o["format"] or "-"),
-         k, esc(o["audio"] or "-"),
-         k, esc(o["latency"] or "-"),
-         more('Measured per frame: from the moment the sender handed it to NDI until it was on screen. Not '
-              'included: the camera/capture before the sender and the monitor&#39;s own processing.'),
-         '<dt>Overlay</dt><dd data-k="%soverlay">%s</dd>' % (k, esc(o["overlay_state"] or "-"))
-         if o["overlay"] else ""))
-    return status_rows
+    if not o["enabled"]:
+        return '<p class="hint">Switched off: nothing is received and this HDMI port is off.</p>', ""
+    details = ('<dt>Looking for</dt><dd data-k="%starget">%s</dd>'
+               '<dt>On screen</dt><dd data-k="%sshown">%s</dd>'
+               '<dt>Audio</dt><dd data-k="%saudio">%s</dd>'
+               '<dt>Latency</dt><dd><span data-k="%slatency">%s</span>%s</dd>%s' %
+               (k, esc(o["target"]), k, esc(o["shown"] or "-"), k, esc(o["audio"] or "-"),
+                k, esc(o["latency"] or "-"),
+                more('Measured per frame: from the moment the sender handed it to NDI until it was on screen. Not '
+                     'included: the camera/capture before the sender and the monitor&#39;s own processing.'),
+                '<dt>Overlay</dt><dd data-k="%soverlay">%s</dd>' % (k, esc(o["overlay_state"] or "-"))
+                if o["overlay"] else ""))
+    return (
+        '<div class="preview"><img class="thumb" data-thumb="%d" alt="What output %d shows now"></div>'
+        '<div class="now"><span data-k="%sstate" class="state%s">%s</span>'
+        '<div class="src" data-k="%ssource">%s</div>'
+        '<div class="hint"><span data-k="%svideo">%s</span> &middot; <span data-k="%sformat">%s</span></div>'
+        '</div>' %
+        (n, n, k, " playing" if o["state"].startswith("playing") else "", esc(o["state"]),
+         k, esc(o["source"] or "-"), k, esc(o["video"] or "-"), k, esc(o["format"] or "-")),
+        '<details class="cfg" id="out%d-info"><summary>Details</summary><dl>%s</dl></details>' % (n, details))
+
+
+def show_picker(o, hidden, srcs):
+    """Change what the output shows, live: the NDI sources on the network (and what it is set to now)."""
+    if not o["enabled"] or not srcs:
+        return ""
+    n = o["n"]
+    stream = o["stream"] or default_out_stream(n)
+    ip = o["source_ip"]
+    opts = []
+    current = [s for s in srcs if s["stream"] == stream and (not ip or s["ip"] == ip)][:1]
+    if not current:
+        opts.append('<option value="%s\t%s" selected>%s%s (not found now)</option>' %
+                    (esc(ip), esc(stream), esc(stream), " from " + esc(ip) if ip else ""))
+    for s in srcs:
+        cur = bool(current) and s is current[0]
+        opts.append('<option value="%s\t%s"%s>%s</option>' % (esc(ip if cur else s["ip"]), esc(s["stream"]),
+                    " selected" if cur else "", esc(s["name"])))
+    return ('<form class="pick" method="post" action="/output/source">%s<input type="hidden" name="n" value="%d">'
+            '<label for="pick-%d">Show</label><div class="pickrow"><select id="pick-%d" name="pick">%s</select>'
+            '<button>Show</button></div></form>' % (hidden, n, n, n, "".join(opts)))
 
 
 def output_card(o, hidden, shared):
@@ -60,8 +81,10 @@ def output_card(o, hidden, shared):
     link = "disabled" if not o["enabled"] else (o["link"] + (" " + o["mode"] if o["mode"] else ""))
     badge = '<span class="badge%s">%s</span>' % (" on" if o["link"] == "connected" and o["enabled"] else "",
                                                  esc(link))
+    status = output_status(o)  # (preview and state, details folded away)
     return (
         '<section class="card" id="out%d" data-pane="outputs"><h2>Output %d &middot; %s %s</h2>%s'
+        '<div class="screen">%s%s</div>%s'
         '<details class="cfg" id="out%d-cfg"><summary>Settings</summary>'
         '<form method="post" action="/output">%s<input type="hidden" name="n" value="%d">'
         '<label class="check"><input type="checkbox" name="enabled" value="1"%s> Enabled '
@@ -93,7 +116,9 @@ def output_card(o, hidden, shared):
         '<button>Save output %d</button> '
         '<button class="secondary" formaction="/identify" name="identify" value="1">Identify</button> '
         '<button class="secondary" name="reset" value="1">Reset to default</button></form></details>%s</section>' %
-        (n, n, esc(o["connector"]), badge, mix_note(n, shared["mix_roles"], shared["mix_names"]) + output_status(o), n, hidden, n,
+        (n, n, esc(o["connector"]), badge, mix_note(n, shared["mix_roles"], shared["mix_names"]),
+         status[0], "" if n in shared["mix_roles"] else show_picker(o, hidden, shared["ov_srcs"]), status[1],
+         n, hidden, n,
          " checked" if o["enabled"] else "",
          n, esc(o["stream"]), esc(default_out_stream(n)), n, esc(o["source_ip"]), esc(o["backup"]),
          options(BANDWIDTHS, o["bandwidth"]), options(VIAS, o["via"]), " checked" if o["low_delay"] else "",
@@ -131,17 +156,9 @@ def output_card(o, hidden, shared):
 
 
 def sources_card(outs, srcs):
-    """The NDI sources on the network, each with a button that puts it in an output's settings."""
-    enabled_outs = [o["n"] for o in outs if o["enabled"]]
-    if not (srcs and enabled_outs):
+    """The NDI sources on the network (each output's Show picker switches to one)."""
+    if not srcs or not outs:
         return ""
-
-    def use_buttons(s):
-        return " ".join(
-            '<button type="button" class="small secondary" data-out="%d" data-stream="%s" data-ip="%s">'
-            'Use%s</button>' % (n, esc(s["stream"]), esc(s["ip"]), " for %d" % n if len(outs) > 1 else "")
-            for n in enabled_outs)
     return ('<details class="card" id="sources" data-pane="outputs"><summary><h2>NDI sources on the network '
-                 '<span class="badge">%d</span></h2></summary><table>%s</table></details>' %
-                 (len(srcs), "".join('<tr><td>%s</td><td>%s</td><td>%s</td></tr>' %
-                                     (esc(s["name"]), esc(s["ip"]), use_buttons(s)) for s in srcs)))
+            '<span class="badge">%d</span></h2></summary><table>%s</table></details>' %
+            (len(srcs), "".join('<tr><td>%s</td><td>%s</td></tr>' % (esc(s["name"]), esc(s["ip"])) for s in srcs)))

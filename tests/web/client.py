@@ -119,7 +119,8 @@ for _ in range(120):  # the broker makes the certificate first
     except OSError:
         time.sleep(0.5)
 for path, kind in (("/style.css", "text/css"), ("/app.js", "application/javascript"),
-                   ("/mixer.js", "application/javascript"), ("/favicon.svg", "image/svg+xml")):
+                   ("/mixer.js", "application/javascript"), ("/favicon.svg", "image/svg+xml"),
+                   ("/manifest.webmanifest", "application/manifest+json")):
     st, h, body = req("GET", path)
     expect("%s: %d %s" % (path, st, h.get("content-type")), st == 200 and h.get("content-type", "").startswith(kind) and body)
 st, h, _ = req("GET", "/")
@@ -173,6 +174,14 @@ kind, text = flash(req("GET", "/")[2])
 expect("/output saves a change: %s" % text, kind == "ok" and "CAM 2" in text)
 st, _, _ = req("POST", "/output", {"csrf": csrf, "n": "1", "rotate": "45"})
 expect("/output refuses a wrong value", flash(req("GET", "/")[2]) == ("err", "Invalid display setting."))
+req("POST", "/output/source", {"csrf": csrf, "n": "1", "pick": "\tCAM 3"})
+kind, text = flash(req("GET", "/")[2])
+expect("/output/source switches live: %s" % text, kind == "ok" and "CAM 3" in text and
+       re.search(r'^PINDI_OUT1_STREAM="?CAM 3"?\s*$', open("/etc/default/pindi").read(), re.M))
+req("POST", "/output/source", {"csrf": csrf, "n": "1", "pick": "300.1.1.1\tCAM 3"})
+expect("/output/source refuses a wrong address", flash(req("GET", "/")[2])[0] == "err")
+req("POST", "/output/source", {"csrf": csrf, "n": "9", "pick": "\tCAM 3"})
+expect("/output/source refuses an unknown output", flash(req("GET", "/")[2])[0] == "err")
 mixer = {"csrf": csrf, "on": "1", "src1": "CAM 1", "src2": "CAM 2", "ndi_program": "1", "keyboard": "1"}
 for keys, want in (({"key_cut": "Enter", "key_src2": ""}, ("ok", "Mixer saved")),
                    ({"key_cut": "t"}, ("err", "set for both")), ({"key_cut": "blah"}, ("err", "Unknown key"))):

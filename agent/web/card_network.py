@@ -1,4 +1,4 @@
-"""The Settings tab's network cards: the wired network and Wi-Fi."""
+"""The Network tab: the wired network and Wi-Fi."""
 import ipaddress
 
 from .config import ROLLBACK_SECONDS
@@ -11,7 +11,7 @@ from .wifi import countries, timezone_country, wifi_enabled, wifi_needs_reboot, 
 def network_card(hidden, net):
     """DHCP or a static address (applied with a rollback unless kept), and NTP servers."""
     if not network_managed():
-        return ('<section class="card" id="network" data-pane="settings"><h2>Network</h2><p class="hint">This PC\'s '
+        return ('<section class="card" id="network" data-pane="network"><h2>Network</h2><p class="hint">This PC\'s '
                 'network is set up in its operating system (the installer left it as it was), so it is changed '
                 'there. The current IP is shown on the splash screen.</p></section>')
     cfg = read_network_config()
@@ -25,7 +25,7 @@ def network_card(hidden, net):
         except ValueError:
             pass
     return (
-        '<section class="card" id="network" data-pane="settings"><h2>Network</h2><form method="post" action="/network">%s'
+        '<section class="card" id="network" data-pane="network"><h2>Network</h2><form method="post" action="/network">%s'
         '<div class="radio"><label><input type="radio" name="mode" value="dhcp" %s> Automatic (DHCP)</label>'
         '<label><input type="radio" name="mode" value="static" id="mode-static" %s> Static IP</label></div>'
         '<div id="static-fields"><div class="row"><div><label>IP address</label>'
@@ -51,7 +51,7 @@ def wifi_card(hidden, secrets):
     """Wi-Fi on or off and the network it joins (the configuration, root's, comes from the broker). A PC: its
     operating system's (its Wi-Fi isn't wlan0, nor switched off in config.txt)."""
     if not IS_PI:
-        return ('<section class="card" id="wifi" data-pane="settings"><h2>Wi-Fi</h2><p class="hint">On a PC, Wi-Fi '
+        return ('<section class="card" id="wifi" data-pane="network"><h2>Wi-Fi</h2><p class="hint">On a PC, Wi-Fi '
                 'is set up in the operating system. Use a wired network for NDI.</p></section>')
     wifi = secrets["wifi"]
     wifi_on = wifi_enabled()
@@ -62,7 +62,7 @@ def wifi_card(hidden, secrets):
         reboot = ('<form method="post" action="/reboot" data-confirm="Reboot the device now?">%s'
                   '<button class="secondary">Reboot now</button></form>' % hidden)
     return (
-        '<section class="card" id="wifi" data-pane="settings"><h2>Wi-Fi</h2><dl><dt>Status</dt><dd>%s</dd></dl>'
+        '<section class="card" id="wifi" data-pane="network"><h2>Wi-Fi</h2><dl><dt>Status</dt><dd>%s</dd></dl>'
         '<form method="post" action="/wifi">%s'
         '<label class="check"><input type="checkbox" name="enabled" value="1"%s> Wi-Fi on <span class="hint">'
         '(off: the Wi-Fi hardware is switched off, so the device starts faster)</span></label>'

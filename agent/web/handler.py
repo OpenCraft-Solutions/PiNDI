@@ -22,7 +22,7 @@ from .mixer import mixer_state
 from .mixer_page import mixer_page
 from .network import live_network
 from .outputs import outputs
-from .pages import LOGIN_NEXT, login_page, page
+from .pages import LOGIN_NEXT, login_page, manifest, page
 from .recording import recording
 from .static import CSS, FAVICON, JS, MIXER_JS
 from .traffic import TRAFFIC
@@ -149,6 +149,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return self.send(200, MIXER_JS, "application/javascript")
         if path in ("/favicon.svg", "/favicon.ico"):
             return self.send(200, FAVICON, "image/svg+xml")
+        if path == "/manifest.webmanifest":  # "Add to Home Screen": opens like an app, without the browser's bars
+            return self.send(200, manifest(), "application/manifest+json")
         if path.startswith("/api/v1/"):
             if not broker("api_auth", token=self.given_token(), ip=self.client_address[0]):
                 return self.send(401, json.dumps({"error": "missing or wrong API token"}), "application/json")
