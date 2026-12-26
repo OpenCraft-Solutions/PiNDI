@@ -88,6 +88,7 @@ def outputs():
                 fmt += ", low-bandwidth preview"
         out.append({
             "n": n, "connector": parts[1], "link": parts[2], "mode": parts[3] if len(parts) > 3 else "",
+            "power": "off" if len(parts) > 4 and parts[4] == "off" else "on",
             "enabled": out_setting(env, n, "ENABLED", "1") != "0",
             "stream": out_setting(env, n, "STREAM"), "source_ip": out_setting(env, n, "SOURCE_IP"),
             "backup": out_setting(env, n, "BACKUP_STREAM"),

@@ -135,3 +135,9 @@ stroke-linecap:round;stroke-linejoin:round}
 .thumb:not([src]){visibility:hidden}
 @media(max-width:600px){label.check{flex-wrap:wrap}label.check .hint{flex-basis:100%;padding-left:28px}}
 a.button{align-items:center;justify-content:center}@media(max-width:600px){a.button{display:inline-flex}.who a.button{min-height:34px;padding:6px 12px}}
+/* A card's heading with buttons beside it (Overview: All screens on / off); a screen's Turn on / off. */
+.card-head{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:6px 12px;margin-bottom:12px}
+.card-head h2{margin:0}
+form.power{grid-column:2;margin-top:10px}
+form.power .hint{display:block;margin-top:4px}
+@media(max-width:600px){form.power{grid-column:1}}

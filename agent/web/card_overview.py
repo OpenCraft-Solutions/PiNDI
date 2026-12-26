@@ -56,8 +56,9 @@ def alerts():
             if hw != "OK" else "")
 
 
-def screens_card(outs):
-    """What each output shows: a preview tile per screen (a tap opens its card on the Screens tab)."""
+def screens_card(outs, hidden):
+    """What each output shows: a preview tile per screen (a tap opens its card on the Screens tab), and every
+    screen on or off at once."""
     if not outs:
         return ""
     tiles = []
@@ -71,13 +72,18 @@ def screens_card(outs):
             continue
         tiles.append(
             '<a class="tile" href="#out%d"><div class="preview"><img class="thumb" data-thumb="%d" alt=""></div>'
-            '<div class="tile-t"><b>Output %d</b> <span class="hint">%s</span></div>'
+            '<div class="tile-t"><b>Output %d</b> <span class="hint">%s</span>%s</div>'
             '<div><span data-k="%sstate" class="state%s">%s</span></div><div class="src hint" data-k="%ssource">%s'
             '</div></a>' %
-            (n, n, n, esc(o["connector"]), k, " playing" if o["state"].startswith("playing") else "",
-             esc(o["state"]), k, esc(o["source"] or "-")))
-    return ('<section class="card" data-pane="overview"><h2>Screens</h2><div class="tiles">%s</div></section>' %
-            "".join(tiles))
+            (n, n, n, esc(o["connector"]), ' <span class="badge">turned off</span>' if o["power"] == "off" else "",
+             k, " playing" if o["state"].startswith("playing") else "", esc(o["state"]), k, esc(o["source"] or "-")))
+    enabled = [o for o in outs if o["enabled"]]
+    power = ('<form class="inline power" method="post" action="display">%s<input type="hidden" name="n" value="0">'
+             '<button class="secondary small" name="on" value="1">All screens on</button> '
+             '<button class="secondary small" name="on" value="0">All screens off</button></form>' % hidden
+             if enabled else "")
+    return ('<section class="card" data-pane="overview"><div class="card-head"><h2>Screens</h2>%s</div>'
+            '<div class="tiles">%s</div></section>' % (power, "".join(tiles)))
 
 
 def sending_card(ins):

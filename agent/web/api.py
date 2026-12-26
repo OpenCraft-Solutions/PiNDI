@@ -20,7 +20,7 @@ from .overlay import overlay_status, visible_sources
 from .recording import recording
 from .services import restart_media
 from .streams import check_stream, port_clash, srt_shown
-from .switches import act_identify, write_switch
+from .switches import act_identify, set_power, write_switch
 from .traffic import TRAFFIC
 from .update import act_update, update_state
 from .util import later, log, MODEL, read_kv, read_text, run, SERIAL, write_atomic
@@ -36,7 +36,9 @@ API_TOKEN_FILE = "/etc/pindi/api-token"
 #     their SDP files.
 # 5 = overlays: each output's "overlay" (stream, source_ip, state, source, video).
 # 6 = mixer: POST /api/v1/mixer (preview, program, cut, overlay), "mixer" in the status.
-API_VERSION = 7
+# 7 = device settings (GET/POST /api/v1/settings), a web session (POST /api/v1/session).
+# 8 = screens on and off: POST /api/v1/display, each output's display "power".
+API_VERSION = 8
 
 
 def api_token(create=True):
@@ -56,7 +58,7 @@ def api_status():
         outs.append({k: o[k] for k in ("n", "connector", "enabled", "state", "target", "source", "video",
                                         "format", "audio", "latency", "stream", "source_ip", "backup")})
         outs[-1]["stream"] = srt_shown(o["stream"])  # an SRT passphrase isn't given out
-        outs[-1]["display"] = {"link": o["link"], "mode": o["mode"]}
+        outs[-1]["display"] = {"link": o["link"], "mode": o["mode"], "power": o["power"]}
         ov = overlay_status(o["n"]) if o["overlay"] and o["enabled"] else {"state": "", "source": "", "video": ""}
         outs[-1]["overlay"] = {"stream": o["overlay"], "source_ip": o["overlay_ip"], **ov}
     # Configured inputs and their status files only: no device enumeration (control systems poll this).
@@ -143,6 +145,14 @@ def api_post(path, data):
             return 400, {"error": "output must be a number (0 = all)"}
         kind, msg = act_identify({"n": str(n)})
         return (200 if kind == "ok" else 404), {"ok": kind == "ok", "message": msg}
+    if path == "/api/v1/display":
+        try:
+            n = int(data.get("output", 0))
+        except (TypeError, ValueError):
+            return 400, {"error": "output must be a number (0 = all)"}
+        if not isinstance(data.get("on"), bool):
+            return 400, {"error": "on must be true or false"}
+        return set_power(n, data["on"], "api")
     if path == "/api/v1/restart":
         later(0.5, restart_media)
         return 200, {"ok": True}

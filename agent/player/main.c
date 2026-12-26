@@ -63,10 +63,66 @@ static void start_receivers(void)
     mix_start();
 }
 
+/* The screens turned on or off from the web interface or the API: CTL_DIR/out<n>.power says "off" (anything else,
+ * or no file, is on). Read about once a second; the file stays until the next boot, so a player restart keeps it. */
+static void power_poll(void)
+{
+    for (int i = 0; i < nout; i++) {
+        struct output *o = &outs[i];
+        char path[64], buf[8] = "";
+        snprintf(path, sizeof path, CTL_DIR "/out%d.power", o->n);
+        FILE *f = fopen(path, "r");
+        if (f) {
+            if (!fgets(buf, sizeof buf, f))
+                buf[0] = 0;
+            fclose(f);
+        }
+        bool off = !strncmp(buf, "off", 3);
+        if (off != o->power_off) {
+            LOG("display: output %d: turned %s from the web interface", o->n, off ? "off" : "on");
+            o->power_off = off;
+        }
+    }
+}
+
+/* Turned off: the TV to standby over HDMI-CEC, and the signal off (a monitor without CEC sleeps too), until turned
+ * on again; our stream and Identify don't wake it. An output the mixer uses keeps its signal (CEC only). Turned on:
+ * the signal back, and the TV woken and switched to us. */
+static bool power_service(struct output *o)
+{
+    if (o->power_off) {
+        if (!o->power_sent) {
+            cec_power(o, false);
+            o->power_sent = true;
+        }
+        if (o->active && o->mix_role == MIX_NONE) {
+            output_disable(o);
+            o->standby = true;
+        }
+        pthread_mutex_lock(&o->lock);
+        o->wake_request = false;
+        pthread_mutex_unlock(&o->lock);
+        return true;
+    }
+    if (o->power_sent) {
+        o->power_sent = false;
+        cec_power(o, true);
+        if (o->standby) {
+            o->standby = false;
+            o->enable_retry_at = 0;
+            if (!output_enable(o))
+                o->enable_retry_at = now_ms() + 5000;
+        }
+    }
+    return false;
+}
+
 /* Display standby: signal off after standby_min minutes of splash; back on when the receiver
  * sees our stream (wake_request) or for Identify. */
 static void standby_service(struct output *o)
 {
+    if (power_service(o))
+        return;
     pthread_mutex_lock(&o->lock);
     bool wake_req = o->wake_request || o->identify;
     o->wake_request = false;
@@ -140,7 +196,7 @@ static void hotplug_poll(void)
         }
         bool connected = c && c->connection == DRM_MODE_CONNECTED;
         drmModeFreeConnector(c);
-        if (connected && !o->active && !o->standby) {
+        if (connected && !o->active && !o->standby && !(o->power_off && o->mix_role == MIX_NONE)) {
             /* A monitor that can't be set up (bad EDID, unsupported mode): retry every 5 s, not every second. */
             if (now_ms() >= o->enable_retry_at && !output_enable(o))
                 o->enable_retry_at = now_ms() + 5000;
@@ -271,6 +327,7 @@ int main(void)
         }
         if (drm_fd >= 0 && now - last_poll >= 1000) {
             last_poll = now;
+            power_poll();
             hotplug_poll();
         }
         if (now - last_ip >= 1000) {

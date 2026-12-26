@@ -34,8 +34,17 @@ cp "$AGENT/pindi.conf" /etc/default/pindi
 printf 'PINDI_IN1_DEVICE="/dev/v4l/by-id/usb-Test"\nPINDI_IN2_DEVICE="/dev/v4l/by-id/usb-Two"\nPINDI_IN2_LED_RED="26"\n' \
     >> /etc/default/pindi # two inputs, unplugged
 tr -d '\r\n' < "$AGENT/VERSION" > /usr/share/pindi/version
-# What the player reports: two outputs, one playing, and the NDI sources it sees.
-printf '1\tHDMI-A-1\tconnected\t1920x1080@60\n2\tHDMI-A-2\tconnected\t\n' > /run/pindi/outputs
+# What the player reports: two outputs, one playing, and the NDI sources it sees. A stand-in for the player's
+# power_poll: each output's fifth column follows /run/pindi-ctl/out<n>.power, as the player's does within a second.
+power() { [ "$(cat /run/pindi-ctl/out$1.power 2>/dev/null)" = off ] && echo off || echo on; }
+outputs() {
+    printf '1\tHDMI-A-1\tconnected\t1920x1080@60\t%s\n2\tHDMI-A-2\tconnected\t\t%s\n' "$(power 1)" "$(power 2)" \
+        > /run/pindi/outputs.tmp && mv /run/pindi/outputs.tmp /run/pindi/outputs
+}
+rm -f /run/pindi-ctl/out*.power
+outputs
+(while sleep 0.3; do outputs; done) &
+PLAYER=$!
 printf 'state=playing\nsource=HOST (CAM 1)\nvideo=1920x1080 59.94\n' > /run/pindi/out1.status
 printf '1920x1080@60*\n1280x720@60\n' > /run/pindi/out1.modes
 printf 'fps=59.94\n' > /run/pindi/out1.latency
@@ -57,7 +66,7 @@ python3 "$AGENT/pindi-web.py" --broker > /tmp/broker.log 2>&1 &
 BROKER=$!
 PINDI_WEB_PORT=8443 PINDI_WEB_HTTP_PORT=0 python3 "$AGENT/pindi-web.py" > /tmp/front.log 2>&1 &
 FRONT=$!
-trap 'kill $BROKER $FRONT 2>/dev/null || true' EXIT
+trap 'kill $BROKER $FRONT $PLAYER 2>/dev/null || true' EXIT
 RC=0
 python3 "$(dirname "$0")/${PINDI_WEB_CLIENT:-client.py}" 8443 || RC=1
 : > /tmp/manager.log

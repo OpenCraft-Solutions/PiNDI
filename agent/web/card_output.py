@@ -75,6 +75,18 @@ def show_picker(o, hidden, srcs):
             '<button>Show</button></div></form>' % (hidden, n, n, n, "".join(opts)))
 
 
+def power_form(o, hidden):
+    """Turn the screen off (HDMI-CEC Standby and no signal) or back on."""
+    if not o["enabled"]:
+        return ""
+    off = o["power"] == "off"
+    return ('<form class="power" method="post" action="display">%s<input type="hidden" name="n" value="%d">'
+            '<input type="hidden" name="on" value="%d"><button class="%s">%s</button>%s</form>' %
+            (hidden, o["n"], 1 if off else 0, "small" if off else "secondary small",
+             "Turn screen on" if off else "Turn screen off",
+             ' <span class="hint">Turned off: it stays off until turned on here.</span>' if off else ""))
+
+
 def output_card(o, hidden, shared):
     """An output's card: its status, and its settings folded away (shared: what all output cards use)."""
     n = o["n"]
@@ -84,7 +96,7 @@ def output_card(o, hidden, shared):
     status = output_status(o)  # (preview and state, details folded away)
     return (
         '<section class="card" id="out%d" data-pane="outputs"><h2>Output %d &middot; %s %s</h2>%s'
-        '<div class="screen">%s%s</div>%s'
+        '<div class="screen">%s%s%s</div>%s'
         '<details class="cfg" id="out%d-cfg"><summary>Settings</summary>'
         '<form method="post" action="output">%s<input type="hidden" name="n" value="%d">'
         '<label class="check"><input type="checkbox" name="enabled" value="1"%s> Enabled '
@@ -117,7 +129,8 @@ def output_card(o, hidden, shared):
         '<button class="secondary" formaction="identify" name="identify" value="1">Identify</button> '
         '<button class="secondary" name="reset" value="1">Reset to default</button></form></details>%s</section>' %
         (n, n, esc(o["connector"]), badge, mix_note(n, shared["mix_roles"], shared["mix_names"]),
-         status[0], "" if n in shared["mix_roles"] else show_picker(o, hidden, shared["ov_srcs"]), status[1],
+         status[0], "" if n in shared["mix_roles"] else show_picker(o, hidden, shared["ov_srcs"]),
+         power_form(o, hidden), status[1],
          n, hidden, n,
          " checked" if o["enabled"] else "",
          n, esc(o["stream"]), esc(default_out_stream(n)), n, esc(o["source_ip"]), esc(o["backup"]),
@@ -145,7 +158,8 @@ def output_card(o, hidden, shared):
          options(BRIGHTNESSES, o["brightness"]), options(PACINGS, o["pacing"]),
          options(STANDBYS, o["standby"]), " checked" if o["cec"] else "",
          more('180&deg; is for ceiling mounting, mirror for rear projection. With the display switched off '
-              'the monitor goes to sleep; it comes back on as soon as the stream appears. Brightness lightens '
+              'the monitor goes to sleep; it comes back on as soon as the stream appears (not after Turn screen '
+              'off, which lasts until Turn screen on). Brightness lightens '
               'or darkens the mid-tones; black and white stay as they are. Smooth frame pacing shows every '
               'frame for the same number of refreshes, timed by when the sender captured it, so motion does '
               'not judder (experimental: it can drop frames on a Pi 3).'),

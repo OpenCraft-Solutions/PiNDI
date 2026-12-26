@@ -102,6 +102,21 @@ for _ in range(40):
         break
     time.sleep(0.5)
 expect("bulk settings on the device: %s" % action, action.get("action") == "settings" and action.get("state") == "ok")
+for action, want in (("screens_off", "off"), ("screens_on", "on")):
+    st, r = api("POST", "/api/bulk", {"action": action, "ids": [dev]})
+    expect("%s: %d %s" % (action, st, r), st == 202)
+    action_state, power = {}, []
+    for _ in range(40):
+        _, state = api("GET", "/api/state")
+        d = next((d for d in state.get("devices", []) if d["id"] == dev), {})
+        action_state = d.get("action") or {}
+        power = [o.get("display", {}).get("power") for o in (d.get("status") or {}).get("outputs", [])]
+        if action_state.get("action") == action and action_state.get("state") in ("ok", "failed") and \
+                set(power) == {want}:
+            break
+        time.sleep(0.5)
+    expect("%s on the device: %s %s" % (action, action_state, power),
+           action_state.get("action") == action and action_state.get("state") == "ok" and set(power) == {want})
 st, r = api("POST", "/api/settings", {"ids": [dev], "settings": {"name": "Everyone"}})
 expect("bulk settings refuse the device name: %d %s" % (st, r), st == 400)
 _, r = api("GET", "/api/updates")

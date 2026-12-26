@@ -477,9 +477,11 @@ class Fleet:
 
 BULK = {"reboot": ("POST", "/api/v1/reboot", None), "restart": ("POST", "/api/v1/restart", None),
         "identify": ("POST", "/api/v1/identify", {"output": 0}), "shutdown": ("POST", "/api/v1/shutdown", None),
-        "settings": ("POST", "/api/v1/settings", None)}
-BULK_API = {"shutdown": 3, "settings": 7}  # the api_version an action needs, where above 1
-API_AGENT = {2: "1.3.0", 3: "1.4.0", 7: "2.0.0"}  # the agent that brought it
+        "settings": ("POST", "/api/v1/settings", None),
+        "screens_on": ("POST", "/api/v1/display", {"output": 0, "on": True}),
+        "screens_off": ("POST", "/api/v1/display", {"output": 0, "on": False})}
+BULK_API = {"shutdown": 3, "settings": 7, "screens_on": 8, "screens_off": 8}  # the api_version needed, where above 1
+API_AGENT = {2: "1.3.0", 3: "1.4.0", 7: "2.0.0", 8: "2.0.0"}  # the agent that brought it
 # Device settings changed on several devices at once (not the name, which is each device's own).
 SETTINGS_TEXT = ("timezone", "discovery", "recv_groups", "send_groups", "transport", "reboot_at", "os_update_at")
 SETTINGS_FLAGS = ("net_buffers", "splash_info", "frame_timeout")

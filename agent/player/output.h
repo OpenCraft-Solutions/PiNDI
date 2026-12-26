@@ -61,6 +61,8 @@ struct output {
     uint64_t enable_retry_at;
     uint64_t splash_since; /* splash on screen since (0 = video) */
     bool standby;          /* display switched off after standby_min without video */
+    bool power_off;        /* turned off from the web interface or the API (CTL_DIR/out<n>.power): stays off */
+    bool power_sent;       /* power_off has been carried out (CEC standby sent) */
 
     /* Shared with the receiver thread (lock). */
     pthread_mutex_t lock;

@@ -230,6 +230,16 @@ app, under its own name.
   without video, so the monitor sleeps. It comes back on when the stream
   appears. With **HDMI-CEC** ticked, a TV is also sent Standby and Image View
   On.
+- **Turn screen off / on:** the button next to each screen's picture (and
+  **All screens off / on** on the Overview) turns the screen off now: the TV
+  is sent HDMI-CEC Standby and the HDMI signal goes off, so a monitor without
+  HDMI-CEC sleeps too. It stays off, even when video arrives, until **Turn
+  screen on**, which brings the signal back and sends the TV Image View On and
+  Active Source, so it wakes and changes to the PiNDI's input. This works
+  whether or not **HDMI-CEC** is ticked above. On a reboot every screen comes
+  back on. An output the mixer uses keeps its signal (HDMI-CEC only). The
+  endpoint manager turns the screens of many devices off and on at once, and
+  so does the API (`POST /api/v1/display`).
 - **Remote control (experimental, off by default):** see
   [The TV remote](#the-tv-remote-experimental).
 - **Overlay:** see [Graphics over the video](#graphics-over-the-video-overlay).
@@ -868,6 +878,7 @@ they trust (upload it in Device settings), or a network you trust.
 | `GET /api/v1/inputs/<n>/stream.sdp` | | Input *n*'s SDP file, when it is sent as H.264 RTP |
 | `POST /api/v1/mixer` | `{"preview": 3, "program": 1, "cut": true, "auto": true, "overlay": "toggle", "blank": "toggle"}` (any subset) | Mixer mode: sets preview and program, cuts or crossfades, switches the overlay and BLANK |
 | `POST /api/v1/identify` | `{"output": 1}` (0 = all) | Shows the name on the screen for 15 s |
+| `POST /api/v1/display` | `{"output": 0, "on": false}` (0 = all) | Turns screens off (HDMI-CEC Standby, no signal) or on |
 | `POST /api/v1/restart` | | Restarts video and outgoing streams |
 | `POST /api/v1/reboot` | | Reboots the device |
 | `POST /api/v1/update` | the signed update package itself (`?downgrade=1` allows an older version) | Installs it like **System → Software update**, then reboots |
@@ -911,7 +922,7 @@ always works.
 | `/etc/systemd/network/20-pindi-wired.network` | Network settings |
 | `/etc/wpa_supplicant/wpa_supplicant-wlan0.conf`, `/etc/systemd/network/25-pindi-wifi.network` | Wi-Fi settings (the password is stored only as the derived WPA key) |
 | `/run/pindi/` | Live state from the player, sender and recorder (status, previews, `rec.status`, `in<n>.rec`); root never writes here |
-| `/run/pindi-ctl/` | Live switches and Identify, from the web interface to the player (root only) |
+| `/run/pindi-ctl/` | Live switches, Identify and screens turned off (`out<n>.power`), from the web interface to the player (root only) |
 | `/media/pindi/PiNDI/` | Recordings, while a USB drive is in |
 | `/run/pindi-usb/drive` | The recordings drive: device, file system, label, model, size |
 | `/etc/udev/rules.d/90-pindi-usb.rules` | A USB drive plugged in starts `pindi-usb@<partition>` |
