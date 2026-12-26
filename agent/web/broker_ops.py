@@ -6,7 +6,7 @@ import time
 from .act_mixer import act_mixer, act_mixer_set
 from .act_outgoing import act_outgoing
 from .act_tally import act_tally
-from .act_output import act_output
+from .act_output import act_output, act_output_source
 from .act_wifi import act_wifi
 from .api import act_api_token, api_post, api_token, API_TOKEN_FILE, API_TOKEN_NOTE
 from .backup import act_reset, act_restore
@@ -75,7 +75,7 @@ def op_login(user="", password="", ip=""):
     token = SESSIONS.create(user)
     notes = []
     if password in WELL_KNOWN_PASSWORDS:
-        notes.append("You signed in with a well-known default password. Please change it under Settings, Password.")
+        notes.append("You signed in with a well-known default password. Please change it under System, Password.")
     if os_update_overdue():
         notes.append("No operating-system updates have been installed for over %d days: install them "
                      "(System) or set a daily time (Device settings)." % OS_UPDATE_OVERDUE_DAYS)
@@ -151,6 +151,7 @@ ACTIONS = {
     "/recording": lambda s, f: act_recording(f), "/recording/eject": lambda s, f: act_eject(),
     "/cec-remote": lambda s, f: act_cec_remote(f), "/mixer": lambda s, f: act_mixer(f),
     "/mixer/set": lambda s, f: act_mixer_set(f),
+    "/output/source": lambda s, f: act_output_source(f, s["user"]),
 }
 
 

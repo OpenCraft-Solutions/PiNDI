@@ -26,8 +26,8 @@ def codec_field(i, sending):
         hint = ('NDI|HX: H.264 from the Pi&#39;s hardware encoder &ndash; far less CPU and bandwidth; receivers '
                 'need NDI|HX support (NDI Tools, vMix, OBS...). ')
         if ndi_evaluation():
-            warn = ('Without an NDI Advanced SDK licence (Settings) the video of an NDI|HX stream stops after '
-                    '30 minutes; the sound goes on.')
+            warn = ('Without an NDI Advanced SDK licence (System, Device settings) the video of an NDI|HX stream '
+                    'stops after 30 minutes; the sound goes on.')
     hint += ('H.264 RTP: the same hardware H.264, as a standard RTP stream instead of NDI &ndash; no licence, '
              'low delay, a few Mbit/s, for a wired local network. H.264 SRT: the same over SRT, which sends '
              'lost packets again &ndash; for Wi-Fi, other networks and the internet, optionally encrypted. '

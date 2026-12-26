@@ -59,7 +59,7 @@ PINDI_WEB_PORT=8443 PINDI_WEB_HTTP_PORT=0 python3 "$AGENT/pindi-web.py" > /tmp/f
 FRONT=$!
 trap 'kill $BROKER $FRONT 2>/dev/null || true' EXIT
 RC=0
-python3 "$(dirname "$0")/client.py" 8443 || RC=1
+python3 "$(dirname "$0")/${PINDI_WEB_CLIENT:-client.py}" 8443 || RC=1
 python3 "$AGENT/pindi-web.py" --guard check > /tmp/guard.log 2>&1 || { echo "web: the guard's check failed"; RC=1; }
 if grep -l Traceback /tmp/broker.log /tmp/front.log /tmp/guard.log; then
     cat /tmp/broker.log /tmp/front.log /tmp/guard.log

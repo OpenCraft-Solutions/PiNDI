@@ -35,6 +35,23 @@ def act_output(form):
     return apply_output(n, updates)
 
 
+def act_output_source(form, user):
+    """The Show picker on an output's card: another source, live (nothing else changes, nothing restarts)."""
+    try:
+        n = int(form.get("n", ""))
+    except ValueError:
+        return ("err", "Unknown output.")
+    ip, sep, stream = form.get("pick", "").partition("\t")  # "<source IP>\t<stream>"
+    if not sep or not stream.strip():
+        return ("err", "Choose a source to show.")
+    from .api import set_source  # (here: api imports a lot)
+    code, result = set_source(n, {"stream": stream.strip(), "source_ip": ip.strip()}, "web (%s)" % user)
+    if code != 200:
+        return ("err", "Output %d: %s" % (n, result["error"]))
+    return ("ok", "Output %d is switching to %s%s." % (n, srt_shown(result["stream"]),
+                                                       " from " + result["source_ip"] if result["source_ip"] else ""))
+
+
 def output_settings(form, n):
     """Output n's settings from the form, as /etc/default/pindi keys (defaults empty). FormError if one is wrong."""
     enabled = form.get("enabled") == "1"

@@ -70,7 +70,8 @@ def system_card(hidden):
 def api_card(hidden, secrets):
     """The API token and its commands, then the HTTPS certificate's card."""
     api = (
-        '<section class="card" id="api" data-pane="system"><h2>HTTP API</h2><p class="hint">For control systems '
+        '<details class="card" id="api" data-pane="system"><summary><h2>HTTP API</h2></summary>'
+        '<p class="hint">For control systems '
         '(e.g. Bitfocus Companion, Crestron) and scripts. Send the token as <code>Authorization: Bearer '
         '&lt;token&gt;</code>.</p>'
         '<dl><dt>Token</dt><dd><code>%s</code>%s</dd></dl>'
@@ -80,11 +81,11 @@ def api_card(hidden, secrets):
         '<code>{"output": 1}</code> (0 = all)</dd><dt>Restart</dt><dd><code>POST /api/v1/restart</code></dd>'
         '<dt>Shut down</dt><dd><code>POST /api/v1/shutdown</code> (it stays off until its power is cycled)</dd>'
         '</dl></details><form method="post" action="/api-token" data-confirm="Generate a new API token? The current '
-        'one stops working.">%s<button class="secondary">New token</button></form></section>' %
+        'one stops working.">%s<button class="secondary">New token</button></form></details>' %
         (esc(secrets["api_token"]),
          '<span class="hint block warn">%s</span>' % esc(secrets["token_note"])
          if secrets["token_note"] else "", hidden))
     cert = certificate_html(hidden)
     if cert:
-        api += '<section class="card" id="tls" data-pane="system">%s</section>' % cert
+        api += '<details class="card" id="tls" data-pane="system">%s</details>' % cert
     return api

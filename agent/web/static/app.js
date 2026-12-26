@@ -21,10 +21,6 @@ s.form.querySelectorAll('.srt-only').forEach(function(el){el.hidden=s.value!=='s
 s.form.querySelectorAll('.h264-only').forEach(function(el){el.hidden=s.value!=='rtp'&&s.value!=='srt';});
 s.form.querySelectorAll('.ndi-only').forEach(function(el){el.hidden=s.value==='rtp'||s.value==='srt';});});}
 document.addEventListener('change',function(e){if(e.target.name==='mode')sync();if(e.target.name==='codec')codecs();});
-document.addEventListener('click',function(e){var b=e.target.closest('[data-stream]');if(!b)return;
-var n=b.dataset.out,s=document.getElementById('stream-'+n);s.value=b.dataset.stream;
-document.getElementById('source_ip-'+n).value=b.dataset.ip;
-if(s.form.requestSubmit)s.form.requestSubmit();else s.form.submit();});
 function poll(){fetch('/api/status',{credentials:'same-origin'}).then(function(r){return r.ok?r.json():null})
 .then(function(d){if(!d)return;document.querySelectorAll('[data-k]').forEach(function(el){
 var k=el.dataset.k;if(!(k in d))return;var v=d[k];el.textContent=v||'-';
@@ -58,7 +54,7 @@ e.target.closest('.cec-row').querySelectorAll('.cec-src').forEach(function(i){i.
 function thumbs(){document.querySelectorAll('img[data-thumb]').forEach(function(i){
 if(document.hidden||!i.offsetParent)return;var n=new Image();n.onload=function(){i.src=n.src;i.classList.remove('none');};
 n.onerror=function(){i.classList.add('none');};n.src='/thumb/'+i.dataset.thumb+'.jpg?'+Date.now();});}
-setInterval(thumbs,2000);
+thumbs();setInterval(thumbs,2000);
 /* An input's preview: per browser, off until switched on. */
 function kept(k){try{return localStorage.getItem(k);}catch(e){return null;}}
 function keep(k,v){try{if(v)localStorage.setItem(k,'1');else localStorage.removeItem(k);}catch(e){}}

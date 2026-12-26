@@ -1,5 +1,6 @@
 """The page frame (header, styles, scripts) and the sign-in page."""
 import html
+import json
 
 from .hostname import device_name
 from .tls import cert_info
@@ -15,7 +16,11 @@ def page(title, body, user=None, csrf=None, script="", wide=False):
     # The device name in the tab title and header: with many units open, tabs are told apart.
     name = device_name()
     return ("<!doctype html><html lang=en><head><meta charset=utf-8>"
-            "<meta name=viewport content='width=device-width,initial-scale=1'>"
+            "<meta name=viewport content='width=device-width,initial-scale=1,viewport-fit=cover'>"
+            "<meta name=theme-color content='#0b0f14'><meta name=mobile-web-app-capable content=yes>"
+            "<meta name=apple-mobile-web-app-capable content=yes>"
+            "<meta name=apple-mobile-web-app-status-bar-style content=black-translucent>"
+            "<link rel=manifest href=/manifest.webmanifest>"
             "<title>%s</title><link rel=icon href=/favicon.svg type='image/svg+xml'>"
             "<link rel=stylesheet href=/style.css></head><body>"
             "<header><h1>Pi<span>NDI</span> <small class=device>%s</small></h1>%s</header><main%s>%s</main>"
@@ -24,6 +29,15 @@ def page(title, body, user=None, csrf=None, script="", wide=False):
                     "%s · %s" % (name, title) if title != "PiNDI" else "%s · PiNDI" % name),
         "" if name.lower() == "pindi" else html.escape(name), who, " class=wide" if wide else "", body,
         "<script src=%s></script>" % script if script else "")
+
+
+def manifest():
+    """The web app manifest: on a phone's home screen the device opens like an app, under its own name."""
+    name = device_name()
+    return json.dumps({"name": "PiNDI" if name.lower() == "pindi" else "PiNDI %s" % name, "short_name": name[:12],
+                       "start_url": "/", "scope": "/", "display": "standalone", "background_color": "#0b0f14",
+                       "theme_color": "#0b0f14",
+                       "icons": [{"src": "/favicon.svg", "sizes": "any", "type": "image/svg+xml"}]})
 
 
 LOGIN_NEXT = ("/mixer",)  # pages a sign-in may return to (else the dashboard): nothing given by a link elsewhere
@@ -49,7 +63,7 @@ def certificate_html(hidden):
             'certificate?">%s<button class="secondary">Use the device\'s own certificate</button></form>' % hidden
             if not c["self"] else "")
     return (
-        '<h2>HTTPS certificate</h2><dl><dt>Certificate</dt><dd>%s</dd><dt>For</dt><dd>%s</dd>'
+        '<summary><h2>HTTPS certificate</h2></summary><dl><dt>Certificate</dt><dd>%s</dd><dt>For</dt><dd>%s</dd>'
         '<dt>Valid until</dt><dd>%s</dd><dt>SHA-256 fingerprint</dt><dd><code>%s</code></dd>'
         '<dt>Public-key pin</dt><dd><code>sha256//%s</code></dd></dl>'
         '<details class="more"><summary>More info</summary><p class="hint">%s To make sure a client talks to '

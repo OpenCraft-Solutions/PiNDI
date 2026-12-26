@@ -159,8 +159,8 @@ page addresses are redirected to `https://`.
 
 Out of the box, output 1 shows the stream `OUT_<serial>` and output 2 shows
 `OUT_<serial>_2`, from any host. Either name your sender like that, or pick a
-stream for each output in the web interface. The list of NDI sources on the
-network has a **Use** button for each.
+stream for each output in the web interface: each screen's **Show** list has
+the NDI sources on the network, and switches live.
 
 Outputs showing the same stream share one receiver: it is received and decoded
 once, and each output shows the decoded picture with its own rotation, mirror,
@@ -194,17 +194,20 @@ picture in 6.6 s on Wi-Fi alone.
 
 ## Web interface
 
-The page has five tabs (the one you were on comes back after saving). Each output
-and input card shows its live status; its settings are folded under **Settings**,
-and longer explanations under **More info**.
+The page has six tabs (the one you were on comes back after saving); on a phone
+they are a bar at the bottom of the screen. Each output and input card shows its
+live status; its settings are folded under **Settings**, and longer explanations
+under **More info**. On a phone, **Add to Home Screen** opens the device like an
+app, under its own name.
 
 | Tab | What you can do |
 | --- | --- |
-| Overview | Device: IP address, live network traffic, CPU temperature and load, under-voltage and throttling warnings, software version (**More details**: NDI SDK, serial, model, clock, OS updates). What each output shows and each input sends. |
-| Outputs | Per output: live preview of the screen, state, latency, format and audio. Settings: stream (NDI, H.264 RTP or SRT), source IP, backup stream, receive quality (full or low-bandwidth preview), display mode, rotation (0/180°), mirroring, display standby, audio output and delay. **Identify** shows "Output n" on that screen for 15 s. The NDI sources on the network, each with a **Use** button. |
+| Overview | Under-voltage and throttling warnings first. **Screens**: a live preview of each output with what it shows (a tap opens it). What each input sends and records. **This device**: IP address, live network traffic, CPU temperature and load, software version (**More details**: NDI SDK, serial, model, clock, OS updates). |
+| Screens | Per output: live preview of the screen, its state and source, and **Show**: pick one of the NDI sources on the network and it switches live. **Details**: what it looks for, frame rate, latency and audio. Settings: stream (NDI, H.264 RTP or SRT), source IP, backup stream, receive quality (full or low-bandwidth preview), display mode, rotation (0/180°), mirroring, display standby, audio output and delay. **Identify** shows "Output n" on that screen for 15 s. The list of NDI sources on the network. |
 | Inputs | Camera connectors (HDMI bridges and their I2S audio). Per capture device or bridge: an optional **Preview** (a still every 2 s while the page is open, also with no receivers; remembered per browser), send on/off, stream name, capture mode, codec (Full NDI, NDI\|HX, H.264 RTP or SRT, with its address and bit rate), audio on/off, audio timing, [deflicker](#flicker-from-led-lights), and for USB cameras anti-flicker and shutter. **Recording to a USB drive**: the drive, what each input records, on/off, which inputs, bit rate, **Stop recording and eject the drive**. |
-| Settings | **Device settings**: device name (NDI name and host name), time zone, NDI Discovery Server, groups and receive transport (TCP or UDP), NDI Advanced SDK licence (vendor name and ID), large network buffers, daily reboot, daily OS updates (off by default), splash options. **Network**: DHCP or static IP, NTP servers; a change undoes itself after 2 minutes unless you press **Keep** at the new address. **Wi-Fi**: off by default (the hardware is switched off in `config.txt`, so the device starts faster); on: one network (name, password, country), address from DHCP, wired stays the preferred route, the first time needs a reboot. **Password**. |
-| System | Identify all screens, restart video, reboot, log viewer (any recent boot, and how it ended), diagnostics download, settings backup; software and OS updates; restore from a backup, reset to defaults. **HTTP API** token and commands. **HTTPS certificate**. |
+| Mixer | Turns the device into a switcher and sets it up; see [Mixer mode](#mixer-mode-a-switcher). |
+| Network | **Network**: DHCP or static IP, NTP servers; a change undoes itself after 2 minutes unless you press **Keep** at the new address. **Wi-Fi**: off by default (the hardware is switched off in `config.txt`, so the device starts faster); on: one network (name, password, country), address from DHCP, wired stays the preferred route, the first time needs a reboot. |
+| System | Identify all screens, restart video, reboot, log viewer (any recent boot, and how it ended), diagnostics download, settings backup; software and OS updates; restore from a backup, reset to defaults. **Device settings**: device name (NDI name and host name), time zone, NDI Discovery Server, groups and receive transport (TCP or UDP), NDI Advanced SDK licence (vendor name and ID), large network buffers, daily reboot, daily OS updates (off by default), splash options. **Password**. **HTTP API** token and commands, and the **HTTPS certificate** (both folded). |
 
 ### How outputs behave
 
@@ -709,7 +712,7 @@ NDI, and the decoding is done by the hardware decoder instead of the CPU.
 One sender then feeds many screens on an ordinary gigabit network, with
 no multicast or IGMP setup.
 
-**Choosing:** each output's **From other PiNDIs** (Outputs tab):
+**Choosing:** each output's **From other PiNDIs** (Screens tab):
 
 | Setting | What it does |
 | --- | --- |
