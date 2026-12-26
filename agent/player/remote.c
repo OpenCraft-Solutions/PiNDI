@@ -8,7 +8,7 @@
 
 /* ------------------------------------------------------------------ remote control over HDMI-CEC
  *
- * Experimental, per output (PINDI_OUT<n>_CEC_REMOTE=1). A thread claims a playback-device address on the
+ * Per output (PINDI_OUT<n>_CEC_REMOTE=1). A thread claims a playback-device address on the
  * output's CEC device once, answers what TVs ask a playback device before they pass it the remote's buttons
  * (name, power status, menu status, active source), and runs the action each button is mapped to in
  * CEC_REMOTE_FILE, one line per mapping, tab separated:

@@ -245,14 +245,13 @@ app, under its own name.
   back on. An output the mixer uses keeps its signal (HDMI-CEC only). The
   endpoint manager turns the screens of many devices off and on at once, and
   so does the API (`POST /api/v1/display`).
-- **Remote control (experimental, off by default):** see
-  [The TV remote](#the-tv-remote-experimental).
+- **Remote control (off by default):** see [The TV remote](#the-tv-remote).
 - **Overlay:** see [Graphics over the video](#graphics-over-the-video-overlay).
 - **Audio:** the first two channels play at the delay you set (80 ms by
   default). If a sender's audio arrives unevenly, the delay grows automatically
   so the sound doesn't drop out.
 
-### The TV remote (experimental)
+### The TV remote
 
 With **Use the TV remote's buttons (HDMI-CEC)** ticked in an output's
 settings, the buttons of the TV's own remote can switch that output. It is

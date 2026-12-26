@@ -1,4 +1,4 @@
-"""Remote control over HDMI-CEC (experimental): the TV remote's buttons, mapped per output."""
+"""Remote control over HDMI-CEC: the TV remote's buttons, mapped per output."""
 import ipaddress
 import os
 import re

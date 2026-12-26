@@ -32,7 +32,7 @@ def cec_editor(o, hidden, cec_cfg, cec_srcs):
     list_id = "cec-src-%d" % n
     channels = "\n".join(c["stream"] + (" @ " + c["ip"] if c["ip"] else "") for c in cfg["channels"])
     return (
-        '<details class="cfg" id="out%d-cec"><summary>Remote buttons (experimental)</summary>'
+        '<details class="cfg" id="out%d-cec"><summary>Remote buttons</summary>'
         '<p class="status">Remote control: <span data-k="out%d.cec">%s</span></p>'
         '<form method="post" action="cec-remote" data-cec="%d">%s<input type="hidden" name="n" value="%d">'
         '<div class="cec-rows">%s</div><p class="hint cec-none"%s>No buttons mapped yet.</p>'
@@ -60,7 +60,7 @@ def cec_editor(o, hidden, cec_cfg, cec_srcs):
 def remote_box(o):
     """Output settings: the remote control's opt-in (off by default; saving it restarts the player)."""
     return ('<h3 class="group">Remote control</h3><label class="check"><input type="checkbox" name="cec_remote" '
-            'value="1"%s> Use the TV remote&#39;s buttons (HDMI-CEC) <span class="badge">experimental</span>'
+            'value="1"%s> Use the TV remote&#39;s buttons (HDMI-CEC)'
             '</label><label>Buttons you don&#39;t map</label><select name="cec_forward">%s</select>%s' % (
                 " checked" if o["cec_remote"] else "", options(CEC_FORWARDS, "1" if o["cec_forward"] else "0"), more(
                 'The TV passes some of its remote&#39;s buttons on, over HDMI-CEC, to the device on the input '
