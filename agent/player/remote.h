@@ -36,5 +36,7 @@ void rc_load(const struct output *o, struct rc_map *m);
 void rc_publish(struct output *o, struct rc_state *r);
 void rc_state_set(struct output *o, struct rc_state *r, const char *state);
 void rc_receive(struct output *o, struct rc_state *r, const struct rc_map *m, const struct cec_msg *msg);
+/* A button from the web interface's remote (out<n>.keys): "44:01" (pressed), "45" (released), as from the TV. */
+bool rc_inject(struct output *o, struct rc_state *r, const struct rc_map *m, const char *text);
 
 #endif

@@ -359,6 +359,49 @@ expect("Learn: and stops when it is done: %d" % st, st == 200 and not os.path.ex
 st, _, body = req("POST", "/cec-learn", {"csrf": csrf, "n": "7", "on": "1"})
 expect("Learn: not for an output without the TV remote: %d" % st, st == 400 and not os.path.exists(
     "/run/pindi-ctl/out7.learn"))
+st, _, body = req("GET", "/remote/2")
+expect("the remote page: a full-screen remote for output 2: %d" % st, st == 200 and 'data-key="01"' in body and
+       'data-tv="vol-up"' in body and "remote.js" in body and "remote/2.webmanifest" in body)
+expect("the output's card links to it", 'href="remote/2"' in req("GET", "/")[2])
+st, h, _ = req("GET", "/remote/1")
+expect("a screen that is off: said so: %d" % st, st == 200)
+st, _, body = req("GET", "/remote/2/state")
+expect("the remote's state: %d %s" % (st, body), st == 200 and json.loads(body).get("to") == "RACK (STICK)")
+st, _, body = req("GET", "/remote/2.webmanifest")
+expect("its manifest: full screen, straight to output 2", st == 200 and json.loads(body)["display"] == "fullscreen"
+       and json.loads(body)["start_url"].endswith("/remote/2"))
+for f in ("/remote.js", "/remote.css"):
+    expect("served: " + f, req("GET", f)[0] == 200)
+KEYS = "/run/pindi/out2.keys"  # stands in for the player's socket
+try:
+    os.remove(KEYS)
+except FileNotFoundError:
+    pass
+keys = socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM)
+keys.bind(KEYS)
+keys.settimeout(2)
+try:
+    got = []
+    for down in ("1", "1", "0"):
+        st, _, body = req("POST", "/remote/key", {"csrf": csrf, "n": "2", "code": "30", "down": down})
+        got.append(keys.recv(64).decode() if st == 200 else "%d" % st)
+    expect("a button, held (repeated) and let go: %s" % got, got == ["44:30", "44:30", "45"])
+    st, _, body = req("POST", "/remote/key", {"csrf": csrf, "n": "2", "code": "40", "down": "1"})
+    expect("power is not a remote button here: %d" % st, st == 400)
+    st, _, body = req("POST", "/remote/key", {"csrf": csrf, "n": "9", "code": "01", "down": "1"})
+    expect("an output that doesn't exist: %d" % st, st == 400)
+    st, _, body = req("POST", "/remote/tv", {"csrf": csrf, "n": "2", "cmd": "vol-up"})
+    expect("volume up goes to the TV: %d" % st, st == 200 and keys.recv(64) == b"tv:41")
+    st, _, body = req("POST", "/remote/key", {"csrf": "wrong", "n": "2", "code": "01", "down": "1"})
+    expect("not without the CSRF token: %d" % st, st != 200)
+finally:
+    keys.close()
+    os.remove(KEYS)
+st, _, body = req("POST", "/remote/key", {"csrf": csrf, "n": "2", "code": "01", "down": "1"})
+expect("no player: said so: %d" % st, st == 503)
+st, _, body = req("POST", "/remote/tv", {"csrf": csrf, "n": "2", "cmd": "power-off"})
+expect("TV off: as Turn screen off: %d %s" % (st, body), st == 200 and json.loads(body).get("on") is False)
+req("POST", "/remote/tv", {"csrf": csrf, "n": "2", "cmd": "power-on"})
 st, h, _ = req("POST", "/output", {"csrf": "wrong", "n": "1"})
 kind, text = flash(req("GET", "/")[2])
 expect("a form without the right CSRF token does nothing: %d %s %s %s" % (st, h.get("location"), kind, text),

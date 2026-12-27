@@ -21,11 +21,12 @@ from .inputs import configured_inputs
 from .logs import diagnostics_text, logs_page
 from .mixer import mixer_state
 from .mixer_page import mixer_page
+from .remote_page import remote_manifest, remote_page, remote_state
 from .network import live_network
 from .outputs import outputs
 from .pages import LOGIN_NEXT, login_page, manifest, page, set_prefix
 from .recording import recording
-from .static import CSS, FAVICON, JS, MIXER_JS
+from .static import CSS, FAVICON, JS, MIXER_JS, REMOTE_CSS, REMOTE_JS
 from .traffic import TRAFFIC
 from .update import os_update_page, UPDATE_LOG, UPDATE_MAX, update_page, update_state
 from .util import read_kv, read_text, SERIAL
@@ -153,6 +154,13 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return self.send(200, FAVICON, "image/svg+xml")
         if path == "/manifest.webmanifest":  # "Add to Home Screen": opens like an app, without the browser's bars
             return self.send(200, manifest(), "application/manifest+json")
+        if path == "/remote.css":
+            return self.send(200, REMOTE_CSS, "text/css")
+        if path == "/remote.js":
+            return self.send(200, REMOTE_JS, "application/javascript")
+        m = re.match(r"^/remote/(\d)\.webmanifest$", path)  # (fetched without the session cookie)
+        if m:
+            return self.send(200, remote_manifest(int(m.group(1))), "application/manifest+json")
         if path.startswith("/api/v1/"):
             if not broker("api_auth", token=self.given_token(), ip=self.client_address[0]):
                 return self.send(401, json.dumps({"error": "missing or wrong API token"}), "application/json")
@@ -184,6 +192,12 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return self.send(200, mixer_page(s))
         if path == "/mixer/state":
             return self.send(200, json.dumps(mixer_state()), "application/json")
+        m = re.match(r"^/remote/(\d)$", path)
+        if m:
+            return self.send(200, remote_page(int(m.group(1)), s))
+        m = re.match(r"^/remote/(\d)/state$", path)
+        if m:
+            return self.send(200, json.dumps(remote_state(int(m.group(1)))), "application/json")
         if path == "/logs":
             return self.send(200, logs_page(s, urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)))
         if path == "/os-update":

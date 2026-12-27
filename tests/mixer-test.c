@@ -805,6 +805,27 @@ static int test_forward(void)
     write_file_atomic(CTL_DIR "/out9.learn", until);
     FCHECK(!rc_learning(&o), "Learn: ends by itself when its time is up");
     unlink(CTL_DIR "/out9.learn");
+    int ks = keys_open(&o); /* the web interface's remote */
+    struct sockaddr_un ka = { .sun_family = AF_UNIX, .sun_path = RUN_DIR "/out9.keys" };
+    struct stat kst;
+    int kc = socket(AF_UNIX, SOCK_DGRAM, 0);
+    FCHECK(ks >= 0 && !stat(ka.sun_path, &kst) && (kst.st_mode & 0777) == 0600, "web remote: its socket, root only");
+    sendto(kc, "44:04", 5, 0, (struct sockaddr *)&ka, sizeof ka);
+    keys_read(&o, &rc, &map, ks);
+    FCHECK(fwd_count == 4 && !strcmp(fwd_text, FWD("44:04")) && rc.key == 0x04, "web remote: a button goes on");
+    sendto(kc, "45", 2, 0, (struct sockaddr *)&ka, sizeof ka);
+    sendto(kc, "44:03", 5, 0, (struct sockaddr *)&ka, sizeof ka);
+    sendto(kc, "nonsense", 8, 0, (struct sockaddr *)&ka, sizeof ka);
+    keys_read(&o, &rc, &map, ks);
+    FCHECK(fwd_count == 5 && !strcmp(fwd_text, FWD("45")) && o.hold != HOLD_BLANK,
+           "web remote: its release, then a mapped one acts here (Blank off again)");
+    sendto(kc, "45", 2, 0, (struct sockaddr *)&ka, sizeof ka);
+    keys_read(&o, &rc, &map, ks);
+    FCHECK(fwd_count == 5, "web remote: a mapped one's release stays here");
+    close(kc);
+    close(ks);
+    unlink(ka.sun_path);
+    fwd_count = 3; /* (as the checks below expect) */
     FCHECK(!forward_cec(&o, power, 2) && !forward_cec(&o, vol, 2) && fwd_count == 3, "never power or volume");
     f.leader = &o;
     FCHECK(forward_cec(&f, up, 2) && fwd_count == 4, "from an output that shows another one's source");

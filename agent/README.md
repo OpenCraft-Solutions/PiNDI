@@ -293,6 +293,20 @@ Things to know:
 - The last button received is shown in the card. The log (`cec:` lines) shows
   every button and what it did.
 
+#### A remote on your phone
+
+Each screen has a remote control page: **Remote** on its card, or
+`https://<device>/remote/<output>` (for example `/remote/1`). Its buttons work
+like the TV remote's: one mapped under **Remote buttons** acts on this device
+(Ch+ / Ch− to change source, say), the others go to the device the picture
+comes from (see below). The TV's own buttons (on and off, volume, mute) go to
+the TV over HDMI-CEC; volume only on TVs that take it from a player. Holding a
+button repeats it. The page works with the TV remote switched off too, for
+screens without HDMI-CEC.
+
+On a phone, *Add to Home Screen* (*Install app* on Android) opens it full
+screen, like a remote app, straight to that screen.
+
 #### Controlling the device the picture comes from
 
 A streaming stick, Apple TV, disc player or computer connected to one PiNDI

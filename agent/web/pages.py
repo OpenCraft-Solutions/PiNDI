@@ -60,7 +60,8 @@ def manifest():
                        "icons": [{"src": "/favicon.svg", "sizes": "any", "type": "image/svg+xml"}]})
 
 
-LOGIN_NEXT = ("/mixer",)  # pages a sign-in may return to (else the dashboard): nothing given by a link elsewhere
+# Pages a sign-in may return to (else the dashboard): nothing given by a link elsewhere
+LOGIN_NEXT = ("/mixer",) + tuple("/remote/%d" % n for n in range(1, 10))
 
 
 def login_page(error="", next_page=""):

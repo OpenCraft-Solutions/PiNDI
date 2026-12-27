@@ -259,6 +259,31 @@ static void rc_press(struct output *o, struct rc_state *r, const struct rc_map *
     rc_publish(o, r);
 }
 
+static void rc_release(struct output *o, struct rc_state *r, const uint8_t *msg)
+{
+    r->released = true;
+    if (r->fwd)
+        forward_cec(o, msg, 1);
+    r->fwd = false;
+}
+
+bool rc_inject(struct output *o, struct rc_state *r, const struct rc_map *m, const char *text)
+{
+    unsigned op, ui;
+    int n = sscanf(text, "%2x:%2x", &op, &ui);
+    if (n == 2 && op == CEC_MSG_USER_CONTROL_PRESSED) {
+        uint8_t msg[] = { (uint8_t)op, (uint8_t)ui };
+        rc_press(o, r, m, msg, 2);
+        return true;
+    }
+    if (n == 1 && op == CEC_MSG_USER_CONTROL_RELEASED) {
+        uint8_t msg[] = { (uint8_t)op };
+        rc_release(o, r, msg);
+        return true;
+    }
+    return false;
+}
+
 /* A message for us (or broadcast) from the TV or another device. */
 void rc_receive(struct output *o, struct rc_state *r, const struct rc_map *m, const struct cec_msg *msg)
 {
@@ -273,10 +298,7 @@ void rc_receive(struct output *o, struct rc_state *r, const struct rc_map *m, co
             rc_press(o, r, m, msg->msg + 1, (int)msg->len - 1);
         break;
     case CEC_MSG_USER_CONTROL_RELEASED:
-        r->released = true;
-        if (r->fwd)
-            forward_cec(o, msg->msg + 1, 1);
-        r->fwd = false;
+        rc_release(o, r, msg->msg + 1);
         break;
     case CEC_MSG_PLAY: /* some TVs send these for their play, pause and stop buttons */
     case CEC_MSG_DECK_CONTROL:
