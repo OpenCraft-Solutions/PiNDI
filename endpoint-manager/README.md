@@ -2,6 +2,8 @@
 
 A web GUI for many PiNDI devices ([agent/](../agent/)) at once:
 
+- **Devices:** a card per device with what its screen shows. A tap opens the device's own pages (screens,
+  inputs, mixer, network, settings) inside the manager, already signed in (agent 2.0.0 or newer).
 - **Monitoring:** devices online, outputs showing a stream, streams on air and alerts; graphs of CPU
   temperature, load, network traffic and memory for the last hour; tables of every device, display output
   and outgoing stream.
@@ -9,9 +11,10 @@ A web GUI for many PiNDI devices ([agent/](../agent/)) at once:
   against every PiNDI display output (columns). Click a crosspoint to switch that output live. Optional previews
   show what each output shows.
 - **Admin:** find Raspberry Pis on the network and install PiNDI on them; select devices, then identify,
-  restart video, reboot, shut down (agent 1.4.0 or newer; a Pi that is shut down stays off until its power is
-  cycled), install a software update or remove them; trust a device's new certificate; change
-  the manager's password; get agent releases and manager updates from GitHub (or a fork).
+  turn their screens on or off (agent 2.0.0 or newer), restart video, reboot, shut down (agent 1.4.0 or newer; a Pi that is shut down stays off until its power is
+  cycled), install a software update or remove them; change common settings on all of them at once (time zone,
+  daily reboot and OS update times, NDI discovery, groups and transport, network buffers, splash options; agent
+  2.0.0 or newer); trust a device's new certificate; change the manager's password; get agent releases and manager updates from GitHub (or a fork).
 
 Python 3.8 or newer. Everything uses the standard library except installing PiNDI on new Pis over SSH, which
 needs `paramiko` (`python -m pip install -r requirements.txt`). It runs on Windows, macOS, Linux or a spare
@@ -40,6 +43,38 @@ python3 manager.py --host 0.0.0.0 --port 8443 --cert cert.pem --key key.pem
 | `--data` | `%LOCALAPPDATA%\PiNDI Manager` (Windows), `~/.config/pindi-manager` | Saved data, see [What is saved](#what-is-saved) |
 | `--agent` | `../agent` | The agent installed on new Pis; the NDI SDK goes in it |
 | `--cert`, `--key` | | Serve HTTPS with this certificate and key (PEM) |
+
+### On a phone or tablet
+
+The pages fit a phone: the tabs become a bar at the bottom of the screen. To keep the manager on the home
+screen like an app (**Add to Home Screen** in Safari, **Install app** in Chrome), serve it with `--cert` and
+`--key`, using a certificate the phone trusts: phones only install web apps from HTTPS pages without a
+certificate warning. A certificate from your organisation's certificate authority does it, or one made with a
+tool such as [mkcert](https://github.com/FiloSottile/mkcert) whose root certificate you install on the phone.
+Over plain HTTP the shortcut still works, but opens in the browser.
+
+## Opening a device
+
+**Devices** (or a device's name under **Admin**) opens that device's own web interface at `/d/<id>/` in the
+manager. The manager signs in for you with the device's API token (`POST /api/v1/session`), so no device
+password is typed and the browser never holds a session on the device. Everything on the device's pages works
+as on the device itself, including its CSRF checks; **All devices** goes back. Agents older than 2.0.0 can't
+be opened this way: update them first, or open them at their own address.
+
+## Settings on several devices
+
+Under **Admin**, select devices, tick the settings to change in **Change settings on the selected devices**,
+and press **Apply to selected**. Only the ticked settings are sent; everything else stays as each device has it
+(the device name is each device's own and isn't offered). Each device checks the values as its own form does,
+and the outcome shows under **Last action**. The time zone field suggests your browser's own.
+
+## Screens on and off
+
+Under **Admin**, select devices and press **Screens off** or **Screens on**: every screen of those devices turns
+off (the TV is sent HDMI-CEC Standby and the HDMI signal goes off, so a monitor without HDMI-CEC sleeps too) or
+back on (the TV wakes and changes to the PiNDI's input). A screen turned off stays off, even when video arrives,
+until it is turned on; a reboot turns it back on. **Devices** and **Monitor** mark screens that are off. For one
+screen, open the device (**Devices**) and use **Turn screen off / on** on its Screens tab. Agent 2.0.0 or newer.
 
 ## Finding and adding devices
 
@@ -99,6 +134,12 @@ The repository defaults to the checkout's own `origin` on GitHub, else
 branch under the same card. Devices only install packages signed with the key they were installed with, so a
 fork's releases suit devices installed from that fork (see `agent/make-update.sh`). GitHub answers 60
 requests an hour from one address without signing in, which is plenty for a check now and then.
+
+Release candidates (GitHub pre-releases, such as `2.0.0-rc2`) are left out unless **Include pre-releases** is
+ticked under the same card. With it ticked, **Check for updates** offers the newest release, a release candidate
+or not, and marks a release candidate **pre-release**. Versions are compared as on the devices:
+`2.0.0-rc1` < `2.0.0-rc2` < `2.0.0`. Installing an older version, such as a release candidate on a device
+that has the release, needs **Allow an older version**.
 
 ## What is saved
 

@@ -14,8 +14,9 @@ let devices = [];
 let history = {};
 let discover = null;
 const scanSelected = new Set();
-let page = 'monitor';
+let page = 'devices';
 let pollTimer = null;
+const PAGES = ['devices', 'monitor', 'matrix', 'admin'];
 const selected = new Set();
 const busy = new Set(); // matrix crosspoints being switched
 
@@ -126,7 +127,8 @@ function renderMonitor() {
 
   const outRows = online.flatMap(d => (d.status.outputs || []).map(o =>
     `<tr><td>${esc(devName(d))}</td><td>${o.n} <span class="muted">${esc(o.connector)}</span></td>` +
-    `<td><span class="dot ${!o.enabled ? '' : playing(o) ? 'ok' : 'warn'}"></span> ${esc(o.enabled ? o.state : 'disabled')}</td>` +
+    `<td><span class="dot ${!o.enabled ? '' : playing(o) ? 'ok' : 'warn'}"></span> ${esc(o.enabled ? o.state : 'disabled')}` +
+    `${screenOff(o) ? ' <span class="badge">turned off</span>' : ''}</td>` +
     `<td>${esc(o.source || o.target)}</td><td>${esc(o.video)}</td><td>${esc(o.latency)}</td></tr>`));
   $('#out-table').innerHTML = '<thead><tr><th>Device</th><th>Output</th><th>State</th><th>Source</th><th>Video</th>' +
     '<th>Latency</th></tr></thead><tbody>' + (outRows.join('') || '<tr><td colspan="6" class="muted">None</td></tr>') + '</tbody>';
@@ -224,7 +226,7 @@ function sources() {
 
 const isMulticast = dest => { const a = Number(/^(\d+)\./.exec(dest || '')?.[1]); return a >= 224 && a <= 239; };
 // The port of an input's SRT address if it listens unencrypted ("srt://:9000", "srt://0.0.0.0:9000?mode=listener"),
-// else null. As srt_url() in pindi-web.py.
+// else null. As srt_url() in agent/web/streams.py.
 const srtListenPort = url => {
   const m = /^srt:\/\/@?([^:?\s]*):(\d+)(\?\S*)?$/i.exec(url || '');
   if (!m || / \(encrypted\)$/.test(url)) return null;
@@ -301,6 +303,34 @@ async function route(btn) {
   }
 }
 
+// ------------------------------------------------------------------ devices: a card each, opening its own pages
+
+let cardsHtml = '';
+// A screen turned off on the device (Screens off, or its own Turn screen off): agent 2.0.0 and newer say so.
+const screenOff = o => !!(o.display && o.display.power === 'off');
+
+function renderDevices() {
+  const html = devices.map(d => {
+    const s = d.status, outs = (s && s.outputs) || [], o = outs.find(x => x.enabled);
+    const off = outs.filter(x => x.enabled && screenOff(x)).length;
+    const what = !d.online ? esc(d.error) : (o ? `${esc(o.state)}${o.source ? ' · <b>' + esc(o.source) + '</b>' : ''}` : 'no screen') +
+      (off ? ` · <span class="badge">${off === outs.filter(x => x.enabled).length ? 'screens off' : off + ' screen(s) off'}</span>` : '');
+    return `<a class="dev-card${d.online ? '' : ' offline'}" href="/d/${esc(d.id)}/">` +
+      `<div class="dev-pv">${d.online && o ? `<img data-dev="${esc(d.id)}" data-n="${o.n}" alt="">` : esc(d.online ? 'No screen' : 'Offline')}</div>` +
+      `<div class="dev-name"><span>${esc(devName(d))}</span>${deviceBadge(d)}</div>` +
+      `<div class="dev-line">${what}</div>` +
+      `<div class="dev-line">${esc(d.address)}${s ? ' · ' + esc(s.device.model || '') + ' · ' + esc(s.device.version || '') : ''}</div></a>`;
+  }).join('');
+  if (html !== cardsHtml) $('#dev-cards').innerHTML = cardsHtml = html; // unchanged: keep the previews
+  $('#dev-empty').hidden = devices.length > 0;
+  $$('#dev-cards img[data-dev]').forEach(img => {
+    const next = new Image();
+    next.onload = () => { img.src = next.src; img.classList.remove('missing'); };
+    next.onerror = () => img.classList.add('missing');
+    next.src = `/api/thumb?id=${encodeURIComponent(img.dataset.dev)}&n=${img.dataset.n}&t=${Date.now()}`;
+  });
+}
+
 // ------------------------------------------------------------------ admin
 
 function renderAdmin() {
@@ -314,7 +344,7 @@ function renderAdmin() {
       const action = a ? `<span class="badge ${a.state === 'ok' ? 'ok' : a.state === 'failed' ? 'bad' : 'warn'}">` +
         `${esc(a.action)}: ${esc(a.state)}</span> <span class="muted small">${esc(a.message)} · ${ago(a.t)}</span>` : '';
       return `<tr><td><input type="checkbox" data-sel="${esc(d.id)}" aria-label="Select ${esc(devName(d))}" ${selected.has(d.id) ? 'checked' : ''}></td>` +
-        `<td>${esc(devName(d))}</td><td>${esc(d.address)}</td><td>${esc(d.serial)}</td>` +
+        `<td><a href="/d/${esc(d.id)}/">${esc(devName(d))}</a></td><td>${esc(d.address)}</td><td>${esc(d.serial)}</td>` +
         `<td>${esc(s ? s.device.version : '–')}</td><td>${deviceBadge(d)}</td>` +
         `<td>${up ? `<span class="badge ${up === 'failed' ? 'bad' : up === 'done' ? 'ok' : 'warn'}">${updateText[up] || esc(up)}</span>` : ''}` +
         `${s && s.api_version >= 2 ? ` <button class="link small" data-log="${esc(d.id)}">log</button>` : ''}</td>` +
@@ -322,6 +352,7 @@ function renderAdmin() {
         `<td>${d.cert_changed ? `<button class="small danger" data-trust="${esc(d.id)}" title="New SHA-256 fingerprint: ${esc(d.cert_changed)}">Trust new certificate</button>` : ''}</td></tr>`;
     }).join('') || '<tr><td colspan="9" class="muted">No devices yet: add one below.</td></tr>') + '</tbody>';
   $('#sel-count').textContent = `${selected.size} selected`;
+  $('#settings-count').textContent = `${selected.size} selected`;
   $('#manager-info').textContent = `Signed in as ${session.user}. Manager ${session.version}.`;
 }
 
@@ -374,7 +405,8 @@ async function bulk(action) {
     'each stays off until its power is unplugged and plugged back in.')) return;
   try {
     await api('POST', '/api/bulk', { action, ids });
-    toast(`${action} sent to ${ids.length} device(s).`);
+    const what = { screens_on: 'Screens on', screens_off: 'Screens off' }[action] || action;
+    toast(`${what} sent to ${ids.length} device(s): see Last action.`);
   } catch (e) {
     toast(e.message, true);
   }
@@ -400,12 +432,17 @@ let latest = null; // the last "Check for updates" answer
 let repoEdited = false; // don't overwrite what is being typed
 
 function cmpVersion(a, b) {
-  const x = String(a || '').split('.').map(Number), y = String(b || '').split('.').map(Number);
+  const nums = v => String(v || '').split(/[- ]/)[0].split('.').map(Number); // of "1.9.1 (installed 2026-12-18)" too
+  const x = nums(a), y = nums(b);
   for (let i = 0; i < Math.max(x.length, y.length); i++) {
     const d = (x[i] || 0) - (y[i] || 0);
     if (d) return d;
   }
-  return 0;
+  // 2.0.0-rc1 comes before 2.0.0-rc2, which comes before 2.0.0
+  const pre = v => (String(v || '').split(' ')[0].match(/^[\d.]+-(.*)$/) || [])[1];
+  const p = pre(a), q = pre(b);
+  if (p === undefined || q === undefined) return (q === undefined ? 0 : 1) - (p === undefined ? 0 : 1);
+  return p.localeCompare(q, 'en', { numeric: true });
 }
 
 function renderUpdates() {
@@ -413,6 +450,7 @@ function renderUpdates() {
   if (!repoEdited) {
     $('#repo-url').value = updates.settings.repo;
     $('#repo-branch').value = updates.settings.branch;
+    $('#repo-prerelease').checked = updates.settings.prerelease;
   }
   $('#repo-url').placeholder = updates.settings.default_repo;
   const loc = updates.local, g = loc.git, job = loc.job;
@@ -425,7 +463,9 @@ function renderUpdates() {
     else if (a.error) html += `<p class="error">Agent releases: ${esc(a.error)}</p>`;
     else {
       const older = devices.filter(d => d.status && cmpVersion(d.status.device.version, a.version) < 0).length;
-      html += `<p>Newest agent: <strong>${esc(a.version)}</strong> <span class="muted small">${esc(a.published.slice(0, 10))}</span> ` +
+      html += `<p>Newest agent: <strong>${esc(a.version)}</strong> ` +
+        `${a.prerelease ? '<span class="badge warn">pre-release</span> ' : ''}` +
+        `<span class="muted small">${esc(a.published.slice(0, 10))}</span> ` +
         `<a href="${esc(a.url)}" target="_blank" rel="noopener">release notes</a> · ` +
         `${older ? `${older} device(s) run an older version` : 'every device online has it (or newer)'} ` +
         `<button type="button" class="small" id="install-release" data-tag="${esc(a.tag)}" data-version="${esc(a.version)}">` +
@@ -508,7 +548,7 @@ async function updateManager() {
 function render() {
   $$('header nav a').forEach(a => a.classList.toggle('active', a.dataset.page === page));
   $$('.page').forEach(p => p.classList.toggle('active', p.id === 'page-' + page));
-  ({ monitor: renderMonitor, matrix: renderMatrix, admin: () => { renderAdmin(); renderDiscover(); renderUpdates(); } })[page]();
+  ({ devices: renderDevices, monitor: renderMonitor, matrix: renderMatrix, admin: () => { renderAdmin(); renderDiscover(); renderUpdates(); } })[page]();
 }
 
 async function refresh() {
@@ -544,11 +584,37 @@ async function start() {
   $('#login').hidden = true;
   $('#app').hidden = false;
   $('#banner').hidden = !session.default_password;
-  page = (location.hash || '#monitor').slice(1);
-  if (!['monitor', 'matrix', 'admin'].includes(page)) page = 'monitor';
+  page = (location.hash || '#devices').slice(1);
+  if (!PAGES.includes(page)) page = 'devices';
   await refresh().catch(e => toast(e.message, true));
   schedule();
 }
+
+// Bulk settings: a ticked setting is sent, the rest stays as each device has it.
+const TZ = (() => { try { return Intl.supportedValuesOf('timeZone'); } catch (e) { return []; } })();
+$('#tz-list').innerHTML = TZ.map(z => `<option value="${esc(z)}">`).join('');
+$('#settings-form [name=timezone]').value = Intl.DateTimeFormat().resolvedOptions().timeZone || '';
+$('#settings-form').addEventListener('change', ev => {
+  const key = ev.target.dataset.set;
+  if (key) $(`#settings-form [name=${key}]`).disabled = !ev.target.checked;
+});
+$('#settings-form').addEventListener('submit', async ev => {
+  ev.preventDefault();
+  const ids = [...selected];
+  const settings = {};
+  $$('#settings-form [data-set]:checked').forEach(c => {
+    const v = $(`#settings-form [name=${c.dataset.set}]`).value;
+    settings[c.dataset.set] = ['net_buffers', 'splash_info', 'frame_timeout'].includes(c.dataset.set) ? v === '1' : v;
+  });
+  if (!ids.length) return toast('Select devices first (in the list above).', true);
+  if (!Object.keys(settings).length) return toast('Tick the settings to change.', true);
+  try {
+    await api('POST', '/api/settings', { ids, settings });
+    toast(`Settings sent to ${ids.length} device(s): the outcome shows under Last action.`);
+  } catch (e) {
+    toast(e.message, true);
+  }
+});
 
 function formData(form) {
   return Object.fromEntries(new FormData(form).entries());
@@ -556,7 +622,7 @@ function formData(form) {
 
 window.addEventListener('hashchange', () => {
   const p = location.hash.slice(1);
-  if (['monitor', 'matrix', 'admin'].includes(p) && session) {
+  if (PAGES.includes(p) && session) {
     page = p;
     render();
     if (p !== 'matrix') refresh().catch(() => {});
@@ -660,11 +726,12 @@ $('#updates-result').addEventListener('click', ev => {
     $('#log-dialog').showModal();
   }
 });
-['#repo-url', '#repo-branch'].forEach(s => $(s).addEventListener('input', () => { repoEdited = true; }));
+['#repo-url', '#repo-branch', '#repo-prerelease'].forEach(s => $(s).addEventListener('input', () => { repoEdited = true; }));
 $('#repo-form').addEventListener('submit', async ev => {
   ev.preventDefault();
   try {
-    const r = await api('POST', '/api/updates/settings', { repo: $('#repo-url').value, branch: $('#repo-branch').value });
+    const r = await api('POST', '/api/updates/settings', { repo: $('#repo-url').value, branch: $('#repo-branch').value,
+      prerelease: $('#repo-prerelease').checked });
     updates.settings = r.settings;
     repoEdited = false;
     latest = null; // it was about the other repository

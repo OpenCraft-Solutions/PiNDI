@@ -31,12 +31,14 @@ step "Stopping and removing the PiNDI services"
 # The configuration guard first (the broker's check, and at boot): it would put PiNDI's boot files back.
 for u in pindi-webd.service pindi-guard.service pindi.service pindi-sender.service pindi-web.service \
          pindi-reboot.timer pindi-os-update.timer pindi-os-update.service pindi-reboot.service \
-         pindi-netlog.service pindi-recorder.service; do
+         pindi-netlog.service pindi-recorder.service pindi-bt-remote.service; do
     systemctl disable --now "$u" >/dev/null 2>&1 || true
 done
 # A recordings drive: closed and unmounted (it can be unplugged afterwards).
-rm -f /etc/udev/rules.d/90-pindi-usb.rules
+rm -f /etc/udev/rules.d/90-pindi-usb.rules /etc/udev/rules.d/90-pindi-deck.rules \
+      /etc/udev/rules.d/90-pindi-keyboard.rules
 udevadm control --reload >/dev/null 2>&1 || true
+udevadm trigger --subsystem-match=input >/dev/null 2>&1 || true
 systemctl stop 'pindi-usb@*.service' >/dev/null 2>&1 || true
 if mountpoint -q /media/pindi; then umount /media/pindi || umount -l /media/pindi; fi
 rmdir /media/pindi 2>/dev/null || true
@@ -45,7 +47,8 @@ rm -f /etc/systemd/system/pindi.service /etc/systemd/system/pindi-sender.service
       /etc/systemd/system/pindi-reboot.service /etc/systemd/system/pindi-os-update.timer \
       /etc/systemd/system/pindi-os-update.service /etc/systemd/system/pindi-drivers.service \
       /etc/systemd/system/pindi-guard.service /etc/systemd/system/pindi-netlog.service \
-      /etc/systemd/system/pindi-recorder.service /etc/systemd/system/pindi-usb@.service /run/pindi-guard.lock
+      /etc/systemd/system/pindi-recorder.service /etc/systemd/system/pindi-usb@.service /run/pindi-guard.lock \
+      /etc/systemd/system/pindi-bt-remote.service
 rm -f /usr/local/bin/pindi-player /usr/local/bin/pindi-sender /usr/local/bin/pindi-recorder /etc/pam.d/pindi-web
 rm -rf /usr/local/lib/pindi /usr/share/pindi /etc/pindi /var/lib/pindi /var/lib/pindi-media /run/pindi \
        /run/pindi-ctl /run/pindi-web /run/pindi-webd /run/pindi-usb
@@ -65,14 +68,21 @@ rm -f /etc/sysctl.d/90-pindi-ndi.conf /etc/modprobe.d/pindi-blacklist.conf \
       /etc/systemd/timesyncd.conf.d/pindi.conf /etc/systemd/resolved.conf.d/pindi.conf
 if [ -f /etc/rpi/swap.conf ]; then sed -i '/^Mechanism=none$/d' /etc/rpi/swap.conf; fi
 
-step "Networking back to NetworkManager"
+step "Networking back to the system's own (NetworkManager, or a PC's ifupdown)"
 # Wi-Fi as set up by the web interface.
 rm -f /etc/systemd/system/sys-subsystem-net-devices-wlan0.device.wants/wpa_supplicant@wlan0.service
 rm -rf /etc/systemd/system/wpa_supplicant@wlan0.service.d
 rm -f /etc/wpa_supplicant/wpa_supplicant-wlan0.conf
-# A static address set in the web interface is lost: set it again with nmtui / nmcli.
-rm -f /etc/systemd/network/20-pindi-wired.network /etc/systemd/network/25-pindi-wifi.network
-systemctl disable systemd-networkd.service systemd-networkd.socket >/dev/null 2>&1 || true
+# A static address set in the web interface is lost: set it again with nmtui / nmcli. Only where PiNDI took the
+# network over (a PC where it left it as it was may use networkd itself, through netplan).
+if [ -f /etc/systemd/network/20-pindi-wired.network ]; then
+    rm -f /etc/systemd/network/20-pindi-wired.network /etc/systemd/network/25-pindi-wifi.network
+    systemctl disable systemd-networkd.service systemd-networkd.socket >/dev/null 2>&1 || true
+fi
+# A PC whose DHCP was ifupdown's: its own file back.
+if [ -f /etc/network/interfaces.pindi-orig ]; then
+    mv -f /etc/network/interfaces.pindi-orig /etc/network/interfaces
+fi
 
 step "Services PiNDI switched off: back to the system's defaults"
 for u in getty@tty1.service bluetooth.service hciuart.service wpa_supplicant.service ModemManager.service \
@@ -94,9 +104,11 @@ BOOT=/boot/firmware
 mountpoint -q "$BOOT" || [ -f "$BOOT/config.txt" ] || BOOT=/boot
 CFG="$BOOT/config.txt"
 CMDLINE="$BOOT/cmdline.txt"
-# config.txt: drop PiNDI's block and give back the lines it commented out (other edits are kept).
-sed -i '/^# --- PiNDI begin ---$/,/^# --- PiNDI end ---$/d' "$CFG"
-sed -i -E 's/^#((camera_auto_detect|display_auto_detect|auto_initramfs|disable_splash|boot_delay|initial_turbo)=)/\1/' "$CFG"
+# config.txt: drop PiNDI's block and give back the lines it commented out (other edits are kept). A PC has none.
+if [ -f "$CFG" ]; then
+    sed -i '/^# --- PiNDI begin ---$/,/^# --- PiNDI end ---$/d' "$CFG"
+    sed -i -E 's/^#((camera_auto_detect|display_auto_detect|auto_initramfs|disable_splash|boot_delay|initial_turbo)=)/\1/' "$CFG"
+fi
 # cmdline.txt was rewritten as a whole: the original comes back (written next to it, then renamed).
 if [ -f "$CMDLINE.pindi-orig" ]; then
     cp "$CMDLINE.pindi-orig" "$CMDLINE.pindi-new"
@@ -108,7 +120,7 @@ systemctl daemon-reload
 sync
 
 step "Done"
-echo "PiNDI is removed. The device starts with the normal console and NetworkManager after a reboot."
+echo "PiNDI is removed. The device starts with its normal console and network setup after a reboot."
 if [ "$REBOOT" -eq 1 ]; then
     echo "Rebooting in 5 seconds (Ctrl+C to cancel)..."
     sleep 5

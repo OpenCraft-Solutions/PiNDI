@@ -476,8 +476,30 @@ class Fleet:
 
 
 BULK = {"reboot": ("POST", "/api/v1/reboot", None), "restart": ("POST", "/api/v1/restart", None),
-        "identify": ("POST", "/api/v1/identify", {"output": 0}), "shutdown": ("POST", "/api/v1/shutdown", None)}
-BULK_API = {"shutdown": 3}  # the api_version an action needs, where above 1
+        "identify": ("POST", "/api/v1/identify", {"output": 0}), "shutdown": ("POST", "/api/v1/shutdown", None),
+        "settings": ("POST", "/api/v1/settings", None),
+        "screens_on": ("POST", "/api/v1/display", {"output": 0, "on": True}),
+        "screens_off": ("POST", "/api/v1/display", {"output": 0, "on": False})}
+BULK_API = {"shutdown": 3, "settings": 7, "screens_on": 8, "screens_off": 8}  # the api_version needed, where above 1
+API_AGENT = {2: "1.3.0", 3: "1.4.0", 7: "2.0.0", 8: "2.0.0"}  # the agent that brought it
+# Device settings changed on several devices at once (not the name, which is each device's own).
+SETTINGS_TEXT = ("timezone", "discovery", "recv_groups", "send_groups", "transport", "reboot_at", "os_update_at")
+SETTINGS_FLAGS = ("net_buffers", "splash_info", "frame_timeout")
+
+
+def bulk_settings(data):
+    """The settings to send, from the browser's: only known keys, text as text and flags as true/false."""
+    out = {}
+    for k, v in (data or {}).items():
+        if k in SETTINGS_TEXT and isinstance(v, str) and len(v) <= 300:
+            out[k] = v.strip()
+        elif k in SETTINGS_FLAGS and isinstance(v, bool):
+            out[k] = v
+        else:
+            raise ValueError("unknown setting or value: %s" % k)
+    if not out:
+        raise ValueError("choose the settings to change")
+    return out
 
 
 def web_update(fleet, dev_id, package, downgrade, login):
@@ -492,7 +514,7 @@ def web_update(fleet, dev_id, package, downgrade, login):
         web.close()
 
 
-def run_bulk(fleet, action, ids, package=None, downgrade=False, login=None):
+def run_bulk(fleet, action, ids, package=None, downgrade=False, login=None, body=None):
     """In the background: each device's outcome shows in its "action"."""
     def one(dev_id):
         fleet.set_action(dev_id, action, "running", "uploading the package" if package else "")
@@ -503,10 +525,12 @@ def run_bulk(fleet, action, ids, package=None, downgrade=False, login=None):
             elif package is not None:
                 r = web_update(fleet, dev_id, package, downgrade, login)
             elif fleet.api_version(dev_id) < BULK_API.get(action, 1):
-                raise DeviceError("needs PiNDI 1.4.0 or newer on the device: update it first")
+                raise DeviceError("needs PiNDI %s or newer on the device: update it first" %
+                                  API_AGENT[BULK_API[action]])
             else:
-                method, path, body = BULK[action]
-                r = fleet.call(dev_id, method, path, body)
+                method, path, fixed = BULK[action]
+                r = fleet.call(dev_id, method, path, body if body is not None else fixed,
+                               timeout=30 if action == "settings" else DEVICE_TIMEOUT)
             fleet.set_action(dev_id, action, "ok", r.get("message", ""))
         except DeviceError as e:
             fleet.set_action(dev_id, action, "failed", str(e))
@@ -643,8 +667,23 @@ class Scanner:
 
 # What install.sh needs (the same files make-update.sh packages), plus the NDI SDK the user downloaded.
 AGENT_FILES = ["VERSION", "README.md", "install.sh", "uninstall.sh", "pindi.conf", "Splash.jpg", "update-key.pub",
-               "pindi-player.c", "pindi-sender.c", "pindi-web.py", "pindi.service", "pindi-sender.service",
-               "pindi-web.service", "pindi-webd.service", "pindi-guard.service"]
+               "pindi-recorder.c", "pindi-web.py", "pindi-usb.sh", "90-pindi-usb.rules",
+               "90-pindi-deck.rules", "90-pindi-keyboard.rules", "pindi.service", "pindi-sender.service",
+               "pindi-web.service", "pindi-webd.service", "pindi-guard.service", "pindi-netlog.service",
+               "pindi-recorder.service", "pindi-usb@.service", "pindi-bt-remote.service"]
+AGENT_DIRS = ["player", "sender", "web", "web/static"]  # their source files are uploaded too
+SOURCE_TYPES = (".c", ".h", ".py", ".css", ".js", ".svg")
+
+
+def agent_files(agent_dir):
+    """AGENT_FILES and the source files in AGENT_DIRS, as paths relative to the agent folder."""
+    files = list(AGENT_FILES)
+    for d in AGENT_DIRS:
+        files += sorted(d + "/" + n for n in os.listdir(os.path.join(agent_dir, *d.split("/")))
+                        if n.endswith(SOURCE_TYPES) or n == "Makefile")
+    return files
+
+
 INSTALL_TIMEOUT = 3600  # install.sh with apt full-upgrade on a slow SD card
 BOOT_WAIT = 300
 
@@ -697,7 +736,7 @@ class Installer:
         if not sdk:
             raise DeviceError("put the NDI SDK (Install_NDI_SDK_v6_Linux.tar.gz from ndi.video/sdk) in %s"
                               % self.agent_dir)
-        missing = [f for f in AGENT_FILES if not os.path.isfile(os.path.join(self.agent_dir, f))]
+        missing = [f for f in AGENT_FILES + AGENT_DIRS if not os.path.exists(os.path.join(self.agent_dir, f))]
         if missing:
             raise DeviceError("the agent folder %s lacks %s" % (self.agent_dir, ", ".join(missing)))
         for ip in ips:
@@ -763,9 +802,18 @@ class Installer:
                     sftp.mkdir("pindi")
                 except OSError:
                     pass  # already there (a reinstall)
-                for name in AGENT_FILES + [os.path.basename(sdk)]:
+                for d in AGENT_DIRS:
+                    try:
+                        sftp.mkdir("pindi/" + d)
+                    except OSError:  # there from an earlier upload: emptied, as every file there is built
+                        for n in sftp.listdir("pindi/" + d):
+                            try:
+                                sftp.remove("pindi/%s/%s" % (d, n))
+                            except OSError:
+                                pass  # a folder (web/static, emptied in turn)
+                for name in agent_files(self.agent_dir) + [os.path.basename(sdk)]:
                     self._say(ip, "Uploading %s" % name)
-                    sftp.put(os.path.join(self.agent_dir, name), "pindi/" + name)
+                    sftp.put(os.path.join(self.agent_dir, *name.split("/")), "pindi/" + name)
             finally:
                 sftp.close()
 
@@ -842,8 +890,15 @@ def check_branch(branch):
     return branch
 
 
+VERSION_RE = r"[0-9]+(?:\.[0-9]+)*(?:-[0-9A-Za-z.]+)?"  # 1.9.1, 2.0.0-rc2
+
+
 def version_key(v):
-    return tuple(int(x) for x in re.findall(r"\d+", v or ""))
+    """"1.10.2" > "1.9" (numbers compared as numbers); "2.0.0-rc1" < "2.0.0-rc2" < "2.0.0", as on the devices.
+    Of a tag ("agent-v2.0.0") too."""
+    release, sep, pre = re.sub(r"^agent-v", "", (v or "").strip()).partition("-")
+    parts = tuple((0, int(p), "") if p.isdigit() else (1, 0, p) for p in re.findall(r"\d+|[^\d.+~-]+", pre))
+    return tuple(int(n) for n in re.findall(r"\d+", release)), not sep, parts
 
 
 def git(*args, timeout=60):
@@ -912,14 +967,15 @@ class Updates:
     def settings(self):
         return {"repo": self.data.get("repo") or self.origin or DEFAULT_REPO,
                 "branch": self.data.get("branch") or DEFAULT_BRANCH,
+                "prerelease": self.data.get("prerelease") is True,
                 "default_repo": self.origin or DEFAULT_REPO}
 
-    def set(self, repo, branch):
-        """Empty values go back to the defaults."""
+    def set(self, repo, branch, prerelease=False):
+        """Empty values go back to the defaults. prerelease: offer release candidates too."""
         repo = "https://github.com/%s/%s" % github_repo(repo) if repo.strip() else ""
         branch = check_branch(branch.strip()) if branch.strip() else ""
         with self.lock:
-            self.data.update(repo=repo, branch=branch)
+            self.data.update(repo=repo, branch=branch, prerelease=prerelease is True)
             write_json(self.path, self.data)
 
     def local(self):
@@ -940,18 +996,21 @@ class Updates:
     @staticmethod
     def _package(release):
         return next((a for a in release.get("assets", [])
-                     if re.match(r"^pindi-update-[0-9.]+\.tar\.gz$", a.get("name", ""))), None)
+                     if re.match(r"^pindi-update-%s\.tar\.gz$" % VERSION_RE, a.get("name", ""))), None)
 
     def latest_agent(self):
-        """The newest agent release with an update package, or None."""
-        best = None
+        """The newest agent release with an update package, or None. Pre-releases (release candidates) only
+        when the settings say so."""
+        best, pre = None, self.settings()["prerelease"]
         for r in self._api("releases?per_page=50"):
             tag = str(r.get("tag_name", ""))
-            if r.get("draft") or r.get("prerelease") or not tag.startswith("agent-v") or not self._package(r):
+            if r.get("draft") or (r.get("prerelease") and not pre) or not re.match("^agent-v%s$" % VERSION_RE, tag) \
+                    or not self._package(r):
                 continue
             if best is None or version_key(tag) > version_key(best["tag"]):
                 best = {"version": tag[7:], "tag": tag, "url": r.get("html_url", ""),
-                        "published": r.get("published_at", ""), "asset": self._package(r)["name"]}
+                        "published": r.get("published_at", ""), "asset": self._package(r)["name"],
+                        "prerelease": bool(r.get("prerelease"))}
         return best
 
     def remote_manager(self):
@@ -986,7 +1045,7 @@ class Updates:
     def agent_package(self, tag):
         """The update package of the release tagged tag, checked against GitHub's SHA-256 when it gives one
         (the devices check its signature anyway)."""
-        if not re.match(r"^agent-v[0-9.]+$", tag or ""):
+        if not re.match("^agent-v%s$" % VERSION_RE, tag or ""):
             raise UpdateError("not an agent release")
         asset = self._package(self._api("releases/tags/" + tag))
         if not asset:
@@ -1129,17 +1188,66 @@ class Auth:
         return ""
 
 
+# ---------------------------------------------------------------- the devices' pages, through the manager
+
+PROXY_BODY_MAX = 64 * 1024 * 1024  # a software update from the device's page (base64, in a form)
+PROXY_TIMEOUT = 20
+PROXY_PATH = re.compile(r"^/d/([0-9a-f]{12})(/.*)?$")
+
+
+class DeviceSessions:
+    """Each manager session's sessions on the devices' web interfaces (POST /api/v1/session with the device's
+    API token): the browser never sees them, nor signs in to a device."""
+
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.items = {}
+
+    def get(self, fleet, manager_token, dev_id, renew=False):
+        key = (manager_token, dev_id)
+        with self.lock:
+            if not renew and key in self.items:
+                return self.items[key]
+        version = fleet.api_version(dev_id)
+        if version == 0:
+            raise DeviceError("the device hasn't answered the manager yet: is it on?")
+        if version < 7:
+            raise DeviceError("this device runs an older PiNDI: update it to 2.0.0 or newer to open its pages "
+                              "from the manager")
+        session = fleet.call(dev_id, "POST", "/api/v1/session", {}).get("session", "")
+        if not session:
+            raise DeviceError("the device gave no session")
+        with self.lock:
+            self.items[key] = session
+        return session
+
+    def drop(self, manager_token):
+        with self.lock:
+            self.items = {k: v for k, v in self.items.items() if k[0] != manager_token}
+
+
+def proxy_error(dev_name, address, message):
+    """A small page in the agent's colours when a device's pages can't be opened."""
+    return ("<!doctype html><html lang=en><head><meta charset=utf-8><meta name=viewport "
+            "content='width=device-width,initial-scale=1'><title>%s</title><link rel=stylesheet href=/style.css>"
+            "</head><body><main><div class='card'><h2>%s</h2><p>%s</p><p><a href='/'>&lsaquo; All devices</a>"
+            " &middot; <a href='https://%s/' target=_blank rel=noopener>open the device directly</a></p></div>"
+            "</main></body></html>" % (html.escape(dev_name), html.escape(dev_name), html.escape(message),
+                                       html.escape(address))).encode()
+
+
 # ---------------------------------------------------------------- web server
 
 class Handler(http.server.BaseHTTPRequestHandler):
     server_version = "PiNDI-Manager/" + VERSION
     fleet = auth = scanner = installer = updates = None
+    device_sessions = DeviceSessions()
 
     def log_message(self, fmt, *args):
         pass
 
     def send(self, code, body, ctype="application/json", headers=()):
-        data = json.dumps(body).encode() if ctype == "application/json" else body
+        data = body if isinstance(body, bytes) else json.dumps(body).encode() if ctype == "application/json" else body
         self.send_response(code)
         self.send_header("Content-Type", ctype)
         self.send_header("Content-Length", str(len(data)))
@@ -1175,8 +1283,64 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return None
         return data
 
+    def proxy(self, method, url):
+        """/d/<id>/...: the device's own web interface, signed in with the manager's session on it. Its links are
+        relative to the prefix it is told (X-Forwarded-Prefix); its redirects are put under it here. A form's
+        CSRF token is the device's, and the manager's cookie is SameSite=Strict: no cross-site requests."""
+        m = PROXY_PATH.match(url.path)
+        token = self.session()
+        if not m or not self.auth.valid(token):
+            return self.redirect("/")
+        dev_id, sub = m.group(1), m.group(2)
+        if not sub:
+            return self.redirect("/d/%s/" % dev_id)
+        try:
+            dev = self.fleet.get(dev_id)
+        except DeviceError:
+            return self.redirect("/")
+        body = None
+        if method == "POST":
+            body = self.body(PROXY_BODY_MAX)
+            if body is None:
+                return
+        path = sub + ("?" + url.query if url.query else "")
+        prefix = "/d/" + dev_id
+        try:
+            for attempt in (0, 1):
+                session = self.device_sessions.get(self.fleet, token, dev_id, renew=attempt > 0)
+                status, data, headers = device_request(
+                    dev["address"], dev["fingerprint"], method, path, body=body,
+                    ctype=self.headers.get("Content-Type", "application/x-www-form-urlencoded"),
+                    timeout=UPDATE_TIMEOUT if body and len(body) > BODY_MAX else PROXY_TIMEOUT,
+                    headers={"Cookie": "pindi_session=" + session, "X-Forwarded-Prefix": prefix})
+                expired = status == 401 or status in (302, 303) and headers.get("Location", "").startswith("/login")
+                if not expired:
+                    break
+                if method != "GET":  # the form's CSRF token was the old session's: open the page again
+                    self.device_sessions.get(self.fleet, token, dev_id, renew=True)
+                    return self.redirect(prefix + "/")
+        except DeviceError as e:
+            return self.send(502, proxy_error(dev.get("name") or dev["address"], dev["address"], str(e)),
+                             "text/html; charset=utf-8")
+        out = []
+        location = headers.get("Location", "")
+        if location:
+            out.append(("Location", prefix + location if location.startswith("/") else location))
+        for k in ("Content-Disposition", "Content-Security-Policy"):
+            if headers.get(k):
+                out.append((k, headers[k]))
+        self.send(status, data, headers.get("Content-Type", "application/octet-stream"), out)
+
+    def redirect(self, where):
+        self.send_response(303)
+        self.send_header("Location", where)
+        self.send_header("Content-Length", "0")
+        self.end_headers()
+
     def do_GET(self):
         url = urllib.parse.urlparse(self.path)
+        if url.path.startswith("/d/"):
+            return self.proxy("GET", url)
         if not url.path.startswith("/api/"):
             return self.static(url.path)
         if not self.auth.valid(self.session()):
@@ -1216,6 +1380,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
 
     def do_POST(self):
         url = urllib.parse.urlparse(self.path)
+        if url.path.startswith("/d/"):
+            return self.proxy("POST", url)  # the device's own forms, with the device's CSRF token
         # Cross-site forms can't set custom headers: together with the SameSite cookie, no CSRF.
         if self.headers.get("X-PiNDI-Manager") != "1":
             return self.send(403, {"error": "missing X-PiNDI-Manager header"})
@@ -1242,6 +1408,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
         try:
             if url.path == "/api/logout":
                 self.auth.logout(token)
+                self.device_sessions.drop(token)
                 return self.send(200, {"ok": True}, headers=[("Set-Cookie", "pindi_manager=; Path=/; Max-Age=0")])
             if url.path == "/api/password":
                 err = self.auth.change(str(data.get("current", "")), str(data.get("new", "")), token)
@@ -1267,6 +1434,11 @@ class Handler(http.server.BaseHTTPRequestHandler):
                     return self.send(400, {"error": "choose devices and an action"})
                 run_bulk(self.fleet, action, ids)
                 return self.send(202, {"ok": True})
+            if url.path == "/api/settings":
+                if not ids:
+                    return self.send(400, {"error": "select the devices first"})
+                run_bulk(self.fleet, "settings", ids, body=bulk_settings(data.get("settings")))
+                return self.send(202, {"ok": True})
             if url.path == "/api/discover":
                 self.scanner.start(str(data.get("network", "")))
                 return self.send(202, {"ok": True})
@@ -1280,7 +1452,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
                                      bool(data.get("skip_upgrade")))
                 return self.send(202, {"ok": True})
             if url.path == "/api/updates/settings":
-                self.updates.set(str(data.get("repo", "")), str(data.get("branch", "")))
+                self.updates.set(str(data.get("repo", "")), str(data.get("branch", "")), data.get("prerelease") is True)
                 return self.send(200, {"ok": True, "settings": self.updates.settings()})
             if url.path == "/api/updates/check":
                 return self.send(200, self.updates.check())
@@ -1319,7 +1491,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return self.send(404, b"Not found", "text/plain")
         with open(full, "rb") as f:
             data = f.read()
-        ctype = mimetypes.guess_type(full)[0] or "application/octet-stream"
+        ctype = ("application/manifest+json" if full.endswith(".webmanifest") else
+                 mimetypes.guess_type(full)[0] or "application/octet-stream")
         self.send(200, data, ctype + ("; charset=utf-8" if ctype.startswith("text/") or ctype.endswith("javascript")
                                       else ""),
                   [("Content-Security-Policy", "default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'")])
