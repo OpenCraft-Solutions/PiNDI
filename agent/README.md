@@ -267,7 +267,10 @@ off unless ticked, per output.
    isn't passed on to the source or acted on. Then choose what it does:
    - **Next source** / **Previous source**: step through the channel list.
      With no channel list, they go through the NDI sources on the network,
-     A–Z.
+     A–Z. While you step, the screen shows the list: the chosen source in the
+     middle, two before it above and two after it below. The list goes 5
+     seconds after the last press. It isn't shown on an output with an
+     overlay of its own or a mixer role.
    - **Show a source…**: an NDI stream name, optionally with its source IP, or
      an `rtp://` or `srt://` address.
    - **Saved source (home)**: the stream in the output's settings.

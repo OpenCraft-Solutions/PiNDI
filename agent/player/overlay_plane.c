@@ -13,7 +13,8 @@ bool ov_pick(struct output *o, bool show)
     if (!o->ov_plane && !o->ov_soft)
         return false;
     pthread_mutex_lock(&o->lock);
-    show = show && o->ov_on && !o->ov_want_realloc && !o->ov_broken && !__atomic_load_n(&o->ov_mute, __ATOMIC_RELAXED);
+    show = (show || o->osd_on) && o->ov_on && !o->ov_want_realloc && !o->ov_broken &&
+           !__atomic_load_n(&o->ov_mute, __ATOMIC_RELAXED); /* the source list (osd.c): over the splash too */
     int idx = -1;
     if (show && o->ov_ready >= 0) {
         idx = o->ov_ready;

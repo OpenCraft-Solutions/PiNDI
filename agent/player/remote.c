@@ -2,6 +2,7 @@
 #include "remote.h"
 #include "cec.h"
 #include "device.h"
+#include "osd.h"
 #include "output.h"
 #include "share.h"
 #include "source_switch.h"
@@ -171,6 +172,7 @@ static void rc_step(struct output *o, const struct rc_map *m, int dir)
             at = i;
     int to = at < 0 ? (dir > 0 ? 0 : n - 1) : (at + dir + n) % n;
     struct rc_entry pick = list[to];
+    osd_sources(o, list[0].stream, sizeof list[0], n, to, dir); /* the list on the screen */
     pthread_mutex_unlock(&rc_step_mu);
     rc_request(o, pick.stream, pick.ip, backup);
 }

@@ -143,6 +143,7 @@ struct output {
     int ov_ww, ov_wh;           /* size the overlay receiver needs */
     bool ov_want_realloc;
     bool ov_on;                 /* the overlay stream delivers pictures: show them over video */
+    bool osd_on;                /* the pictures are the source list (osd.c): over the splash too */
     int ov_ready, ov_queued, ov_scanout;
     int ov_next;                /* main thread: what the commit in flight puts on the overlay plane (-1 off) */
     bool ov_touched;            /* main thread: the commit in flight changes the overlay plane */

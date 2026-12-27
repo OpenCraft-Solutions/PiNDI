@@ -60,6 +60,7 @@
 #include "../agent/player/mv_text.c"
 #include "../agent/player/ndi_lib.c"
 #include "../agent/player/ndi_out.c"
+#include "../agent/player/osd.c"
 #include "../agent/player/output.c"
 #include "../agent/player/output_power.c"
 #include "../agent/player/output_service.c"
@@ -857,6 +858,103 @@ static int test_forward(void)
     return bad;
 }
 
+/* The source list (osd.c): where it rolls, and what it draws. */
+#define OCHECK(c, ...) \
+    do { if (c) printf("ok   source list: " __VA_ARGS__); else { printf("FAIL source list: " __VA_ARGS__); bad++; } \
+         putchar('\n'); } while (0)
+static void osd_rest(struct osd *s)
+{
+    for (int i = 0; i < 200 && osd_roll(s, 33); i++)
+        ;
+}
+/* The brightest red in rows y0..y1 at the middle columns. */
+static int osd_peak(const uint32_t *px, int y0, int y1)
+{
+    int m = 0;
+    for (int y = y0; y <= y1; y++)
+        for (int x = 200; x < 760; x++)
+            if ((px[y * OSD_W + x] >> 24) > 0x80 && (int)((px[y * OSD_W + x] >> 16) & 255) > m)
+                m = (px[y * OSD_W + x] >> 16) & 255;
+    return m;
+}
+static int test_osd(void)
+{
+    int bad = 0;
+    static struct rc_entry l[6];
+    static struct osd s;
+    const char *nm[] = { "Alpha", "Bravo", "Charlie", "Delta", "Echo", "Foxtrot" };
+    for (int i = 0; i < 6; i++)
+        snprintf(l[i].stream, sizeof l[i].stream, "%s", nm[i]);
+    osd_aim(&s, l[0].stream, sizeof l[0], 5, 2, 1, 1000);
+    OCHECK(s.active && s.n == 5 && !strcmp(s.names[4], "Echo") && s.target == 2 && s.pos == 1 && s.until == 6000,
+           "a new list rolls in from a step away (%g -> %g)", s.pos, s.target);
+    osd_rest(&s);
+    OCHECK(s.pos == 2, "and comes to rest on the choice");
+    osd_aim(&s, l[0].stream, sizeof l[0], 5, 3, 1, 2000);
+    OCHECK(s.target == 3 && s.pos == 2 && s.until == 7000, "next: on from where it is, 5 s more");
+    osd_rest(&s);
+    s.target = s.pos = 0;
+    osd_aim(&s, l[0].stream, sizeof l[0], 5, 4, -1, 2000);
+    OCHECK(s.target == -1, "previous from the first: up to the last (%g)", s.target);
+    osd_roll(&s, 33);
+    OCHECK(s.target == 4 && s.pos > 4 && s.pos < 5, "kept near the list (%g -> %g)", s.pos, s.target);
+    osd_aim(&s, l[0].stream, sizeof l[0], 6, 0, 1, 2000);
+    OCHECK(s.n == 6 && s.target == 0 && s.pos == -1, "another list starts again");
+    static struct osd two;
+    osd_aim(&two, l[0].stream, sizeof l[0], 2, 1, 1, 0);
+    osd_rest(&two);
+    osd_aim(&two, l[0].stream, sizeof l[0], 2, 0, 1, 0);
+    OCHECK(two.target == 2, "two sources: next always rolls down (%g)", two.target);
+
+    FT_Library lib;
+    FT_Face f = NULL;
+    FT_Init_FreeType(&lib);
+    FT_New_Face(lib, "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf", 0, &f);
+    uint32_t *px = malloc((size_t)OSD_W * OSD_H * 4);
+    static struct osd d;
+    osd_aim(&d, l[0].stream, sizeof l[0], 5, 2, 1, 0);
+    osd_rest(&d);
+    osd_draw(f, px, &d, 1);
+    int c = osd_peak(px, 250, 290), u1 = osd_peak(px, 186, 222), d1 = osd_peak(px, 314, 350);
+    int u2 = osd_peak(px, 122, 158), d2 = osd_peak(px, 378, 414);
+    OCHECK(f && c > 240 && u1 > d2 && d1 > u2 && u1 < c && u2 > 0x30 && d2 > 0x30,
+           "five names, fainter further out (%d %d %d %d %d)", u2, u1, c, d1, d2);
+    OCHECK(!px[0] && !px[OSD_W * 60 + 480] && px[OSD_W * 270 + 186] >> 24 == 0xC0, "on a panel, clear around it");
+    osd_draw(f, px, &d, 0.5);
+    OCHECK(abs((int)(px[OSD_W * 270 + 186] >> 24) - 0x60) < 4, "fading: half as solid (%02x)",
+           px[OSD_W * 270 + 186] >> 24);
+    osd_draw(f, px, &two, 1);
+    OCHECK(osd_peak(px, 186, 222) > 0x30 && osd_peak(px, 314, 350) < 0x30 && !(px[OSD_W * 345 + 480] >> 24),
+           "two sources: each once, the other above");
+    if (getenv("OSD")) { /* how it looks: at rest, rolling, with three sources, over grey */
+        FILE *pf = fopen(getenv("OSD"), "wb");
+        fprintf(pf, "P6\n%d %d\n255\n", OSD_W, OSD_H * 3);
+        static struct osd three;
+        osd_aim(&three, l[0].stream, sizeof l[0], 3, 1, 1, 0);
+        osd_rest(&three);
+        struct osd roll = d;
+        roll.pos = 2.4;
+        const struct osd *show[] = { &d, &roll, &three };
+        for (int k = 0; k < 3; k++) {
+            osd_draw(f, px, show[k], 1);
+            for (int p = 0; p < OSD_W * OSD_H; p++) {
+                unsigned a = px[p] >> 24, bg = 0x80 + ((p % OSD_W) / 40 + p / OSD_W / 40) % 2 * 0x30;
+                for (int sh = 16; sh >= 0; sh -= 8)
+                    fputc((((px[p] >> sh) & 255) * a + bg * (255 - a)) / 255, pf);
+            }
+        }
+        fclose(pf);
+    }
+    char out[80];
+    FT_Set_Pixel_Sizes(f, 0, 44);
+    osd_fit(f, "A very long stream name that is far too wide for the list", out, sizeof out, 536);
+    OCHECK(text_width_f(f, out) <= 536 && strstr(out, "\xE2\x80\xA6"), "a long name shortened: %s", out);
+    free(px);
+    FT_Done_Face(f);
+    FT_Done_FreeType(lib);
+    return bad;
+}
+
 int main(void)
 {
     setvbuf(stdout, NULL, _IOLBF, 0);
@@ -895,6 +993,7 @@ int main(void)
     if (pipe2(wake_pipe, O_CLOEXEC | O_NONBLOCK))
         return 1;
     fails += test_forward();
+    fails += test_osd();
 
     setenv("PINDI_MIXER", "1", 1);
     setenv("PINDI_MIXER_SRC1", "CAM 1", 1);
