@@ -28,20 +28,27 @@ if(/(state|\.rec)$/.test(k))el.className='state'+(/ON AIR/.test(v||'')?' onair':
 if(k==='power')el.className=v==='OK'?'':'warn';});
 var c=document.getElementById('countdown');if(c&&d.rollback!=null)c.textContent=d.rollback;}).catch(function(){});}
 sync();codecs();if(document.querySelector('[data-k]'))setInterval(poll,3000);
-/* Remote buttons (HDMI-CEC): Learn waits for the next button the player receives (out<n>.cec_seq). */
+/* Remote buttons (HDMI-CEC): Learn waits for the next button the player receives (out<n>.cec_seq). Meanwhile the
+player keeps that button for it (cec-learn): it doesn't act on it or pass it to the source. */
 function cecRows(f){var x=f.querySelector('.cec-none');if(x)x.hidden=!!f.querySelector('.cec-row');}
 function cecLearn(b){var row=b.closest('.cec-row'),f=b.closest('form'),n=f.dataset.cec,lab=row.querySelector('.cec-key'),
 key=row.querySelector('input[name^=key_]'),t0=Date.now(),seq=null,old=lab.textContent;
 function busy(on){f.querySelectorAll('[data-cec-learn]').forEach(function(x){x.disabled=on;});}
-function done(t){lab.textContent=t;busy(false);}
-busy(true);(function tick(){fetch('api/status',{credentials:'same-origin'}).then(function(r){return r.ok?r.json():null})
-.then(function(d){var s=d?d['out'+n+'.cec_seq']:null,k=d?d['out'+n+'.cec_key']:'';
+function hold(on){var c=f.querySelector('input[name=csrf]');return fetch('cec-learn',{method:'POST',credentials:'same-origin',
+headers:{'Content-Type':'application/x-www-form-urlencoded'},
+body:'csrf='+encodeURIComponent(c?c.value:'')+'&n='+encodeURIComponent(n)+'&on='+(on?1:0)}).catch(function(){});}
+function done(t){lab.textContent=t;busy(false);hold(false);}
+busy(true);hold(true);(function tick(){fetch('api/status',{credentials:'same-origin'}).then(function(r){
+if(!r.ok||r.redirected||!/json/.test(r.headers.get('Content-Type')||''))throw new Error('signed out');return r.json();})
+.then(function(d){var s=d['out'+n+'.cec_seq'],k=d['out'+n+'.cec_key'];
+if(s==null){done(old);alert('The TV remote is not on for this screen yet: tick it in the settings above and save first.');return;}
 if(seq!==null&&s!==seq&&k){var dup=false;f.querySelectorAll('input[name^=key_]').forEach(function(o){
 if(o!==key&&o.value===k)dup=true;});if(dup){done(old);alert(d['out'+n+'.cec_name']+' is already mapped.');return;}
 key.value=k;done(d['out'+n+'.cec_name']);return;}
-if(seq===null)seq=s==null?'':s;var left=20-Math.floor((Date.now()-t0)/1000);
+if(seq===null)seq=s;var left=20-Math.floor((Date.now()-t0)/1000);
 if(left<=0){done(key.value?old:'Nothing received (the TV may keep that button)');return;}
-lab.textContent='Press a button on the remote… '+left;setTimeout(tick,400);}).catch(function(){done(old);});})();}
+lab.textContent='Press a button on the remote… '+left;setTimeout(tick,400);})
+.catch(function(){done(old);alert('This page is signed out (the device restarted, or the session ended): reload the page and try again.');});})();}
 document.addEventListener('click',function(e){var b=e.target.closest('[data-cec-learn],[data-cec-remove],[data-cec-add]');
 if(!b)return;var f=b.closest('form');if(b.hasAttribute('data-cec-learn'))return cecLearn(b);
 if(b.hasAttribute('data-cec-remove')){b.closest('.cec-row').remove();return cecRows(f);}

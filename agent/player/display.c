@@ -89,7 +89,7 @@ static bool prop_mutable(uint32_t obj, const char *name)
 }
 
 /* An overlay plane for o's CRTC that scans out ARGB8888, not taken by another output's overlay. */
-static void ov_discover(struct output *o, drmModePlaneRes *pr, struct ov_used *used)
+static void ov_discover(struct output *o, drmModePlaneRes *pr, struct ov_used *used, const char *what)
 {
     for (uint32_t p = 0; p < pr->count_planes && !o->ov_plane; p++) {
         drmModePlane *pl = drmModeGetPlane(drm_fd, pr->planes[p]);
@@ -107,11 +107,11 @@ static void ov_discover(struct output *o, drmModePlaneRes *pr, struct ov_used *u
     if (!o->ov_plane && o->sw) { /* drawn with the video instead (soft_scanout.c): straight alpha */
         o->ov_soft = true;
         o->ov_premult = false;
-        LOG("overlay: output %d: drawn by the player with the video", o->n);
+        LOG("%s: output %d: drawn by the player with the video", what, o->n);
         return;
     }
     if (!o->ov_plane) {
-        LOG("overlay: output %d: no free display plane for it", o->n);
+        LOG("%s: output %d: no free display plane for it", what, o->n);
         return;
     }
     used->id[used->n++] = o->ov_plane;
@@ -135,7 +135,7 @@ static void ov_discover(struct output *o, drmModePlaneRes *pr, struct ov_used *u
     uint64_t primary_z = prop_value(o->plane_id, DRM_MODE_OBJECT_PLANE, "zpos");
     o->op.zpos = prop_mutable(pl, "zpos") ? prop_id(pl, DRM_MODE_OBJECT_PLANE, "zpos") : 0;
     o->ov_zpos = primary_z + 1;
-    LOG("overlay: output %d: plane %u (%s alpha%s)", o->n, pl, o->ov_premult ? "premultiplied" : "straight",
+    LOG("%s: output %d: plane %u (%s alpha%s)", what, o->n, pl, o->ov_premult ? "premultiplied" : "straight",
         o->op.zpos ? "" : ", fixed stacking order");
 }
 
@@ -265,7 +265,15 @@ void discover_outputs(void)
         bool mix_ovl = !strcmp(cfg("PINDI_MIXER", ""), "1") && *cfg("PINDI_MIXER_OVERLAY", "") &&
                        !strcmp(ocfg(o->n, "MIXER", ""), "program");
         if ((*ocfg(o->n, "OVERLAY", "") || mix_ovl) && strcmp(ocfg(o->n, "ENABLED", "1"), "0"))
-            ov_discover(o, pr, &used_ov);
+            ov_discover(o, pr, &used_ov, "overlay");
+    }
+    /* The others: the plane shows the list of sources when the TV remote changes source (osd.c). After the
+     * overlays, which come first; an output with a mixer role shows the mixer's pictures only. */
+    for (int i = 0; i < nout; i++) {
+        struct output *o = &outs[i];
+        if (!o->ov_plane && !o->ov_soft && strcmp(ocfg(o->n, "ENABLED", "1"), "0") &&
+            !(!strcmp(cfg("PINDI_MIXER", ""), "1") && *ocfg(o->n, "MIXER", "")))
+            ov_discover(o, pr, &used_ov, "source list");
     }
 out:
     drmModeFreePlaneResources(pr);

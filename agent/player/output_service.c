@@ -265,11 +265,11 @@ void output_service(struct output *o)
     if (o->ov_plane || o->ov_soft) {
         if (o->ov_want_realloc && o->ov_scanout < 0 && o->ov_queued < 0)
             ov_realloc(o);
-        bool want = !o->on_splash && o->ov_on && !o->ov_want_realloc && !o->ov_broken &&
+        bool want = (!o->on_splash || o->osd_on) && o->ov_on && !o->ov_want_realloc && !o->ov_broken &&
                     !__atomic_load_n(&o->ov_mute, __ATOMIC_RELAXED);
         if ((want && o->ov_ready >= 0) || (!want && o->ov_scanout >= 0)) {
             pthread_mutex_unlock(&o->lock);
-            ov_commit(o, !o->on_splash);
+            ov_commit(o, !o->on_splash || o->osd_on);
             return;
         }
     }

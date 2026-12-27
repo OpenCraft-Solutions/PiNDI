@@ -60,6 +60,7 @@
 #include "../agent/player/mv_text.c"
 #include "../agent/player/ndi_lib.c"
 #include "../agent/player/ndi_out.c"
+#include "../agent/player/osd.c"
 #include "../agent/player/output.c"
 #include "../agent/player/output_power.c"
 #include "../agent/player/output_service.c"
@@ -790,6 +791,42 @@ static int test_forward(void)
     FCHECK(fwd_count == 3 && o.hold == HOLD_BLANK, "a mapped button acts here only");
     rc_receive(&o, &rc, &map, &rel);
     FCHECK(fwd_count == 3, "and so does its release");
+    unsigned seq0 = rc.seq;
+    char until[32];
+    snprintf(until, sizeof until, "%lld\n", (long long)time(NULL) + 20);
+    write_file_atomic(CTL_DIR "/out9.learn", until); /* Learn in the web interface is waiting */
+    rc_press(&o, &rc, &map, up, 2);
+    FCHECK(fwd_count == 3 && rc.seq == seq0 + 1 && rc.key == 0x01, "Learn: a button is reported, not passed on");
+    rc_receive(&o, &rc, &map, &rel);
+    rc_press(&o, &rc, &map, left, 2);
+    FCHECK(fwd_count == 3 && o.hold == HOLD_BLANK && rc.key == 0x03, "Learn: a mapped one isn't acted on");
+    rc_receive(&o, &rc, &map, &rel);
+    FCHECK(fwd_count == 3, "Learn: nor is its release passed on");
+    snprintf(until, sizeof until, "%lld\n", (long long)time(NULL) - 1);
+    write_file_atomic(CTL_DIR "/out9.learn", until);
+    FCHECK(!rc_learning(&o), "Learn: ends by itself when its time is up");
+    unlink(CTL_DIR "/out9.learn");
+    int ks = keys_open(&o); /* the web interface's remote */
+    struct sockaddr_un ka = { .sun_family = AF_UNIX, .sun_path = RUN_DIR "/out9.keys" };
+    struct stat kst;
+    int kc = socket(AF_UNIX, SOCK_DGRAM, 0);
+    FCHECK(ks >= 0 && !stat(ka.sun_path, &kst) && (kst.st_mode & 0777) == 0600, "web remote: its socket, root only");
+    sendto(kc, "44:04", 5, 0, (struct sockaddr *)&ka, sizeof ka);
+    keys_read(&o, &rc, &map, ks);
+    FCHECK(fwd_count == 4 && !strcmp(fwd_text, FWD("44:04")) && rc.key == 0x04, "web remote: a button goes on");
+    sendto(kc, "45", 2, 0, (struct sockaddr *)&ka, sizeof ka);
+    sendto(kc, "44:03", 5, 0, (struct sockaddr *)&ka, sizeof ka);
+    sendto(kc, "nonsense", 8, 0, (struct sockaddr *)&ka, sizeof ka);
+    keys_read(&o, &rc, &map, ks);
+    FCHECK(fwd_count == 5 && !strcmp(fwd_text, FWD("45")) && o.hold != HOLD_BLANK,
+           "web remote: its release, then a mapped one acts here (Blank off again)");
+    sendto(kc, "45", 2, 0, (struct sockaddr *)&ka, sizeof ka);
+    keys_read(&o, &rc, &map, ks);
+    FCHECK(fwd_count == 5, "web remote: a mapped one's release stays here");
+    close(kc);
+    close(ks);
+    unlink(ka.sun_path);
+    fwd_count = 3; /* (as the checks below expect) */
     FCHECK(!forward_cec(&o, power, 2) && !forward_cec(&o, vol, 2) && fwd_count == 3, "never power or volume");
     f.leader = &o;
     FCHECK(forward_cec(&f, up, 2) && fwd_count == 4, "from an output that shows another one's source");
@@ -818,6 +855,103 @@ static int test_forward(void)
     close(s);
     unlink(a.sun_path);
     unlink(RUN_DIR "/out9.cec");
+    return bad;
+}
+
+/* The source list (osd.c): where it rolls, and what it draws. */
+#define OCHECK(c, ...) \
+    do { if (c) printf("ok   source list: " __VA_ARGS__); else { printf("FAIL source list: " __VA_ARGS__); bad++; } \
+         putchar('\n'); } while (0)
+static void osd_rest(struct osd *s)
+{
+    for (int i = 0; i < 200 && osd_roll(s, 33); i++)
+        ;
+}
+/* The brightest red in rows y0..y1 at the middle columns. */
+static int osd_peak(const uint32_t *px, int y0, int y1)
+{
+    int m = 0;
+    for (int y = y0; y <= y1; y++)
+        for (int x = 200; x < 760; x++)
+            if ((px[y * OSD_W + x] >> 24) > 0x80 && (int)((px[y * OSD_W + x] >> 16) & 255) > m)
+                m = (px[y * OSD_W + x] >> 16) & 255;
+    return m;
+}
+static int test_osd(void)
+{
+    int bad = 0;
+    static struct rc_entry l[6];
+    static struct osd s;
+    const char *nm[] = { "Alpha", "Bravo", "Charlie", "Delta", "Echo", "Foxtrot" };
+    for (int i = 0; i < 6; i++)
+        snprintf(l[i].stream, sizeof l[i].stream, "%s", nm[i]);
+    osd_aim(&s, l[0].stream, sizeof l[0], 5, 2, 1, 1000);
+    OCHECK(s.active && s.n == 5 && !strcmp(s.names[4], "Echo") && s.target == 2 && s.pos == 1 && s.until == 6000,
+           "a new list rolls in from a step away (%g -> %g)", s.pos, s.target);
+    osd_rest(&s);
+    OCHECK(s.pos == 2, "and comes to rest on the choice");
+    osd_aim(&s, l[0].stream, sizeof l[0], 5, 3, 1, 2000);
+    OCHECK(s.target == 3 && s.pos == 2 && s.until == 7000, "next: on from where it is, 5 s more");
+    osd_rest(&s);
+    s.target = s.pos = 0;
+    osd_aim(&s, l[0].stream, sizeof l[0], 5, 4, -1, 2000);
+    OCHECK(s.target == -1, "previous from the first: up to the last (%g)", s.target);
+    osd_roll(&s, 33);
+    OCHECK(s.target == 4 && s.pos > 4 && s.pos < 5, "kept near the list (%g -> %g)", s.pos, s.target);
+    osd_aim(&s, l[0].stream, sizeof l[0], 6, 0, 1, 2000);
+    OCHECK(s.n == 6 && s.target == 0 && s.pos == -1, "another list starts again");
+    static struct osd two;
+    osd_aim(&two, l[0].stream, sizeof l[0], 2, 1, 1, 0);
+    osd_rest(&two);
+    osd_aim(&two, l[0].stream, sizeof l[0], 2, 0, 1, 0);
+    OCHECK(two.target == 2, "two sources: next always rolls down (%g)", two.target);
+
+    FT_Library lib;
+    FT_Face f = NULL;
+    FT_Init_FreeType(&lib);
+    FT_New_Face(lib, "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf", 0, &f);
+    uint32_t *px = malloc((size_t)OSD_W * OSD_H * 4);
+    static struct osd d;
+    osd_aim(&d, l[0].stream, sizeof l[0], 5, 2, 1, 0);
+    osd_rest(&d);
+    osd_draw(f, px, &d, 1);
+    int c = osd_peak(px, 250, 290), u1 = osd_peak(px, 186, 222), d1 = osd_peak(px, 314, 350);
+    int u2 = osd_peak(px, 122, 158), d2 = osd_peak(px, 378, 414);
+    OCHECK(f && c > 240 && u1 > d2 && d1 > u2 && u1 < c && u2 > 0x30 && d2 > 0x30,
+           "five names, fainter further out (%d %d %d %d %d)", u2, u1, c, d1, d2);
+    OCHECK(!px[0] && !px[OSD_W * 60 + 480] && px[OSD_W * 270 + 186] >> 24 == 0xC0, "on a panel, clear around it");
+    osd_draw(f, px, &d, 0.5);
+    OCHECK(abs((int)(px[OSD_W * 270 + 186] >> 24) - 0x60) < 4, "fading: half as solid (%02x)",
+           px[OSD_W * 270 + 186] >> 24);
+    osd_draw(f, px, &two, 1);
+    OCHECK(osd_peak(px, 186, 222) > 0x30 && osd_peak(px, 314, 350) < 0x30 && !(px[OSD_W * 345 + 480] >> 24),
+           "two sources: each once, the other above");
+    if (getenv("OSD")) { /* how it looks: at rest, rolling, with three sources, over grey */
+        FILE *pf = fopen(getenv("OSD"), "wb");
+        fprintf(pf, "P6\n%d %d\n255\n", OSD_W, OSD_H * 3);
+        static struct osd three;
+        osd_aim(&three, l[0].stream, sizeof l[0], 3, 1, 1, 0);
+        osd_rest(&three);
+        struct osd roll = d;
+        roll.pos = 2.4;
+        const struct osd *show[] = { &d, &roll, &three };
+        for (int k = 0; k < 3; k++) {
+            osd_draw(f, px, show[k], 1);
+            for (int p = 0; p < OSD_W * OSD_H; p++) {
+                unsigned a = px[p] >> 24, bg = 0x80 + ((p % OSD_W) / 40 + p / OSD_W / 40) % 2 * 0x30;
+                for (int sh = 16; sh >= 0; sh -= 8)
+                    fputc((((px[p] >> sh) & 255) * a + bg * (255 - a)) / 255, pf);
+            }
+        }
+        fclose(pf);
+    }
+    char out[80];
+    FT_Set_Pixel_Sizes(f, 0, 44);
+    osd_fit(f, "A very long stream name that is far too wide for the list", out, sizeof out, 536);
+    OCHECK(text_width_f(f, out) <= 536 && strstr(out, "\xE2\x80\xA6"), "a long name shortened: %s", out);
+    free(px);
+    FT_Done_Face(f);
+    FT_Done_FreeType(lib);
     return bad;
 }
 
@@ -859,6 +993,7 @@ int main(void)
     if (pipe2(wake_pipe, O_CLOEXEC | O_NONBLOCK))
         return 1;
     fails += test_forward();
+    fails += test_osd();
 
     setenv("PINDI_MIXER", "1", 1);
     setenv("PINDI_MIXER_SRC1", "CAM 1", 1);

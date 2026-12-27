@@ -81,9 +81,10 @@ def power_form(o, hidden):
         return ""
     off = o["power"] == "off"
     return ('<form class="power" method="post" action="display">%s<input type="hidden" name="n" value="%d">'
-            '<input type="hidden" name="on" value="%d"><button class="%s">%s</button>%s</form>' %
+            '<input type="hidden" name="on" value="%d"><button class="%s">%s</button> '
+            '<a class="button small secondary" href="remote/%d">Remote</a>%s</form>' %
             (hidden, o["n"], 1 if off else 0, "small" if off else "secondary small",
-             "Turn screen on" if off else "Turn screen off",
+             "Turn screen on" if off else "Turn screen off", o["n"],
              ' <span class="hint">Turned off: it stays off until turned on here.</span>' if off else ""))
 
 

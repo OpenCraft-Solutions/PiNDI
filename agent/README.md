@@ -245,14 +245,13 @@ app, under its own name.
   back on. An output the mixer uses keeps its signal (HDMI-CEC only). The
   endpoint manager turns the screens of many devices off and on at once, and
   so does the API (`POST /api/v1/display`).
-- **Remote control (experimental, off by default):** see
-  [The TV remote](#the-tv-remote-experimental).
+- **Remote control (off by default):** see [The TV remote](#the-tv-remote).
 - **Overlay:** see [Graphics over the video](#graphics-over-the-video-overlay).
 - **Audio:** the first two channels play at the delay you set (80 ms by
   default). If a sender's audio arrives unevenly, the delay grows automatically
   so the sound doesn't drop out.
 
-### The TV remote (experimental)
+### The TV remote
 
 With **Use the TV remote's buttons (HDMI-CEC)** ticked in an output's
 settings, the buttons of the TV's own remote can switch that output. It is
@@ -264,10 +263,14 @@ off unless ticked, per output.
    TV it is a playback device called PiNDI and that it is the source to show,
    so the TV may switch to its input.
 3. Open **Remote buttons** in the output's card and click **Add mapping**.
-   Press a button on the remote within 20 seconds. Then choose what it does:
+   Press a button on the remote within 20 seconds; while it waits, that button
+   isn't passed on to the source or acted on. Then choose what it does:
    - **Next source** / **Previous source**: step through the channel list.
      With no channel list, they go through the NDI sources on the network,
-     A–Z.
+     A–Z. While you step, the screen shows the list: the chosen source in the
+     middle, two before it above and two after it below. The list goes 5
+     seconds after the last press. It isn't shown on an output with an
+     overlay of its own or a mixer role.
    - **Show a source…**: an NDI stream name, optionally with its source IP, or
      an `rtp://` or `srt://` address.
    - **Saved source (home)**: the stream in the output's settings.
@@ -292,6 +295,20 @@ Things to know:
   CEC from getting through.
 - The last button received is shown in the card. The log (`cec:` lines) shows
   every button and what it did.
+
+#### A remote on your phone
+
+Each screen has a remote control page: **Remote** on its card, or
+`https://<device>/remote/<output>` (for example `/remote/1`). Its buttons work
+like the TV remote's: one mapped under **Remote buttons** acts on this device
+(Ch+ / Ch− to change source, say), the others go to the device the picture
+comes from (see below). The TV's own buttons (on and off, volume, mute) go to
+the TV over HDMI-CEC; volume only on TVs that take it from a player. Holding a
+button repeats it. The page works with the TV remote switched off too, for
+screens without HDMI-CEC.
+
+On a phone, *Add to Home Screen* (*Install app* on Android) opens it full
+screen, like a remote app, straight to that screen.
 
 #### Controlling the device the picture comes from
 

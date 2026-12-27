@@ -2,13 +2,14 @@
 #include "remote.h"
 #include "cec.h"
 #include "device.h"
+#include "osd.h"
 #include "output.h"
 #include "share.h"
 #include "source_switch.h"
 
 /* ------------------------------------------------------------------ remote control over HDMI-CEC
  *
- * Experimental, per output (PINDI_OUT<n>_CEC_REMOTE=1). A thread claims a playback-device address on the
+ * Per output (PINDI_OUT<n>_CEC_REMOTE=1). A thread claims a playback-device address on the
  * output's CEC device once, answers what TVs ask a playback device before they pass it the remote's buttons
  * (name, power status, menu status, active source), and runs the action each button is mapped to in
  * CEC_REMOTE_FILE, one line per mapping, tab separated:
@@ -171,6 +172,7 @@ static void rc_step(struct output *o, const struct rc_map *m, int dir)
             at = i;
     int to = at < 0 ? (dir > 0 ? 0 : n - 1) : (at + dir + n) % n;
     struct rc_entry pick = list[to];
+    osd_sources(o, list[0].stream, sizeof list[0], n, to, dir); /* the list on the screen */
     pthread_mutex_unlock(&rc_step_mu);
     rc_request(o, pick.stream, pick.ip, backup);
 }
@@ -216,6 +218,21 @@ static void rc_action(struct output *o, const struct rc_map *m, const struct rc_
     }
 }
 
+/* Learn in the web interface waits for a button: CTL_DIR/out<n>.learn holds until when (Unix time). Meanwhile a
+ * button is only reported (out<n>.cec), not acted on or passed to the source. */
+static bool rc_learning(const struct output *o)
+{
+    char path[64], buf[24] = "";
+    snprintf(path, sizeof path, CTL_DIR "/out%d.learn", o->n);
+    FILE *f = fopen(path, "r");
+    if (!f)
+        return false;
+    if (!fgets(buf, sizeof buf, f))
+        buf[0] = 0;
+    fclose(f);
+    return strtoll(buf, NULL, 10) > (long long)time(NULL);
+}
+
 /* A button: a mapped one acts once per press (a held button repeats its press until released). One without a mapping
  * goes to the source, with its repeats: holding it is up to the device there. msg: the CEC message's operation on. */
 static void rc_press(struct output *o, struct rc_state *r, const struct rc_map *m, const uint8_t *msg, int len)
@@ -226,20 +243,47 @@ static void rc_press(struct output *o, struct rc_state *r, const struct rc_map *
     r->last_ui = ui;
     r->released = false;
     r->last_ms = now;
+    bool learn = rc_learning(o);
     const struct rc_entry *e = NULL;
-    for (int i = 0; i < m->nkeys && !e; i++)
+    for (int i = 0; i < m->nkeys && !e && !learn; i++)
         if (m->keys[i].code == ui)
             e = &m->keys[i];
-    r->fwd = !e && forward_cec(o, msg, len);
+    r->fwd = !learn && !e && forward_cec(o, msg, len);
     if (repeat)
         return;
     r->seq++;
     r->key = ui;
-    LOG("cec: output %d: button 0x%02x%s%s", o->n, ui, e ? ": " : r->fwd ? ": to the source" : " (not mapped)",
+    LOG("cec: output %d: button 0x%02x%s%s", o->n, ui,
+        learn ? ": for Learn in the web interface" : e ? ": " : r->fwd ? ": to the source" : " (not mapped)",
         e ? rc_action_name(e->action) : "");
     if (e)
         rc_action(o, m, e);
     rc_publish(o, r);
+}
+
+static void rc_release(struct output *o, struct rc_state *r, const uint8_t *msg)
+{
+    r->released = true;
+    if (r->fwd)
+        forward_cec(o, msg, 1);
+    r->fwd = false;
+}
+
+bool rc_inject(struct output *o, struct rc_state *r, const struct rc_map *m, const char *text)
+{
+    unsigned op, ui;
+    int n = sscanf(text, "%2x:%2x", &op, &ui);
+    if (n == 2 && op == CEC_MSG_USER_CONTROL_PRESSED) {
+        uint8_t msg[] = { (uint8_t)op, (uint8_t)ui };
+        rc_press(o, r, m, msg, 2);
+        return true;
+    }
+    if (n == 1 && op == CEC_MSG_USER_CONTROL_RELEASED) {
+        uint8_t msg[] = { (uint8_t)op };
+        rc_release(o, r, msg);
+        return true;
+    }
+    return false;
 }
 
 /* A message for us (or broadcast) from the TV or another device. */
@@ -256,10 +300,7 @@ void rc_receive(struct output *o, struct rc_state *r, const struct rc_map *m, co
             rc_press(o, r, m, msg->msg + 1, (int)msg->len - 1);
         break;
     case CEC_MSG_USER_CONTROL_RELEASED:
-        r->released = true;
-        if (r->fwd)
-            forward_cec(o, msg->msg + 1, 1);
-        r->fwd = false;
+        rc_release(o, r, msg->msg + 1);
         break;
     case CEC_MSG_PLAY: /* some TVs send these for their play, pause and stop buttons */
     case CEC_MSG_DECK_CONTROL:

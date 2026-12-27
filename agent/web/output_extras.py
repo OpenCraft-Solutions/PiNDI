@@ -32,7 +32,7 @@ def cec_editor(o, hidden, cec_cfg, cec_srcs):
     list_id = "cec-src-%d" % n
     channels = "\n".join(c["stream"] + (" @ " + c["ip"] if c["ip"] else "") for c in cfg["channels"])
     return (
-        '<details class="cfg" id="out%d-cec"><summary>Remote buttons (experimental)</summary>'
+        '<details class="cfg" id="out%d-cec"><summary>Remote buttons</summary>'
         '<p class="status">Remote control: <span data-k="out%d.cec">%s</span></p>'
         '<form method="post" action="cec-remote" data-cec="%d">%s<input type="hidden" name="n" value="%d">'
         '<div class="cec-rows">%s</div><p class="hint cec-none"%s>No buttons mapped yet.</p>'
@@ -46,7 +46,8 @@ def cec_editor(o, hidden, cec_cfg, cec_srcs):
             n, n, esc(cec_status(n)["text"]), n, hidden, n,
             "".join(cec_row(i, k, list_id) for i, k in enumerate(cfg["keys"])),
             " hidden" if cfg["keys"] else "", esc(channels),
-            more('Add mapping waits 20 seconds for a button on the TV remote, then you choose what it does. '
+            more('Add mapping waits 20 seconds for a button on the TV remote (meanwhile that button isn&#39;t passed '
+                 'on to the source or acted on), then you choose what it does. '
                  'A button that never shows up is one the TV keeps for itself (often channel and volume). '
                  'Blank and Splash screen hold the picture back and silence the sound; press the button '
                  'again, or any source button, to get the picture back. Saved source goes back to the '
@@ -60,7 +61,7 @@ def cec_editor(o, hidden, cec_cfg, cec_srcs):
 def remote_box(o):
     """Output settings: the remote control's opt-in (off by default; saving it restarts the player)."""
     return ('<h3 class="group">Remote control</h3><label class="check"><input type="checkbox" name="cec_remote" '
-            'value="1"%s> Use the TV remote&#39;s buttons (HDMI-CEC) <span class="badge">experimental</span>'
+            'value="1"%s> Use the TV remote&#39;s buttons (HDMI-CEC)'
             '</label><label>Buttons you don&#39;t map</label><select name="cec_forward">%s</select>%s' % (
                 " checked" if o["cec_remote"] else "", options(CEC_FORWARDS, "1" if o["cec_forward"] else "0"), more(
                 'The TV passes some of its remote&#39;s buttons on, over HDMI-CEC, to the device on the input '

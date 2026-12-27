@@ -3,6 +3,8 @@
 #include "output.h"
 #include "remote.h"
 
+#include <sys/un.h>
+
 /* HDMI-CEC device of this output's port (cec0 = HDMI-A-1, cec1 = HDMI-A-2). */
 static void cec_dev(const struct output *o, char *dev, size_t n)
 {
@@ -96,6 +98,62 @@ static bool cec_configure(int fd)
     return !ioctl(fd, CEC_ADAP_S_LOG_ADDRS, &la);
 }
 
+/* The web interface's remote (/remote/<n>) sends its buttons to RUN_DIR/out<n>.keys: those of the TV remote
+ * ("44:01", "45": as if from the TV, see rc_inject) and the TV's own ("tv:41": volume up, down, mute), which go
+ * to the TV. Only root (the web interface's broker) can send to it. */
+static int keys_open(const struct output *o)
+{
+    struct sockaddr_un a = { .sun_family = AF_UNIX };
+    snprintf(a.sun_path, sizeof a.sun_path, RUN_DIR "/out%d.keys", o->n);
+    unlink(a.sun_path);
+    int s = socket(AF_UNIX, SOCK_DGRAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0);
+    if (s >= 0 && (bind(s, (struct sockaddr *)&a, sizeof a) || chmod(a.sun_path, 0600))) {
+        LOG("cec: output %d: %s: %s", o->n, a.sun_path, strerror(errno));
+        close(s);
+        s = -1;
+    }
+    return s;
+}
+
+/* A TV button (volume up 0x41, down 0x42, mute 0x43) to the TV: through our own address when the remote control
+ * owns the device, else with cec-ctl. */
+static void tv_key(struct output *o, struct rc_state *r, unsigned ui)
+{
+    static const char *names[] = { "volume-up", "volume-down", "mute" };
+    if (ui < 0x41 || ui > 0x43)
+        return;
+    if (r->fd >= 0 && r->la >= 0) {
+        uint8_t press[] = { CEC_MSG_USER_CONTROL_PRESSED, (uint8_t)ui }, release[] = { CEC_MSG_USER_CONTROL_RELEASED };
+        cec_tx_msg(r, CEC_LOG_ADDR_TV, press, sizeof press);
+        cec_tx_msg(r, CEC_LOG_ADDR_TV, release, sizeof release);
+        LOG("cec: output %d: %s to the TV", o->n, names[ui - 0x41]);
+        return;
+    }
+    if (o->cec_remote)
+        return; /* its device isn't ready: nothing else may use it */
+    char dev[32], cmd[160];
+    cec_dev(o, dev, sizeof dev);
+    snprintf(cmd, sizeof cmd, "--user-control-pressed ui-cmd=%s >/dev/null 2>&1; cec-ctl -d %s --to 0 "
+             "--user-control-released", names[ui - 0x41], dev);
+    cec_do(o, cmd, 0);
+}
+
+static void keys_read(struct output *o, struct rc_state *r, const struct rc_map *m, int ks)
+{
+    char buf[32];
+    ssize_t n;
+    while (ks >= 0 && (n = recv(ks, buf, sizeof buf - 1, 0)) > 0) {
+        buf[n] = 0;
+        unsigned ui;
+        if (sscanf(buf, "tv:%2x", &ui) == 1)
+            tv_key(o, r, ui);
+        else
+            rc_inject(o, r, m, buf);
+    }
+}
+
+/* Every output has this thread, for the web interface's remote; with the TV remote on (PINDI_OUT<n>_CEC_REMOTE=1)
+ * it also owns the output's CEC device: the TV's buttons, standby and wake. */
 static void *cec_thread(void *arg)
 {
     struct output *o = arg;
@@ -106,7 +164,16 @@ static void *cec_thread(void *arg)
     m->stamp = 1;
     char dev[32], text[160];
     cec_dev(o, dev, sizeof dev);
-    while (running) {
+    int ks = keys_open(o);
+    while (running && !o->cec_remote) { /* the web interface's remote only */
+        rc_load(o, m);
+        rc_state_set(o, &r, "the TV remote is off (the web interface's remote works)");
+        struct pollfd pfd = { .fd = ks, .events = POLLIN };
+        if (poll(&pfd, ks >= 0 ? 1 : 0, 250) > 0)
+            keys_read(o, &r, m, ks);
+        rc_publish(o, &r);
+    }
+    while (running && o->cec_remote) {
         rc_load(o, m);
         r.fd = open(dev, O_RDWR | O_NONBLOCK | O_CLOEXEC);
         uint32_t mode = CEC_MODE_INITIATOR | CEC_MODE_FOLLOWER;
@@ -119,18 +186,24 @@ static void *cec_thread(void *arg)
             if (r.fd >= 0)
                 close(r.fd);
             r.fd = -1;
-            for (int i = 0; i < 50 && running; i++)
-                usleep(100000);
+            for (int i = 0; i < 20 && running; i++) { /* the web interface's remote still works */
+                struct pollfd pfd = { .fd = ks, .events = POLLIN };
+                if (poll(&pfd, ks >= 0 ? 1 : 0, 250) > 0)
+                    keys_read(o, &r, m, ks);
+                rc_publish(o, &r);
+            }
             continue;
         }
         while (running) {
-            struct pollfd pfd = { .fd = r.fd, .events = POLLIN | POLLPRI };
-            int n = poll(&pfd, 1, 250);
+            struct pollfd pfd[2] = { { .fd = r.fd, .events = POLLIN | POLLPRI }, { .fd = ks, .events = POLLIN } };
+            int n = poll(pfd, ks >= 0 ? 2 : 1, 250);
             rc_load(o, m);
-            if (n > 0 && (pfd.revents & (POLLERR | POLLHUP | POLLNVAL)))
+            if (n > 0 && (pfd[0].revents & (POLLERR | POLLHUP | POLLNVAL)))
                 break; /* device gone */
+            if (n > 0 && (pfd[1].revents & POLLIN))
+                keys_read(o, &r, m, ks);
             struct cec_event ev;
-            while (n > 0 && (pfd.revents & POLLPRI) && !ioctl(r.fd, CEC_DQEVENT, &ev)) {
+            while (n > 0 && (pfd[0].revents & POLLPRI) && !ioctl(r.fd, CEC_DQEVENT, &ev)) {
                 if (ev.event != CEC_EVENT_STATE_CHANGE)
                     continue;
                 int la = ev.state_change.log_addr_mask ? __builtin_ctz(ev.state_change.log_addr_mask) : -1;
@@ -151,7 +224,7 @@ static void *cec_thread(void *arg)
                 }
             }
             struct cec_msg msg;
-            while (n > 0 && (pfd.revents & POLLIN)) {
+            while (n > 0 && (pfd[0].revents & POLLIN)) {
                 memset(&msg, 0, sizeof msg);
                 if (ioctl(r.fd, CEC_RECEIVE, &msg))
                     break;
@@ -174,6 +247,8 @@ static void *cec_thread(void *arg)
         r.la = -1;
         r.active = false;
     }
+    if (ks >= 0)
+        close(ks);
     free(m);
     return NULL;
 }
@@ -182,8 +257,7 @@ void cec_start(void)
 {
     for (int i = 0; i < nout; i++) {
         struct output *o = &outs[i];
-        if (o->cec_remote && !o->disabled && !o->cec_thr_started &&
-            !pthread_create(&o->cec_thr, NULL, cec_thread, o))
+        if (!o->disabled && !o->cec_thr_started && !pthread_create(&o->cec_thr, NULL, cec_thread, o))
             o->cec_thr_started = true;
     }
 }

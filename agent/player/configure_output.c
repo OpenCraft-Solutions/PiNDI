@@ -51,7 +51,7 @@ void configure_output(struct output *o)
     o->audio_s = ocfg(o->n, "AUDIO", "hdmi");
     o->standby_min = atoi(ocfg(o->n, "STANDBY_MIN", "0"));
     o->cec = !strcmp(ocfg(o->n, "CEC", "0"), "1");
-    o->cec_remote = !strcmp(ocfg(o->n, "CEC_REMOTE", "0"), "1"); /* experimental: off unless chosen */
+    o->cec_remote = !strcmp(ocfg(o->n, "CEC_REMOTE", "0"), "1"); /* off unless chosen */
     o->cec_forward = strcmp(ocfg(o->n, "CEC_FORWARD", "1"), "0") != 0;
     snprintf(o->ov_target, sizeof o->ov_target, "%s", ocfg(o->n, "OVERLAY", ""));
     snprintf(o->ov_ip, sizeof o->ov_ip, "%s", ocfg(o->n, "OVERLAY_SOURCE_IP", ""));
