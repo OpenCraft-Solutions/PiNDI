@@ -60,6 +60,46 @@ def advertised_name():
     return ("PiNDI " + device_name())[:24]
 
 
+def bt_hardware():
+    """Is a Bluetooth adapter there now?"""
+    try:
+        return any(n.startswith("hci") for n in os.listdir("/sys/class/bluetooth"))
+    except OSError:
+        return False
+
+
+def bt_blocked():
+    """Is Bluetooth switched off with rfkill (soft or hard)?"""
+    try:
+        names = os.listdir("/sys/class/rfkill")
+    except OSError:
+        return False
+    for n in names:
+        d = "/sys/class/rfkill/" + n
+        try:
+            if open(d + "/type").read().strip() == "bluetooth" and "1" in (open(d + "/soft").read().strip(),
+                                                                          open(d + "/hard").read().strip()):
+                return True
+        except OSError:
+            pass
+    return False
+
+
+OFF_TEXT = "Bluetooth is off on this device (it switches on at the next reboot)"
+BLOCKED_TEXT = "Bluetooth is blocked (rfkill): the remote unblocks it when it starts again"
+
+
+def error_text(e, blocked=None):
+    """What the status says when the remote stopped on e (BlueZ not running, no adapter, Bluetooth blocked...)."""
+    text = str(e).split("\n")[0][:200]
+    if isinstance(e, OSError) or ("org.bluez" in text and any(
+            w in text for w in ("ServiceUnknown", "not provided", "TimedOut", "NoReply"))):
+        return OFF_TEXT
+    if "org.bluez.Error" in text and (bt_blocked() if blocked is None else blocked):
+        return BLOCKED_TEXT
+    return text
+
+
 def say(state, text, **more):
     os.makedirs(BT_DIR, exist_ok=True)
     lines = ["state=" + state, "text=" + text.replace("\n", " "), "t=%d" % time.time()]
@@ -73,13 +113,14 @@ def bt_main():
         say("off", "Off: no input sends its buttons to a Bluetooth remote")
         while True:  # nothing to do until the settings change (the broker restarts this service then)
             time.sleep(3600)
+    if not bt_hardware():  # BlueZ doesn't start without one: asking it would wait 25 s for nothing
+        say("error", OFF_TEXT)
+        time.sleep(10)
+        return 1
     try:
         return Remote(slot, settings.get("REMOTE_DEVICE") or "android").run()
     except Exception as e:  # noqa: BLE001 (BlueZ not running, no adapter, ...: systemd starts this again)
-        text = str(e).split("\n")[0][:200]
-        if isinstance(e, OSError) or ("org.bluez" in text and ("ServiceUnknown" in text or "not provided" in text)):
-            text = "Bluetooth is off on this device (it switches on at the next reboot)"
-        say("error", text)
+        say("error", error_text(e))
         log("bt-remote: %s" % (str(e).split("\n")[0][:200]))
         time.sleep(10)
         return 1

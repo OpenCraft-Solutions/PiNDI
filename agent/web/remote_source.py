@@ -6,7 +6,7 @@ import socket
 
 from .boot_config import boot_config_text, write_boot_config
 from .bt_hid import DEVICE_TYPES, TEST_KEYS
-from .bt_remote import BT_STATUS, bt_command, bt_input
+from .bt_remote import BT_STATUS, bt_command, bt_hardware, bt_input
 from .capture import stable_path
 from .config import CONFIG_TXT, RUN_DIR
 from .env import read_env
@@ -98,14 +98,6 @@ def remote_source(form, slot, conf):
 def bt_status():
     """pindi-bt-remote's state: {"state", "text", "paired", ...}."""
     return read_kv(BT_STATUS)
-
-
-def bt_hardware():
-    """Is a Bluetooth adapter there now?"""
-    try:
-        return any(n.startswith("hci") for n in os.listdir("/sys/class/bluetooth"))
-    except OSError:
-        return False
 
 
 def remote_panel(i, slot, hidden):
