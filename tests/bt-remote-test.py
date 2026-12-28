@@ -127,6 +127,44 @@ check("no Bluetooth adapter: off until the next reboot, without asking BlueZ",
       code == 1 and not started and "state=error" in said and "text=" + off in said)
 btr.bt_input, btr.bt_hardware, btr.time, btr.Remote, btr.BT_DIR, btr.BT_STATUS = saved
 shutil.rmtree(tmp_st, ignore_errors=True)
+# An adapter Linux sees but BlueZ doesn't list (its firmware is missing, as with a Realtek USB adapter on a PC).
+saved = btr.Bus, btr.Remote.find_adapter, btr.bt_hardware, btr.time, btr.BT_DIR, btr.BT_STATUS
+btr.Bus = lambda address=None: None
+btr.Remote.find_adapter = lambda self: None
+btr.bt_hardware = lambda: True
+btr.time = types.SimpleNamespace(sleep=lambda s: None, time=time.time, monotonic=time.monotonic)
+tmp_st = tempfile.mkdtemp()
+btr.BT_DIR, btr.BT_STATUS = tmp_st, tmp_st + "/status"
+code = btr.Remote(1, "android").run()
+check("an adapter BlueZ can't use: its firmware may be missing",
+      code == 1 and "text=" + btr.BROKEN_TEXT in open(btr.BT_STATUS).read())
+btr.Bus, btr.Remote.find_adapter, btr.bt_hardware, btr.time, btr.BT_DIR, btr.BT_STATUS = saved
+shutil.rmtree(tmp_st, ignore_errors=True)
+
+# Choosing the Bluetooth remote on a PC without the rfkill tool: Bluetooth on, and the remote started again.
+import web.remote_source as rs  # noqa: E402
+
+ran = []
+saved = rs.bt_input, rs.bt_enabled, rs.set_bt_overlay, rs.run, rs.shutil, rs.log
+rs.bt_input = lambda env=None: (1, {})
+rs.bt_enabled = lambda: False
+rs.set_bt_overlay = lambda on: False
+rs.run = lambda *cmd, input=None: ran.append(cmd) or types.SimpleNamespace(returncode=0, stdout="", stderr="")
+rs.shutil = types.SimpleNamespace(which=lambda name: None)
+rs.log = lambda text: None
+try:
+    rs.apply_bluetooth()
+    failed = ""
+except Exception as e:  # noqa: BLE001
+    failed = repr(e)
+check("no rfkill tool: Bluetooth is switched on and the remote restarted",
+      not failed and not any(c[0] == "rfkill" for c in ran) and
+      ("systemctl", "restart", "pindi-bt-remote.service") in ran and
+      any(c[:3] == ("systemctl", "enable", "--now") for c in ran))
+rs.bt_input, rs.bt_enabled, rs.set_bt_overlay, rs.run, rs.shutil, rs.log = saved
+install = open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "agent", "install.sh")).read()
+check("the installer adds rfkill, and USB Bluetooth firmware on a PC",
+      'OPTIONAL_PACKAGES+=("rfkill")' in install and "firmware-realtek" in install)
 unit = open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "agent", "pindi-bt-remote.service")).read()
 check("the service unblocks Bluetooth before each start, outside its sandbox",
       "\nExecStartPre=+-/usr/sbin/rfkill unblock bluetooth\n" in unit)

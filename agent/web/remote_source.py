@@ -2,11 +2,12 @@
 (PINDI_IN<n>_REMOTE: a Bluetooth remote, or a USB-CEC adapter), its pairing, and buttons to try it with."""
 import os
 import re
+import shutil
 import socket
 
 from .boot_config import boot_config_text, write_boot_config
 from .bt_hid import DEVICE_TYPES, TEST_KEYS
-from .bt_remote import BT_STATUS, bt_command, bt_hardware, bt_input
+from .bt_remote import BT_STATUS, OFF_TEXT, bt_command, bt_hardware, bt_input
 from .capture import stable_path
 from .config import CONFIG_TXT, RUN_DIR
 from .env import read_env
@@ -108,7 +109,7 @@ def remote_panel(i, slot, hidden):
     if i["remote"] == "bluetooth":
         st = bt_status()
         state = st.get("state", "")
-        text = st.get("text") or ("Bluetooth switches on at the next reboot" if not bt_hardware() else "Starting")
+        text = st.get("text") or (OFF_TEXT if not bt_hardware() else "Starting")
         cls = " ok" if state == "connected" else " warn" if state in ("error", "pairing", "") else ""
         pair = ('<form class="inline" method="post" action="bt/pair">%s<button class="small">Pair</button></form>'
                 % hidden if state not in ("error", "off") else "")
@@ -154,7 +155,8 @@ def apply_bluetooth():
         if want:
             run("systemctl", "unmask", *units)
             run("systemctl", "enable", "--now", *units)
-            run("rfkill", "unblock", "bluetooth")
+            if shutil.which("rfkill"):  # not on every PC (pindi-bt-remote.service unblocks it too)
+                run("rfkill", "unblock", "bluetooth")
         else:
             run("systemctl", "disable", "--now", *units)
             run("systemctl", "mask", *units)
@@ -169,7 +171,7 @@ def act_bt_pair(form):
         return ("err", "No input sends its buttons to a Bluetooth remote.")
     if not bt_command("pair"):
         return ("err", "The Bluetooth remote isn't running yet%s." % (
-            ": it switches on at the next reboot" if not bt_hardware() else ""))
+            " (%s)" % OFF_TEXT if not bt_hardware() else ""))
     return ("ok", "Pairing for 2 minutes: on the device, open its Bluetooth settings (Fire TV: Settings, Controllers "
                   "& Bluetooth Devices, Other Bluetooth Devices) and choose %s." % (
                       bt_status().get("name") or "PiNDI"))

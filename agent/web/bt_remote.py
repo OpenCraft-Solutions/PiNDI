@@ -22,7 +22,7 @@ from .dbus_lite import Bus, DBusError, Variant
 from .env import read_env
 from .hostname import device_name
 from .inputs import configured_inputs
-from .util import log, write_atomic
+from .util import IS_PI, log, write_atomic
 
 BT_DIR = "/run/pindi-bt"
 BT_SOCKET = BT_DIR + "/remote.sock"
@@ -85,7 +85,11 @@ def bt_blocked():
     return False
 
 
-OFF_TEXT = "Bluetooth is off on this device (it switches on at the next reboot)"
+# No adapter: a Pi's own switches on at the boot after an input chose the remote; a PC needs one plugged in.
+OFF_TEXT = ("Bluetooth is off on this device (it switches on at the next reboot)" if IS_PI else
+            "No Bluetooth adapter found: plug in a USB Bluetooth adapter")
+BROKEN_TEXT = ("The Bluetooth adapter isn't working: its firmware may be missing (update or install PiNDI while "
+               "the device has internet access, then reboot)")
 BLOCKED_TEXT = "Bluetooth is blocked (rfkill): the remote unblocks it when it starts again"
 
 
@@ -138,7 +142,7 @@ class Remote:
         self.bus = Bus(self.address)
         self.adapter_path = self.find_adapter()
         if not self.adapter_path:
-            say("error", "No Bluetooth adapter found (it switches on at the next reboot, or this device has none)")
+            say("error", BROKEN_TEXT if bt_hardware() else OFF_TEXT)
             time.sleep(10)
             return 1
         self.set_adapter("Powered", Variant("b", True))
