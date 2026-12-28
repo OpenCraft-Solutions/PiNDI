@@ -94,6 +94,43 @@ check("a message reads back as written", got is not None and got[1] == len(msg) 
 check("an incomplete message waits for the rest", decode(msg[:-1]) is None and decode(msg[:10]) is None)
 check("empty arrays still pad to their elements", decode(encode(1, 1, {}, "a(yy)", ([],)))[0]["args"] == [[]])
 
+# ---------------------------------------------------------------- what pindi-bt-remote says when it can't start
+import types  # noqa: E402
+
+import web.bt_remote as btr  # noqa: E402
+
+off, blocked = btr.OFF_TEXT, btr.BLOCKED_TEXT
+# A Pi at the boot after Bluetooth was switched on: no adapter, so BlueZ doesn't start, and D-Bus waits for it.
+check("BlueZ not there (it timed out): off until the next reboot", btr.error_text(DBusError(
+    "org.freedesktop.DBus.Error.TimedOut", "Failed to activate service 'org.bluez': timed out "
+    "(service_start_timeout=25000ms)"), False) == off)
+check("BlueZ unknown: off until the next reboot", btr.error_text(DBusError(
+    "org.freedesktop.DBus.Error.ServiceUnknown", "The name org.bluez was not provided by any .service files"),
+    False) == off)
+check("no system bus: off until the next reboot", btr.error_text(FileNotFoundError(2, "No such file"), False) == off)
+# The boot after: Raspberry Pi OS blocks the new radio (rfkill) and BlueZ can't power it on.
+check("BlueZ fails and Bluetooth is blocked: says so", btr.error_text(DBusError("org.bluez.Error.Failed", "Failed"),
+                                                                       True) == blocked)
+check("BlueZ fails otherwise: its own words", btr.error_text(DBusError("org.bluez.Error.Failed", "Failed"),
+                                                              False) == "org.bluez.Error.Failed: Failed")
+saved = btr.bt_input, btr.bt_hardware, btr.time, btr.Remote, btr.BT_DIR, btr.BT_STATUS
+started = []
+tmp_st = tempfile.mkdtemp()
+btr.bt_input = lambda env=None: (1, {})
+btr.bt_hardware = lambda: False
+btr.time = types.SimpleNamespace(sleep=lambda s: None, time=time.time, monotonic=time.monotonic)
+btr.Remote = lambda *a, **k: started.append(a)
+btr.BT_DIR, btr.BT_STATUS = tmp_st, tmp_st + "/status"
+code = btr.bt_main()
+said = open(btr.BT_STATUS).read()
+check("no Bluetooth adapter: off until the next reboot, without asking BlueZ",
+      code == 1 and not started and "state=error" in said and "text=" + off in said)
+btr.bt_input, btr.bt_hardware, btr.time, btr.Remote, btr.BT_DIR, btr.BT_STATUS = saved
+shutil.rmtree(tmp_st, ignore_errors=True)
+unit = open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "agent", "pindi-bt-remote.service")).read()
+check("the service unblocks Bluetooth before each start, outside its sandbox",
+      "\nExecStartPre=+-/usr/sbin/rfkill unblock bluetooth\n" in unit)
+
 # ---------------------------------------------------------------- pindi-bt-remote with a stand-in for BlueZ
 if not shutil.which("dbus-daemon"):
     print("skip bt-remote: no dbus-daemon (package dbus-daemon) for the BlueZ stand-in")

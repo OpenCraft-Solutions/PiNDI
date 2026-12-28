@@ -2,13 +2,16 @@
 Description=PiNDI Bluetooth remote (the TVs' remote buttons, as a Bluetooth keyboard and media remote)
 # Only does something when an input sends its buttons to a Bluetooth remote (PINDI_IN<n>_REMOTE=bluetooth): it
 # sleeps otherwise, and the web interface restarts it when that changes. Root: BlueZ takes a GATT application and
-# a pairing agent from root only.
+# a pairing agent from root only. Before each start, Bluetooth is unblocked (rfkill): Raspberry Pi OS blocks a radio
+# it sees for the first time, as the Pi's Bluetooth is at the boot after the web interface switched it on, and
+# systemd-rfkill then keeps that block at every boot. "+": outside the sandbox below; "-": no rfkill, no matter.
 After=bluetooth.service pindi-sender.service
 Wants=bluetooth.service
 StartLimitIntervalSec=0
 
 [Service]
 Type=simple
+ExecStartPre=+-/usr/sbin/rfkill unblock bluetooth
 ExecStart=/usr/bin/python3 /usr/local/lib/pindi/pindi-web.py --bt-remote
 SyslogIdentifier=pindi-bt-remote
 RuntimeDirectory=pindi-bt
