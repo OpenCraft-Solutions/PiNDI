@@ -322,7 +322,11 @@ ways:
   as a Bluetooth keyboard and media remote, the standard kind Android TV,
   Google TV, Fire TV, Apple TV and computers take without installing
   anything. It uses the Pi's own Bluetooth (a PC needs a Bluetooth adapter).
-  One input per PiNDI.
+  One input per PiNDI. Many USB adapters need firmware from Debian's
+  `non-free-firmware` section: the installer adds it on a PC (Realtek, Intel
+  and Qualcomm Atheros adapters) when the PC has internet access. An adapter
+  plugged in before its firmware was installed needs unplugging and plugging
+  in again (or a reboot).
 - **Through a Pulse-Eight USB-CEC adapter**, for devices that obey HDMI-CEC:
   capturing the picture doesn't give PiNDI the device's HDMI-CEC line, so the
   HDMI cable goes through the adapter on its way to the capture card, and the

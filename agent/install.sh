@@ -164,6 +164,20 @@ OPTIONAL_WHY+=("the TVs' remotes can't control a captured device (USB-CEC adapte
 # interface talks to it over D-Bus itself, so an update without internet access needs nothing more).
 OPTIONAL_PACKAGES+=("bluez")
 OPTIONAL_WHY+=("the TVs' remotes can't control a captured device as a Bluetooth remote")
+# rfkill: pindi-bt-remote unblocks Bluetooth before it starts (Raspberry Pi OS blocks a radio it sees for the first
+# time, and a PC's own settings may have blocked it). Raspberry Pi OS has it; Debian on a PC may not.
+OPTIONAL_PACKAGES+=("rfkill")
+OPTIONAL_WHY+=("Bluetooth stays off if something blocked it (rfkill)")
+# A PC's Bluetooth is often a USB adapter whose chip needs firmware from Debian's non-free-firmware section (a Pi's
+# own Bluetooth firmware comes with Raspberry Pi OS): Realtek (the most common USB adapters, e.g. RTL8761B),
+# Intel (in the Wi-Fi package: Intel's Bluetooth comes on its Wi-Fi cards) and Qualcomm Atheros. Without it the
+# adapter shows up, but BlueZ can't use it.
+if [ "$PI" -eq 0 ]; then
+    for p in firmware-realtek firmware-iwlwifi firmware-atheros; do
+        OPTIONAL_PACKAGES+=("$p")
+        OPTIONAL_WHY+=("some Bluetooth adapters don't work (their firmware, $p, is in Debian's non-free-firmware section)")
+    done
+fi
 # Recording to a USB drive: its file system is checked (and repaired) before it is mounted.
 OPTIONAL_PACKAGES+=("exfatprogs" "dosfstools")
 OPTIONAL_WHY+=("exFAT recording drives are not checked before use" "FAT32 recording drives are not checked before use")
