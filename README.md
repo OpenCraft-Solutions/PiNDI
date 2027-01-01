@@ -10,3 +10,4 @@ Raspberry Pi NDI display decoders and encoders, and the tools to run a fleet of 
 
 Each component has its own `VERSION` file and is released on its own, tagged
 `<component>-v<version>` (for example `agent-v1.2.0`).
+Releases are made with GitHub Actions: see [docs/releasing.md](docs/releasing.md).

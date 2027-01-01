@@ -1,0 +1,133 @@
+# Publishes a release, started by hand (Actions -> Release -> Run workflow). See docs/releasing.md.
+# Who can publish is set by the "release" environment (Settings -> Environments): its required reviewer has to
+# approve, it only takes runs of main, and only its jobs can read the signing key. RELEASERS below stops anyone
+# else's run at the start.
+name: Release
+
+on:
+  workflow_dispatch:
+    inputs:
+      component:
+        description: What to release, at the version in its VERSION file
+        type: choice
+        options: [agent, endpoint-manager]
+        required: true
+      dry_run:
+        description: Try it out (build, sign and check, but publish nothing)
+        type: boolean
+        default: false
+
+run-name: Release ${{ inputs.component }}${{ inputs.dry_run && ' (dry run)' || '' }}
+
+permissions: {}
+
+concurrency:
+  group: release
+
+env:
+  RELEASERS: '["DHemken97"]'
+  COMPONENT: ${{ inputs.component }}
+
+jobs:
+  check:
+    name: Check
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      tag: ${{ steps.version.outputs.tag }}
+    steps:
+      - name: Who and where from
+        env:
+          ALLOWED: ${{ contains(fromJSON(env.RELEASERS), github.actor) && contains(fromJSON(env.RELEASERS), github.triggering_actor) }}
+        run: |
+          [ "$ALLOWED" = true ] || { echo "::error::$GITHUB_TRIGGERING_ACTOR may not publish releases."; exit 1; }
+          [ "$GITHUB_REF" = refs/heads/main ] || { echo "::error::Releases are made from main, not $GITHUB_REF."; exit 1; }
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0 # with the tags
+      - name: Version, tag and release notes
+        id: version
+        run: python3 .github/release-check.py "$COMPONENT" ${{ inputs.dry_run && '--dry-run' || '' }} >> "$GITHUB_OUTPUT"
+
+  test:
+    name: Test
+    needs: check
+    permissions:
+      contents: read
+    uses: ./.github/workflows/tests.yml
+
+  publish:
+    name: ${{ inputs.dry_run && 'Build and sign' || 'Publish' }}
+    needs: [check, test]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    environment: release # waits for approval
+    permissions:
+      contents: write
+    env:
+      VERSION: ${{ needs.check.outputs.version }}
+      TAG: ${{ needs.check.outputs.tag }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Build and sign the update package
+        if: inputs.component == 'agent'
+        env:
+          SIGNING_KEY: ${{ secrets.PINDI_UPDATE_SIGNING_KEY }}
+        run: |
+          [ -n "$SIGNING_KEY" ] || { echo "::error::The release environment has no PINDI_UPDATE_SIGNING_KEY secret."; exit 1; }
+          export PINDI_SIGNING_KEY="$RUNNER_TEMP/signing-key.pem"
+          trap 'rm -f "$PINDI_SIGNING_KEY"' EXIT
+          (umask 077 && printf '%s\n' "$SIGNING_KEY" > "$PINDI_SIGNING_KEY")
+          unset SIGNING_KEY
+          bash agent/make-update.sh
+          mkdir dist && mv "agent/pindi-update-$VERSION.tar.gz" dist/
+      - name: Check the package as a device does
+        if: inputs.component == 'agent'
+        run: |
+          tar xzf "dist/pindi-update-$VERSION.tar.gz" -C "$RUNNER_TEMP"
+          cd "$RUNNER_TEMP/pindi-$VERSION"
+          openssl pkeyutl -verify -pubin -inkey "$GITHUB_WORKSPACE/agent/update-key.pub" -rawin \
+            -in SHA256SUMS -sigfile SHA256SUMS.sig
+          sha256sum --check --strict --quiet SHA256SUMS
+      - name: Build the manager's ZIP
+        if: inputs.component == 'endpoint-manager'
+        run: | # with agent/, which the manager installs on new Pis
+          mkdir dist
+          git archive --format=zip --prefix="pindi-endpoint-manager-$VERSION/" \
+            -o "dist/pindi-endpoint-manager-$VERSION.zip" HEAD LICENSE README.md endpoint-manager agent
+          unzip -tq "dist/pindi-endpoint-manager-$VERSION.zip"
+      - name: Release notes
+        run: |
+          python3 .github/release-notes.py "$COMPONENT" dist/* > "$RUNNER_TEMP/notes.md"
+          cat "$RUNNER_TEMP/notes.md" >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: inputs.dry_run
+        with:
+          name: dry-run-${{ needs.check.outputs.tag }}
+          path: dist/
+          retention-days: 3
+      - name: Publish
+        if: ${{ !inputs.dry_run }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          # Only a finished agent release is the repository's "Latest".
+          case "$COMPONENT $VERSION" in
+            *-rc*) kind=(--prerelease --latest=false) ;;
+            agent*) kind=(--latest) ;;
+            *) kind=(--latest=false) ;;
+          esac
+          name="PiNDI ${COMPONENT//-/ } $VERSION"
+          gh release create "$TAG" dist/* --target "$GITHUB_SHA" --title "$name" \
+            --notes-file "$RUNNER_TEMP/notes.md" "${kind[@]}"
+          # What is on the release is what was built.
+          mkdir "$RUNNER_TEMP/published"
+          gh release download "$TAG" -D "$RUNNER_TEMP/published"
+          diff -r dist "$RUNNER_TEMP/published"
