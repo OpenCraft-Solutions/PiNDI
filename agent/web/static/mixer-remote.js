@@ -11,7 +11,7 @@ var desk = byId('mc-desk'), banks = byId('mc-banks'), fns = byId('mc-fns'), tap 
   off = byId('mc-off'), full = byId('mc-full'), root = document.documentElement;
 var GAP = 8, KEY_W = 60, KEY_H = 48; /* the smallest key (px) for two buses */
 var FNS = [['cut', 'CUT'], ['auto', 'AUTO'], ['overlay', 'OVERLAY'], ['blank', 'BLANK'], ['freeze', 'FREEZE']];
-var state = JSON.parse(mc.dataset.state), target = 'preview', built = '', error = '', lost = false;
+var state = JSON.parse(mc.dataset.state), target = 'preview', built = '', error = '', lost = false, hold = false;
 var queue = Promise.resolve(), pending = 0, sent = 0;
 
 function clamp(v, lo, hi) { return Math.max(lo, Math.min(hi, v)); }
@@ -88,7 +88,13 @@ function tapTo(bus) {
 function layout() {
   desk.hidden = !state.on;
   off.hidden = !!state.on;
-  if (!state.on) { tap.hidden = true; built = ''; return; }
+  if (!state.on) { /* without its keys: their sources may be gone */
+    tap.hidden = true;
+    built = '';
+    banks.replaceChildren();
+    fns.replaceChildren();
+    return;
+  }
   var w = desk.clientWidth, h = desk.clientHeight, n = state.sources.length;
   if (!w || !h) return;
   var list = FNS.filter(function (f) { return f[0] !== 'overlay' || state.overlay_stream; }), extra = list.length - 2;
@@ -138,7 +144,8 @@ function show(d) {
     b.classList.toggle('pvw', pvw);
     b.classList.toggle('bad', s.state !== 'live');
     b.lastChild.textContent = s.state === 'live' ? '' : s.state;
-    b.setAttribute('aria-label', s.label + (pgm ? ', on program' : '') + (pvw ? ', on preview' : '') +
+    b.setAttribute('aria-label', (bus ? bus[0].toUpperCase() + bus.slice(1) + ': ' : '') + s.label +
+      (pgm ? ', on program' : '') + (pvw ? ', on preview' : '') +
       (s.state === 'live' ? '' : ', ' + s.state));
   });
   fns.querySelectorAll('.mc-fn').forEach(function (b) {
@@ -162,20 +169,26 @@ function get(path, opts) {
 }
 
 function send(p) {
-  if (lost) return; /* not queued up to go on air later */
+  if (lost || hold) return; /* not queued up to go on air later */
   if (navigator.vibrate) navigator.vibrate(8);
   pending++;
   sent++;
   queue = queue.then(function () {
-    if (lost) return null;
+    if (lost || hold) return null;
     var body = new URLSearchParams(p);
     body.set('csrf', mc.dataset.csrf);
     return get('mixer/set', {method: 'POST', body: body}).then(function (r) {
       if (!r) return;
       error = r.ok ? '' : r.data.error || 'Not done';
+      /* Refused (a source removed meanwhile): the presses after it, a CUT say, were meant for what it would have
+      done. They are dropped, and none is taken until the state has been fetched. */
+      hold = !r.ok;
       if (r.ok) show(r.data); else say();
     });
-  }).catch(function () { lost = true; say(); }).then(function () { pending--; });
+  }).catch(function () { lost = true; say(); }).then(function () {
+    pending--;
+    if (hold) poll();
+  });
 }
 
 var polling = false;
@@ -186,8 +199,9 @@ function poll() {
   get('mixer/state', {}).then(function (r) {
     if (!r) return;
     if (!r.ok) throw new Error('state');
-    lost = false;
-    if (before === sent) show(r.data); else say(); /* (older than a press made meanwhile) */
+    if (before !== sent) return; /* older than a press made meanwhile, and than how that went */
+    lost = hold = false;
+    show(r.data);
   }).catch(function () { lost = true; say(); }).then(function () { polling = false; });
 }
 

@@ -49,7 +49,8 @@ def app_head(title, short, page, css):
             "<meta name=apple-mobile-web-app-capable content=yes>"
             "<meta name=apple-mobile-web-app-status-bar-style content=black-translucent>"
             "<meta name=apple-mobile-web-app-title content='%s'>"
-            "<link rel=manifest href='remote/%s.webmanifest'><link rel=icon href=favicon.svg type='image/svg+xml'>"
+            "<link rel=manifest crossorigin=use-credentials href='remote/%s.webmanifest'>"
+            "<link rel=icon href=favicon.svg type='image/svg+xml'>"
             "<link rel=apple-touch-icon href=favicon.svg>"
             "<title>%s</title><link rel=stylesheet href=%s></head>") % (
         esc(prefix()), esc(short), page, esc(title), css)
