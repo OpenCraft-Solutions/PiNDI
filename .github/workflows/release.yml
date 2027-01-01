@@ -72,6 +72,11 @@ jobs:
       VERSION: ${{ needs.check.outputs.version }}
       TAG: ${{ needs.check.outputs.tag }}
     steps:
+      - name: Who from # again: "Re-run failed jobs" runs this job without the check job
+        env:
+          ALLOWED: ${{ contains(fromJSON(env.RELEASERS), github.actor) && contains(fromJSON(env.RELEASERS), github.triggering_actor) }}
+        run: |
+          [ "$ALLOWED" = true ] || { echo "::error::$GITHUB_TRIGGERING_ACTOR may not publish releases."; exit 1; }
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
