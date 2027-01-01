@@ -21,12 +21,14 @@ from .inputs import configured_inputs
 from .logs import diagnostics_text, logs_page
 from .mixer import mixer_state
 from .mixer_page import mixer_page
+from .mixer_remote import mixer_remote_manifest, mixer_remote_page
 from .remote_page import remote_manifest, remote_page, remote_state
 from .network import live_network
 from .outputs import outputs
 from .pages import LOGIN_NEXT, login_page, manifest, page, set_prefix
 from .recording import recording
-from .static import CSS, FAVICON, JS, MIXER_JS, REMOTE_CSS, REMOTE_JS
+from .static import (CSS, FAVICON, JS, MIXER_JS, MIXER_REMOTE_CSS, MIXER_REMOTE_JS, REMOTE_CSS,
+                     REMOTE_JS)
 from .traffic import TRAFFIC
 from .update import os_update_page, UPDATE_LOG, UPDATE_MAX, update_page, update_state
 from .util import read_kv, read_text, SERIAL
@@ -158,6 +160,12 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return self.send(200, REMOTE_CSS, "text/css")
         if path == "/remote.js":
             return self.send(200, REMOTE_JS, "application/javascript")
+        if path == "/mixer-remote.css":
+            return self.send(200, MIXER_REMOTE_CSS, "text/css")
+        if path == "/mixer-remote.js":
+            return self.send(200, MIXER_REMOTE_JS, "application/javascript")
+        if path == "/remote/mixer.webmanifest":
+            return self.send(200, mixer_remote_manifest(), "application/manifest+json")
         m = re.match(r"^/remote/(\d)\.webmanifest$", path)  # (fetched without the session cookie)
         if m:
             return self.send(200, remote_manifest(int(m.group(1))), "application/manifest+json")
@@ -192,6 +200,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return self.send(200, mixer_page(s))
         if path == "/mixer/state":
             return self.send(200, json.dumps(mixer_state()), "application/json")
+        if path == "/remote/mixer":
+            return self.send(200, mixer_remote_page(s))
         m = re.match(r"^/remote/(\d)$", path)
         if m:
             return self.send(200, remote_page(int(m.group(1)), s))

@@ -441,6 +441,19 @@ while a camera is moved; press it again to go live. A cut, AUTO or BLANK ends
 it. Several
 browsers can control the mixer at once, and each follows what the others do.
 
+**On a phone or tablet**, open **Phone console**, or go to
+`https://<device>/remote/mixer`: a full-screen control surface like a
+hardware switcher's, with a program bus above a preview bus, the source on air
+lit red and the preview green, and CUT, AUTO and the function keys below or
+to the right. The keys are sized for the number of sources and the size and
+orientation of the screen. Where two buses would make them too small to hit,
+there is one: **PVW / PGM** at the top
+chooses where a tapped source goes: to preview, or straight on air. The
+overlay's button is there only when an overlay is set up. The keys turn grey
+when the device stops answering, as what they show may be out of date. *Add to
+Home Screen* opens it like an app, as with the
+[TV remote](#a-remote-on-your-phone).
+
 - **Cuts are instant.** The program and preview sources are both received in
   full all the time, so a cut swaps them without connecting to anything (one
   frame). Changing the preview connects to the new source, which takes a

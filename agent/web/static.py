@@ -17,4 +17,6 @@ MIXER_JS = _read("mixer.js")
 # The remote control page (/remote/<n>): its own look and script, full screen on a phone.
 REMOTE_CSS = _read("remote.css")
 REMOTE_JS = _read("remote.js")
+MIXER_REMOTE_CSS = _read("mixer-remote.css")
+MIXER_REMOTE_JS = _read("mixer-remote.js")
 FAVICON = _read("favicon.svg")

@@ -121,11 +121,16 @@ for _ in range(120):  # the broker makes the certificate first
         time.sleep(0.5)
 for path, kind in (("/style.css", "text/css"), ("/app.js", "application/javascript"),
                    ("/mixer.js", "application/javascript"), ("/favicon.svg", "image/svg+xml"),
+                   ("/mixer-remote.js", "application/javascript"), ("/mixer-remote.css", "text/css"),
+                   ("/remote/mixer.webmanifest", "application/manifest+json"),
                    ("/manifest.webmanifest", "application/manifest+json")):
     st, h, body = req("GET", path)
     expect("%s: %d %s" % (path, st, h.get("content-type")), st == 200 and h.get("content-type", "").startswith(kind) and body)
 st, h, _ = req("GET", "/")
 expect("/ before signing in goes to /login", st in (302, 303) and h.get("location", "").endswith("/login"))
+st, h, _ = req("GET", "/remote/mixer")
+expect("/remote/mixer before signing in returns there after", st in (302, 303) and
+       h.get("location", "").endswith("/login?next=/remote/mixer"))
 st, _, _ = req("GET", "/api/v1/status")
 expect("the API without a token: 401", st == 401)
 st, _, body = req("POST", "/login", {"user": "admin", "password": "wrong"})
@@ -133,7 +138,7 @@ expect("a wrong password: 401", st == 401 and "Wrong user or password" in body)
 st, h, _ = req("POST", "/login", {"user": "admin", "password": "Test-pass-1"})
 expect("signing in", st in (302, 303) and "pindi_session" in cookie)
 
-for path in ("/", "/mixer", "/logs", "/os-update", "/update", "/diagnostics"):
+for path in ("/", "/mixer", "/remote/mixer", "/logs", "/os-update", "/update", "/diagnostics"):
     st, _, body = req("GET", path)
     expect("%s: %d" % (path, st), st == 200 and body.strip())
 for path in ("/mixer/state", "/api/status", "/backup", "/update/log"):
@@ -212,6 +217,11 @@ expect("the mixer's keys are saved", re.search(r'^PINDI_MIXER_KEY_CUT="?enter"?\
        re.search(r'^PINDI_MIXER_KEY_SRC2="?none"?\s*$', env, re.M))
 _, _, body = req("GET", "/mixer")
 expect("the mixer page has the keys", "&quot;enter&quot;: &quot;cut&quot;" in body and "Enter cut" in body)
+_, _, body = req("GET", "/remote/mixer")
+m = re.search(r'data-state="([^"]*)"', body)
+state = json.loads(html.unescape(m.group(1))) if m else {}
+expect("the mixer's phone console has the sources", state.get("on") is True and
+       [s["label"] for s in state["sources"]] == ["CAM 1", "CAM 2"])
 DECK = "src1,src2,src3,src4,src5,src6,src7,src8,src9,src10,overlay,cut,auto,blank,freeze".split(",")
 
 

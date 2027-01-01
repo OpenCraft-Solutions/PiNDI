@@ -51,7 +51,8 @@ def mixer_settings_html(hidden, outs, srcs):
                 for v, t in MIXER_ROLES)) for o in outs) or '<p class="hint">No display outputs reported.</p>'
     st = mixer_state(cfg)
     status = ('<p class="status">On: program <b>%s</b>, preview <b>%s</b>, overlay %s. '
-              '<a class="button" href="mixer">Open the mixer</a></p>' % (
+              '<a class="button" href="mixer">Open the mixer</a> '
+              '<a class="button secondary" href="remote/mixer">Phone console</a></p>' % (
                   esc(next((s["label"] for s in st["sources"] if s["source"] == st["program"]), "-")),
                   esc(next((s["label"] for s in st["sources"] if s["source"] == st["preview"]), "-")),
                   "on" if st["overlay"] else "off") if st["on"] else
@@ -136,7 +137,8 @@ def mixer_page(session):
     body = (
         '<div id="mixer" data-csrf="%s" data-keys="%s"><div class="mix-top"><h2>Mixer</h2><span class="mix-msg" id="mix-msg" '
         'role="status"></span><span class="mix-behind" id="mix-behind" hidden>The Pi is behind: preview and '
-        'multiview slowed down</span><a href="./#mixer" class="mix-setup">Set up</a></div>'
+        'multiview slowed down</span><a href="remote/mixer" class="mix-setup">Phone console</a>'
+        '<a href="./#mixer" class="mix-setup">Set up</a></div>'
         '<div class="mix-bus"><h3>Program</h3><div class="mix-row" data-row="program">%s</div></div>'
         '<div class="mix-bus"><h3>Preview</h3><div class="mix-row" data-row="preview">%s</div></div>'
         '<div class="mix-actions"><button type="button" class="mix-cut" id="mix-cut">CUT</button>'

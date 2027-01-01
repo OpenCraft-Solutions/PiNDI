@@ -1,0 +1,64 @@
+/* The mixer's console (/remote/mixer): a switcher's control surface, full screen. Its script sets each grid's columns
+and the sizes. Red is only ever on air, green only preview. */
+* { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+html, body { margin: 0; height: 100%; background: #05070a; color: #e6edf3; overscroll-behavior: none;
+  font: 16px/1.2 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+body.mc { touch-action: manipulation; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; }
+[hidden] { display: none !important; }
+#mc { height: 100vh; height: 100dvh; display: flex; flex-direction: column; gap: 8px; overflow: hidden;
+  padding: calc(env(safe-area-inset-top) + 8px) calc(env(safe-area-inset-right) + 8px)
+           calc(env(safe-area-inset-bottom) + 8px) calc(env(safe-area-inset-left) + 8px); }
+button { appearance: none; -webkit-appearance: none; border: 0; margin: 0; padding: 0; color: inherit; font: inherit; }
+button:focus-visible, a:focus-visible { outline: 3px solid #6cb6ff; outline-offset: -3px; }
+
+.mc-top { flex: none; display: flex; align-items: center; gap: 8px; height: 44px; }
+.mc-title { flex: 1; min-width: 0; }
+.mc-title b, .mc-title span { display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.mc-title b { font-size: 15px; }
+.mc-title span { font-size: 13px; color: #ffb454; }
+.mc-icon { flex: none; width: 44px; height: 44px; border-radius: 50%; background: #121821; color: #c9d4df;
+  font-size: 22px; display: grid; place-items: center; text-decoration: none; }
+.mc-tap { flex: none; display: flex; border-radius: 12px; overflow: hidden; background: #121821; }
+.mc-tap button { background: transparent; width: 54px; height: 44px; font-size: 14px; font-weight: 700; color: #8b98a5; }
+.mc-tap [data-tap=preview][aria-pressed=true] { background: #1f7a3d; color: #fff; }
+.mc-tap [data-tap=program][aria-pressed=true] { background: #c02d26; color: #fff; }
+
+.mc-desk { flex: 1; min-height: 0; display: flex; flex-direction: column; gap: 10px; }
+.mc-banks { padding: 6px; background: #12171d; border-radius: 12px; }
+.mc-desk.mc-side { flex-direction: row; }
+.mc-banks { flex: 1; min-width: 0; min-height: 0; display: flex; flex-direction: column; gap: 8px; overflow-y: auto; }
+.mc-bank { flex: 1 0 auto; display: flex; flex-direction: column; gap: 4px; }
+.mc-bank h2 { flex: none; height: 16px; margin: 0; font-size: 12px; line-height: 16px; letter-spacing: .1em;
+  text-transform: uppercase; text-align: center; color: #8b98a5; }
+.mc-grid { flex: 1; display: grid; gap: 8px; place-content: center; }
+/* Keycaps: raised, lit from within when on, pushed in when pressed. */
+.mc-src, .mc-fn { border-radius: 8px; border: 1px solid #05070a; background: linear-gradient(#3a434e, #262d36);
+  box-shadow: inset 0 1px 0 #ffffff2e, inset 0 -3px 0 #0005, 0 2px 3px #000a; }
+.mc-src { position: relative; min-width: 0; padding: 17px 4px 5px; overflow: hidden;
+  display: flex; flex-direction: column; align-items: center; justify-content: center; font-size: var(--mc-font, 16px); }
+.mc-src b { max-width: 100%; font-weight: 650; line-height: 1.25; overflow: hidden; overflow-wrap: anywhere;
+  display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
+.mc-src i { position: absolute; top: 4px; left: 8px; font: 600 12px system-ui, sans-serif; color: #8b98a5; }
+.mc-src small { max-width: 100%; font-size: 11px; color: #f0a020; white-space: nowrap; overflow: hidden;
+  text-overflow: ellipsis; }
+/* Low keys: a smaller number, and one line of the name where the state needs the other. */
+.mc-short .mc-src { padding: 11px 3px 3px; }
+.mc-short .mc-src i { top: 2px; left: 5px; font-size: 10px; }
+.mc-short .mc-src b { font-size: min(1em, 15px); line-height: 1.15; }
+.mc-short .mc-src.bad b { -webkit-line-clamp: 1; }
+.mc-src.pvw { background: radial-gradient(circle at 50% 40%, #259a4b, #14672f); box-shadow: inset 0 0 0 1px #6fe79f, 0 0 12px #2fc76299; }
+.mc-src.pgm { background: radial-gradient(circle at 50% 40%, #e0352c, #a31c16); box-shadow: inset 0 0 0 1px #ff9d94, 0 0 12px #ff443a99; }
+.mc-src.pgm.pvw { box-shadow: inset 0 0 0 4px #4cd38a; }
+.mc-src.pgm i, .mc-src.pvw i, .mc-src.pgm small, .mc-src.pvw small { color: #fff; }
+
+.mc-fns { flex: none; display: grid; gap: 8px; }
+.mc-fn { min-width: 0; min-height: 40px; font-weight: 700; letter-spacing: .03em; font-size: clamp(14px, 1.6vmax, 20px); overflow: hidden; }
+.mc-cut, .mc-auto { font-size: clamp(22px, 2.4vmax, 30px); color: #11161c; background: linear-gradient(#e3e8ed, #aeb7c1); }
+.mc-overlay[aria-pressed=true] { background: #f0a020; color: #000; }
+.mc-freeze[aria-pressed=true] { background: #e0c000; color: #000; }
+.mc-blank[aria-pressed=true] { background: #000; color: #ff6b60; box-shadow: inset 0 0 0 3px #ff6b60; }
+.mc-src:active, .mc-fn:active { filter: brightness(1.25); transform: translateY(2px); }
+.mc-lost .mc-desk { filter: grayscale(1); opacity: .5; }
+
+.mc-off { margin: auto; padding: 24px; text-align: center; }
+.mc-off a { color: #5fd1b1; }
