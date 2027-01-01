@@ -80,6 +80,9 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          fetch-depth: 0 # with the tags of now
+      - name: Version again # newer ones may be out by the time this job is run again
+        run: python3 .github/release-check.py "$COMPONENT" ${{ inputs.dry_run && '--dry-run' || '' }}
       - name: Build and sign the update package
         if: inputs.component == 'agent'
         env:
