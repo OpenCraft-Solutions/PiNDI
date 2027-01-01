@@ -29,7 +29,7 @@ listed above it here (`from .x import name`), and never from below:
 | Outputs and inputs | `tally` (tally's fields and checks), `overlay`, `capture`, `csi` (HDMI bridges), `inputs`, `streams` (SRT and RTP addresses, ports), `outputs` |
 | Mixer, remote, recording | `mixer`, `mixer_apply`, `cec`, `dbus_lite`, `bt_hid`, `bt_remote` (the Bluetooth remote), `remote_source` (where an input's TV remote buttons go), `recording`, `services` (restarts), `switches` (live changes) |
 | Sign-in | `sessions`, `lockout` |
-| Pages | `pages` (the frame, sign-in), `mixer_page`, `remote_page` (the phone remote), the dashboard's cards (`card_overview`, `output_extras`, `card_output`, `input_stream_fields`, `input_capture_fields`, `card_input`, `card_outgoing`, `card_recording`, `card_settings`, `card_network`, `card_system`) and `dashboard` |
+| Pages | `pages` (the frame, sign-in), `mixer_page`, `remote_page` (the phone remote), `mixer_remote` (the mixer's phone console), the dashboard's cards (`card_overview`, `output_extras`, `card_output`, `input_stream_fields`, `input_capture_fields`, `card_input`, `card_outgoing`, `card_recording`, `card_settings`, `card_network`, `card_system`) and `dashboard` |
 | Forms (`act_*`) | `act_output`, `act_mixer`, `act_outgoing`, `act_tally`, `password`, `device`, `backup`, `update`, `logs`, `api` (and the `act_*` in `network`, `csi`, `cec`, `recording`) |
 | The network log | `netlog_text`, `netlog` |
 | Processes | `broker_client`, `broker_ops` (what the broker does), `broker`, `static` (`static/`: style sheet, scripts, icon), `handler` (HTTP), `server`, `main` |

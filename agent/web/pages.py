@@ -61,7 +61,7 @@ def manifest():
 
 
 # Pages a sign-in may return to (else the dashboard): nothing given by a link elsewhere
-LOGIN_NEXT = ("/mixer",) + tuple("/remote/%d" % n for n in range(1, 10))
+LOGIN_NEXT = ("/mixer", "/remote/mixer") + tuple("/remote/%d" % n for n in range(1, 10))
 
 
 def login_page(error="", next_page=""):

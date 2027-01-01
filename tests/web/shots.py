@@ -42,6 +42,9 @@ with sync_playwright() as p:
         page.goto(BASE + "/mixer")
         page.wait_for_timeout(400)
         page.screenshot(path="%s/%s-mixer-page.png" % (OUT, kind), full_page=True)
+        page.goto(BASE + "/remote/mixer")
+        page.wait_for_timeout(400)
+        page.screenshot(path="%s/%s-mixer-remote.png" % (OUT, kind))
         ctx.close()
 
     # The endpoint manager, with this device: its pages, and the device's dashboard opened through it.

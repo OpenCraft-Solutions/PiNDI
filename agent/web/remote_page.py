@@ -40,22 +40,27 @@ def remote_state(n):
             "to": cec.get("forward", "") if o["cec_forward"] else "", "tv_remote": o["cec_remote"]}
 
 
-def remote_page(n, session):
-    """The page itself: full screen on a phone (added to the home screen, it opens like an app)."""
-    o = remote_output(n)
-    name = device_name()
-    title = "Remote · %s · Output %d" % (name, n)
-    base = "<base href='%s/'>" % esc(prefix())
-    head = ("<!doctype html><html lang=en><head><meta charset=utf-8>%s<meta name=viewport "
+def app_head(title, short, page, css):
+    """The start of a remote's page (/remote/<page>): full screen on a phone; added to the home screen, it opens like
+    an app under its short name."""
+    return ("<!doctype html><html lang=en><head><meta charset=utf-8><base href='%s/'><meta name=viewport "
             "content='width=device-width,initial-scale=1,viewport-fit=cover,user-scalable=no'>"
             "<meta name=theme-color content='#05070a'><meta name=mobile-web-app-capable content=yes>"
             "<meta name=apple-mobile-web-app-capable content=yes>"
             "<meta name=apple-mobile-web-app-status-bar-style content=black-translucent>"
             "<meta name=apple-mobile-web-app-title content='%s'>"
-            "<link rel=manifest href='remote/%d.webmanifest'><link rel=icon href=favicon.svg type='image/svg+xml'>"
+            "<link rel=manifest href='remote/%s.webmanifest'><link rel=icon href=favicon.svg type='image/svg+xml'>"
             "<link rel=apple-touch-icon href=favicon.svg>"
-            "<title>%s</title><link rel=stylesheet href=remote.css></head>") % (
-        base, esc(("Remote %d" % n) if name.lower() == "pindi" else name[:14]), n, esc(title))
+            "<title>%s</title><link rel=stylesheet href=%s></head>") % (
+        esc(prefix()), esc(short), page, esc(title), css)
+
+
+def remote_page(n, session):
+    """The page itself."""
+    o = remote_output(n)
+    name = device_name()
+    head = app_head("Remote · %s · Output %d" % (name, n), ("Remote %d" % n) if name.lower() == "pindi" else name[:14],
+                    n, "remote.css")
     if not o:
         return head + ('<body class="rc"><main class="rc-off"><p>Output %d is off or doesn&#39;t exist.</p>'
                        '<a href="./#outputs">Back to the device</a></main></body></html>' % n)
@@ -106,15 +111,19 @@ def _to_text(st):
     return "Buttons go to %s" % st["to"] if st.get("to") else ""
 
 
+def app_manifest(name, short, start, orientation):
+    return json.dumps({"name": name, "short_name": short, "start_url": start, "scope": "%s/remote/" % prefix(),
+                       "display": "fullscreen", "orientation": orientation, "background_color": "#05070a",
+                       "theme_color": "#05070a",
+                       "icons": [{"src": "%s/favicon.svg" % prefix(), "sizes": "any", "type": "image/svg+xml"}]})
+
+
 def remote_manifest(n):
     """Added to a phone's home screen, the remote opens full screen, straight to this output."""
     name = device_name()
-    return json.dumps({"name": "PiNDI remote %s %d" % ("" if name.lower() == "pindi" else name, n),
-                       "short_name": ("Remote %d" % n) if name.lower() == "pindi" else name[:12],
-                       "start_url": "%s/remote/%d" % (prefix(), n), "scope": "%s/remote/" % prefix(),
-                       "display": "fullscreen", "orientation": "portrait", "background_color": "#05070a",
-                       "theme_color": "#05070a",
-                       "icons": [{"src": "%s/favicon.svg" % prefix(), "sizes": "any", "type": "image/svg+xml"}]})
+    plain = name.lower() == "pindi"
+    return app_manifest("PiNDI remote %s %d" % ("" if plain else name, n), ("Remote %d" % n) if plain else name[:12],
+                        "%s/remote/%d" % (prefix(), n), "portrait")
 
 
 def _send(n, text):
