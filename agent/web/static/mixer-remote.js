@@ -202,7 +202,9 @@ function poll() {
     if (before !== sent) return; /* older than a press made meanwhile, and than how that went */
     lost = hold = false;
     show(r.data);
-  }).catch(function () { lost = true; say(); }).then(function () { polling = false; });
+  }).catch(function () {
+    if (before === sent) { lost = true; say(); } /* likewise: a newer press finds out for itself */
+  }).then(function () { polling = false; });
 }
 
 mc.addEventListener('click', function (e) {
