@@ -108,7 +108,7 @@ jobs:
         run: | # with agent/, which the manager installs on new Pis
           mkdir dist
           git archive --format=zip --prefix="pindi-endpoint-manager-$VERSION/" \
-            -o "dist/pindi-endpoint-manager-$VERSION.zip" HEAD LICENSE README.md endpoint-manager agent
+            -o "dist/pindi-endpoint-manager-$VERSION.zip" HEAD LICENSE README.md docs endpoint-manager agent
           unzip -tq "dist/pindi-endpoint-manager-$VERSION.zip"
       - name: Release notes
         run: |
