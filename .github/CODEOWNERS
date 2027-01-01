@@ -1,0 +1,4 @@
+# Who has to approve changes to the release pipeline, which handles the signing key for the devices' updates.
+/.github/ @DHemken97
+/agent/make-update.sh @DHemken97
+/agent/update-key.pub @DHemken97
